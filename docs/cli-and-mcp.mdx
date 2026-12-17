@@ -62,6 +62,48 @@ unavailable), detected adapter ids, and a creation timestamp. Re-running `init`
 is idempotent: it updates metadata in place, preserves the original
 `created_at`, and does not touch tasks or verified fragments.
 
+In a git work tree, `init` also appends `.nasca/` to the `info/exclude` file
+of the git repository that encloses the root (located with
+`git rev-parse --git-path info/exclude`, so linked worktrees write to the
+shared exclude file) so the state database does not show up in `git status`
+or get committed by accident. That file can be outside the repository root:
+when the root is a subdirectory of a work tree (a service inside a monorepo,
+say), it is the enclosing repository's `.git/info/exclude`; for a linked
+worktree or a submodule it is in the common git directory. Which git
+directory that is comes from the repository's own `.git` (a `.git` file,
+a `.git/commondir`, or a symlinked `.git`), so a crafted repository can name
+another git directory on the machine; `init` then only appends the `.nasca/`
+line to that directory's `info/exclude` (never through a link), and the
+reported `path` shows where. The reported
+`path` is absolute, with the git directory canonicalized (`..` and any
+symlinks above `info/` resolved). `init` never writes through a symbolic
+link at `info/` or `info/exclude`: if either is a symlink (or `info/` is not
+a directory, or `info/exclude` is not a regular file), it reports `failed`
+and writes nothing. A missing `info/` is created without following a link.
+On Unix the same rule is enforced when the file is opened (`O_NOFOLLOW` on
+both components), so a link swapped in after the check is refused as well.
+Nothing is written when `.nasca/` is already ignored (by `.gitignore`,
+`info/exclude`, or a global excludes file). If the file cannot be written,
+`init` still succeeds; human mode prints a warning on stderr suggesting a
+`.gitignore` entry.
+
+The git calls `init` makes (`rev-parse` and `check-ignore --no-index`) do not
+read the index, and run with `core.fsmonitor` disabled and `core.hooksPath`
+set to `/dev/null`, so a repository's `.git/config` cannot make `init` run a
+command. `git` is looked up only in the absolute directories of `PATH`: an
+empty or `.` entry is skipped, so a `git` file planted in the repository (or
+the current directory) is never run, and neither is one this user cannot
+execute (Nasca moves on to the next `PATH` entry, as a shell would). If no
+`git` is found that way, `init` records an empty commit and reports
+`git_not_found`. Inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and
+similar variables are cleared, so `init` always inspects the repository it
+was given. `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`
+are kept. They only control how far up from the root git searches for an
+enclosing repository: a ceiling directory stops the search there, and
+`GIT_DISCOVERY_ACROSS_FILESYSTEM` decides whether it may continue past a
+filesystem boundary. Neither can point git at a repository that does not
+enclose the root.
+
 **Human output:**
 
 ```text
@@ -70,6 +112,7 @@ initialized workspace at /path/to/repo
   git commit: <sha-or-(none)>
   adapters: rust-axum
   created at: 2026-12-17T04:00:21Z
+  git exclude: added .nasca/ to /path/to/repo/.git/info/exclude
 ```
 
 **`--json` payload (`InitResult`):**
@@ -80,17 +123,25 @@ initialized workspace at /path/to/repo
   "workspace_path": "/path/to/repo/.nasca/state.db",
   "git_commit": "",
   "adapters": ["rust-axum"],
-  "created_at": "2026-12-17T04:00:21Z"
+  "created_at": "2026-12-17T04:00:21Z",
+  "git_exclude": { "state": "not_git_repo" }
 }
 ```
 
 Fields: `repo_root`, `workspace_path`, `git_commit`, `adapters` (array of
-adapter ids), `created_at`.
+adapter ids), `created_at`, `git_exclude`. `git_exclude.state` is one of:
+
+- `added`, with the absolute `path` of the `info/exclude` file written;
+- `already_ignored`: `.nasca/` was already ignored, nothing written;
+- `not_git_repo`: the root is not inside a git work tree;
+- `git_not_found`: no executable `git` in an absolute `PATH` directory, so
+  nothing was checked or written (human output: `git not found ...`);
+- `failed`, with a `reason` (init still succeeds; human mode warns).
 
 ### `nasca discover [REPO] [--include GLOB]...`
 
-Run the built-in framework adapters and enqueue Phase 1.5 schema tasks, Phase
-2 route tasks, and exclusions.
+Run the built-in framework adapters and enqueue shared schema tasks, route tasks,
+and exclusions.
 
 **Flags:** `--include GLOB` is repeatable and restricts scanning to matching
 files. An empty, control-character, or over-expanded glob pattern fails with
@@ -706,13 +757,22 @@ A degraded result looks like:
 }
 ```
 
-### `nasca mcp [--repo PATH]`
+### `nasca mcp [--repo PATH] [--allow-remote-probes] [--vimanam-bin PATH]`
 
 Serve the Nasca MCP tools and the `nasca_spec_repo` prompt over stdio using
 newline-delimited JSON-RPC 2.0. The repository root comes from the global
-`--repo PATH` flag (default `.`). There are no MCP-specific CLI flags. Stdout
-carries protocol frames only; logs and startup errors go to stderr. The server
-runs until the client closes stdin. See [MCP server](#mcp-server).
+`--repo PATH` flag (default `.`). Stdout carries protocol frames only; logs
+and startup errors go to stderr. The server runs until the client closes
+stdin. See [MCP server](#mcp-server).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--allow-remote-probes` | off | Let `nasca_probe` honour its `allow_remote` + `confirm_remote` arguments. Without it, any `nasca_probe` call that sets either argument fails with `remote_not_permitted` before the plan is read or any request is sent. Localhost probing is unaffected. |
+| `--vimanam-bin PATH` | `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH` | The `vimanam` binary `nasca_check` runs by default. The MCP `vimanam` argument may name exactly this value (or exactly `NASCA_VIMANAM_BIN`), or the bare name `vimanam`, and nothing else. |
+
+These flags are set by whoever launches the server (usually the MCP client
+configuration a human controls), so tool arguments from the calling agent
+cannot widen them.
 
 ## MCP server
 
@@ -775,7 +835,8 @@ shared envelope:
 ```
 
 Malformed or invalid arguments use the code `invalid_arguments`; a missing
-workspace uses `workspace_not_initialized`; application errors use the same
+workspace uses `workspace_not_initialized`; a remote probe request refused by
+the server-start policy uses `remote_not_permitted`; application errors use the same
 snake_case codes as CLI `--json` (for example `io_error`, `payload_error`,
 `task_not_claimed`, `register_route_error`, `probe_error`, `probe_run_error`,
 `check_error`). Unknown tool names and malformed JSON-RPC requests remain
@@ -792,14 +853,14 @@ same payload as the corresponding CLI `--json` result.
 
 | Tool | Arguments (all optional unless marked) | Success payload | Notes |
 |---|---|---|---|
-| `nasca_init` | `repo` string (must be a relative path inside the configured root) | `InitResult` | Explicit workspace initialization; calls `App::init` on the configured root by default. |
+| `nasca_init` | `repo` string (must be a relative path inside the configured root) | `InitResult` | Explicit workspace initialization; calls `App::init` on the configured root by default. In a git work tree it also appends `.nasca/` to the `info/exclude` file of the enclosing git repository (reported as `git_exclude`, with an absolute `path` whose git directory is canonicalized). That file is outside the configured root when, for example, the root is not the top of its own repository: a subdirectory of a work tree (for example `nasca mcp --repo services/api` in a monorepo), a linked worktree, or a submodule. The repository's own `.git` (a `.git` file, `.git/commondir`, or a symlinked `.git`) decides which git directory that is, so a crafted repository can point it at another git directory; only the `.nasca/` line is appended there, and `path` reports where. If `info/` or `info/exclude` is a symbolic link (or not a directory or regular file), nothing is written and `git_exclude` is `failed`. Apart from creating a missing `info/` directory, this append to the file at the reported `path` is the only `nasca_init` write outside `.nasca/`. |
 | `nasca_discover` | `include` array of strings | `DiscoverSummary` | Empty array scans the whole repository; same glob semantics as `nasca discover --include`. |
 | `nasca_next` | `kind` (`schema`, `route`, or `requeue`), `batch` integer default `1` | `NextBatch` | Schema tasks are claimed before routes unless `kind` filters; `batch: 0` returns `invalid_arguments`. |
 | `nasca_register_route` | Required: `method`, `path`, `file`, `start_line`, `end_line`, `snippet`. Optional: `handler_file`, `handler_start_line`, `handler_end_line`, `handler_snippet` (all four together), `transport` (`http`, `sse`, `websocket`, `static_fallback`; alias `static-fallback`) | `RegisterRouteResult` | Same citation gate and duplicate/override checks as the CLI; partial handler citation fields or non-positive line values return `invalid_arguments`. |
 | `nasca_submit` | Required: `claim_id` string, `fragment` (DraftFragment JSON object or a string containing the fragment JSON) | `SubmitResult` | Non-object/non-string `fragment` returns `invalid_arguments`; drops keep the task claimed under `claim_id` with `task_status: "claimed"`. |
 | `nasca_assemble` | `inline_evidence` boolean default `false` | `AssembleResult` | Writes `openapi.yaml` and `evidence.json` under the configured repository root. |
-| `nasca_check` | `spec` string, `vimanam` string, `timeout_secs` integer at least `1` | `CheckResult` | Runs the real external `vimanam surface` check; empty `spec`/`vimanam` or zero `timeout_secs` returns `invalid_arguments`. `spec` must be a relative path inside the configured repository root: absolute paths and `..` return `invalid_arguments` (the CLI `--spec` still accepts absolute paths). `vimanam` may be any executable implementing the `surface` subcommand. Missing/incompatible binary returns a successful `degraded` result with zero requeues. |
-| `nasca_probe` | `config` string default `nasca.probe.toml`, `allow_remote` boolean, `confirm_remote` boolean, `check_unauthenticated` boolean, `timeout_secs` integer at least `1` | `ProbeAppResult` | Default config resolves against the configured repository root; empty `config` or zero `timeout_secs` returns `invalid_arguments`. `allow_remote` and `confirm_remote` are supplied by the calling agent over MCP (there is no interactive human confirmation), and both are still required to permit a remote base URL. Remote refusal is `probe_error`; missing auth env is `probe_run_error`. |
+| `nasca_check` | `spec` string, `vimanam` string, `timeout_secs` integer at least `1` | `CheckResult` | Runs the real external `vimanam surface` check; empty `spec`/`vimanam` or zero `timeout_secs` returns `invalid_arguments`. `spec` must be a relative path inside the configured repository root: absolute paths and `..` return `invalid_arguments` (the CLI `--spec` still accepts absolute paths). `vimanam` may be omitted, exactly `vimanam`, or exactly the server-configured binary (`nasca mcp --vimanam-bin PATH` or `NASCA_VIMANAM_BIN`); any other value, including other program names and any path, returns `invalid_arguments` (the CLI `--vimanam` still accepts any path or name). Bare names (the default `vimanam`, or a bare configured value) are looked up only in absolute `PATH` directories, never in empty or relative entries. Missing/incompatible binary returns a successful `degraded` result with zero requeues. |
+| `nasca_probe` | `config` string default `nasca.probe.toml`, `allow_remote` boolean, `confirm_remote` boolean, `check_unauthenticated` boolean, `timeout_secs` integer at least `1` | `ProbeAppResult` | Default config resolves against the configured repository root; empty `config` or zero `timeout_secs` returns `invalid_arguments`. `allow_remote` and `confirm_remote` only take effect when the server was started with `nasca mcp --allow-remote-probes`; without it, a call that sets either returns `remote_not_permitted` before any network activity. With it, both are still required to permit a remote base URL. A remote plan without both arguments is refused with `probe_error`; missing auth env is `probe_run_error`. |
 | `nasca_report` | none | `Report` | Reads the deterministic scorecard from the workspace store. |
 
 ### Prompt `nasca_spec_repo`
@@ -850,18 +911,34 @@ Vimanam is an external, configurable binary, not a Rust crate dependency.
 Nasca never hardcodes a binary path or required version. The selected binary
 need not be the Vimanam product itself: any executable that implements the
 `surface` subcommand and emits the expected Contract v2 JSON can be supplied
-through `--vimanam` or the MCP `vimanam` argument.
+through CLI `--vimanam`, `nasca mcp --vimanam-bin`, or `NASCA_VIMANAM_BIN`.
+The MCP `vimanam` argument is narrower: it accepts only the bare name
+`vimanam` or exactly the server-configured binary (`nasca mcp --vimanam-bin`
+or `NASCA_VIMANAM_BIN`). An MCP caller can choose between those programs,
+which the person who started the server put there, and nothing else. Nasca
+does not inspect what those programs are: whatever `vimanam` resolves to on
+the server's `PATH` is what runs.
 
 **Binary selection precedence:**
 
-1. Explicit option: CLI `--vimanam PATH`, MCP `vimanam` argument, or
-   `VimanamOptions.binary`.
-2. `NASCA_VIMANAM_BIN` environment variable.
-3. `vimanam` resolved through `PATH`.
+1. Explicit option: CLI `--vimanam PATH`, MCP `vimanam` argument (restricted
+   as above), or `VimanamOptions.binary`.
+2. For MCP only: the server's `nasca mcp --vimanam-bin PATH`.
+3. `NASCA_VIMANAM_BIN` environment variable.
+4. `vimanam` resolved through `PATH`.
 
-`VimanamOptions::default()` (used by CLI and MCP when no explicit binary is
-given, and by `App::check_default`) applies the environment-variable and
-`PATH` fallback. Paths such as `/path/to/vimanam` in this documentation and
+Over MCP, a bare program name (the default `vimanam`, or a configured value
+with no path separator) is resolved by Nasca itself to an absolute path, using
+only the absolute directories in the server's `PATH`. Empty and relative
+`PATH` entries, which the operating system would treat as the current
+directory, are skipped; a name that is not found gives the usual degraded
+"vimanam binary was not found" result. The CLI `nasca check` keeps the
+operating system's own `PATH` lookup.
+
+`VimanamOptions::default()` (used by the CLI when no `--vimanam` is given, and
+by `App::check_default`) applies the environment-variable and `PATH`
+fallback. MCP `nasca_check` does not rely on it: it always passes an explicit
+binary, chosen and resolved as described above. Paths such as `/path/to/vimanam` in this documentation and
 the benchmark reports are illustrative examples of an explicit selection, not
 a required project path.
 

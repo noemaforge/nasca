@@ -55,10 +55,10 @@ use serde::de::DeserializeOwned;
 
 use crate::mcp::tools::{
     AssembleArgs, CheckArgs, DiscoverArgs, InitArgs, NextArgs, ProbeArgs, RegisterRouteArgs,
-    ReportArgs, SubmitArgs, TOOL_ASSEMBLE, TOOL_CHECK, TOOL_DISCOVER, TOOL_INIT, TOOL_NEXT,
-    TOOL_PROBE, TOOL_REGISTER_ROUTE, TOOL_REPORT, TOOL_SUBMIT, ToolError, run_assemble, run_check,
-    run_discover, run_init, run_next, run_probe, run_register_route, run_report, run_submit,
-    success_result,
+    ReportArgs, ServerPolicy, SubmitArgs, TOOL_ASSEMBLE, TOOL_CHECK, TOOL_DISCOVER, TOOL_INIT,
+    TOOL_NEXT, TOOL_PROBE, TOOL_REGISTER_ROUTE, TOOL_REPORT, TOOL_SUBMIT, ToolError, run_assemble,
+    run_check, run_discover, run_init, run_next, run_probe, run_register_route, run_report,
+    run_submit, success_result,
 };
 
 /// Errors returned while serving the stdio MCP transport.
@@ -110,6 +110,7 @@ const PROMPT_SPEC_REPO_DESCRIPTION: &str = "Guide an agent through the full Nasc
 #[derive(Debug, Clone)]
 pub struct NascaServer {
     repo_root: PathBuf,
+    policy: ServerPolicy,
     tool_router: ToolRouter<Self>,
 }
 
@@ -122,8 +123,15 @@ impl NascaServer {
     /// The workspace is not opened here; tools open it per call against the
     /// existing `.nasca/state.db`, and `nasca_init` initializes it explicitly.
     pub fn new(repo_root: impl Into<PathBuf>) -> Self {
+        Self::with_policy(repo_root, ServerPolicy::default())
+    }
+
+    /// Create a server with an explicit server-start [`ServerPolicy`]
+    /// (`nasca mcp --allow-remote-probes`, `--vimanam-bin PATH`).
+    pub fn with_policy(repo_root: impl Into<PathBuf>, policy: ServerPolicy) -> Self {
         Self {
             repo_root: repo_root.into(),
+            policy,
             tool_router: Self::tool_router(),
         }
     }
@@ -132,6 +140,12 @@ impl NascaServer {
     #[must_use]
     pub fn repo_root(&self) -> &Path {
         &self.repo_root
+    }
+
+    /// Server-start policy fixed when the server was launched.
+    #[must_use]
+    pub fn policy(&self) -> &ServerPolicy {
+        &self.policy
     }
 
     /// Serve MCP over stdio until the client closes the stream.
@@ -151,7 +165,7 @@ impl NascaServer {
     /// an optional repo path) and pin repo root + git SHA.
     #[tool(
         name = "nasca_init",
-        description = "Initialize or refresh the Nasca workspace (.nasca/state.db) and pin repo root, git SHA, and detected adapters."
+        description = "Initialize or refresh the Nasca workspace (.nasca/state.db) and pin repo root, git SHA, and detected adapters. In a git work tree it also appends `.nasca/` to the info/exclude file of the enclosing git repository (reported as git_exclude, with its absolute path) unless .nasca/ is already ignored. It never writes through a symbolic link: if info/ or info/exclude is a symlink, git_exclude is failed and nothing is written. That file can be outside the configured root, for example when the root is a subdirectory of a work tree (a service in a monorepo), a linked worktree, or a submodule; the repository's own .git (a .git file, .git/commondir, or a symlinked .git) decides which git directory is used, so a crafted repository can name another git directory, where only the .nasca/ line is appended and the reported path shows where."
     )]
     async fn nasca_init(&self, params: Parameters<InitArgs>) -> Result<CallToolResult, ToolError> {
         let result = run_init(&self.repo_root, &params.0)?;
@@ -161,7 +175,7 @@ impl NascaServer {
     /// Run framework adapters and enqueue schema, route, and exclusion tasks.
     #[tool(
         name = "nasca_discover",
-        description = "Run built-in framework adapters over the initialized workspace and enqueue Phase 1.5 schema tasks, Phase 2 route tasks, and exclusions. Optional include globs restrict scanning."
+        description = "Run built-in framework adapters over the initialized workspace and enqueue shared schema tasks, route tasks, and exclusions. Optional include globs restrict scanning."
     )]
     async fn nasca_discover(
         &self,
@@ -223,26 +237,26 @@ impl NascaServer {
     /// Run external `vimanam surface` hygiene checks and enqueue requeues.
     #[tool(
         name = "nasca_check",
-        description = "Run the configured vimanam binary's `surface` subcommand (resolved from explicit `vimanam`, then NASCA_VIMANAM_BIN, then `vimanam` on PATH; capability is probed at runtime) on the assembled openapi.yaml (assembled on demand when missing), report sorted/deduplicated hygiene findings, and enqueue one requeue task per affected route/schema. A missing or incompatible vimanam returns a successful degraded status with a warning and zero requeues. Optional spec, vimanam binary path, and timeout_secs (>= 1)."
+        description = "Run the configured vimanam binary's `surface` subcommand (default: the server's --vimanam-bin, then NASCA_VIMANAM_BIN, then `vimanam` on PATH; bare names are looked up only in absolute PATH directories; capability is probed at runtime) on the assembled openapi.yaml (assembled on demand when missing), report sorted/deduplicated hygiene findings, and enqueue one requeue task per affected route/schema. A missing or incompatible vimanam returns a successful degraded status with a warning and zero requeues. Optional spec (relative to the repository root), vimanam (only exactly `vimanam` or exactly the server-configured --vimanam-bin / NASCA_VIMANAM_BIN value; any other program name or path is rejected with invalid_arguments), and timeout_secs (>= 1)."
     )]
     async fn nasca_check(
         &self,
         params: Parameters<CheckArgs>,
     ) -> Result<CallToolResult, ToolError> {
-        let result = run_check(&self.repo_root, &params.0)?;
+        let result = run_check(&self.repo_root, &self.policy, &params.0)?;
         success_result(&result)
     }
 
     /// Execute a live probe plan, upgrade cited→observed, and enqueue mismatches.
     #[tool(
         name = "nasca_probe",
-        description = "Execute a local probe plan (default nasca.probe.toml under the configured repository root), upgrade kept evidence grades to observed(n), persist the probe_runs row, and enqueue requeue tasks for mismatches. Remote hosts require both allow_remote and confirm_remote; optional check_unauthenticated and timeout_secs (>= 1)."
+        description = "Execute a local probe plan (default nasca.probe.toml under the configured repository root), upgrade kept evidence grades to observed(n), persist the probe_runs row, and enqueue requeue tasks for mismatches. Remote hosts require both allow_remote and confirm_remote, and those only take effect when the server was started with --allow-remote-probes (otherwise remote_not_permitted); optional check_unauthenticated and timeout_secs (>= 1)."
     )]
     async fn nasca_probe(
         &self,
         params: Parameters<ProbeArgs>,
     ) -> Result<CallToolResult, ToolError> {
-        let result = run_probe(&self.repo_root, &params.0)?;
+        let result = run_probe(&self.repo_root, &self.policy, &params.0)?;
         success_result(&result)
     }
 
@@ -486,8 +500,8 @@ Workflow:
 1. Initialize if needed. If any tool reports workspace_not_initialized, call nasca_init with {} to initialize the server's configured repository root. Then call nasca_discover with the include argument above (or your own scoped globs).
 2. Loop on nasca_next. Call nasca_next with {} or optional {"kind":"schema"|"route"|"requeue","batch":1}. Nasca claims schema tasks before route tasks, so finish shared component schemas before route fragments that reference them. Each task carries task_id, kind, target_key, claim_id, source_kind (schema tasks only), self-contained source_spans (file/start_line/end_line/snippet for declaration, route, handler, property, and nearby schema spans), and schema_index (verified component schema names available for schema_ref). Stop when the returned tasks list is empty / remaining_counts.total is 0, or when you reach max_tasks if supplied.
 3. Read the source and draft a typed DraftFragment JSON object. Use the source_spans excerpts and read the real source files when needed; do not guess behavior.
-   - Schema task (Phase 1.5 shared component): {"kind":"schema","task_id":"schema:<Name>","name":"<Name>","source_kind":"deterministic_static|llm_draft (copy the task payload value exactly)","citation":{"file":"...","start_line":N,"end_line":N,"snippet":"..."},"description":"optional inferred text","properties":{"<field>":{"schema_type":"string|integer|number|boolean|array|object|null","required":true,"citation":{"file":"...","start_line":N,"end_line":N,"snippet":"..."},"description":"optional","properties":{},"items":null}}}. source_kind MUST match the task payload exactly (a mismatch fails with source_kind_mismatch); never claim deterministic_static for an LLM draft.
-   - Route task (Phase 2 operation): {"kind":"route","task_id":"route:<METHOD> <path>","method":"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS","path":"/...","transport":"http|sse|websocket|static_fallback","operation_citation":{...route span...},"handler_citation":{...handler span...},"summary":"optional","description":"optional","security":{"scheme":"bearer|api_key|basic|digest|oauth2|openIdConnect","name":"...","header_name":"optional","citation":{...auth guard...}},"parameters":[{"name":"...","in":"query|path|header|cookie","required":true,"schema_type":"string","citation":{...}}],"request_body":{"content_type":"application/json","schema_ref":"<name from schema_index> (OR inline properties, never both)","citation":{...}},"responses":{"200":{"content_type":"application/json","schema_ref":"<name from schema_index> (OR inline properties, never both)","headers":{},"citation":{...}}}}. security, request_body, summary, and description are optional; responses must not be empty. Use exactly one of schema_ref or inline properties per body/response, never both.
+   - Schema task (shared component schema): {"kind":"schema","task_id":"schema:<Name>","name":"<Name>","source_kind":"deterministic_static|llm_draft (copy the task payload value exactly)","citation":{"file":"...","start_line":N,"end_line":N,"snippet":"..."},"description":"optional inferred text","properties":{"<field>":{"schema_type":"string|integer|number|boolean|array|object|null","required":true,"citation":{"file":"...","start_line":N,"end_line":N,"snippet":"..."},"description":"optional","properties":{},"items":null}}}. source_kind MUST match the task payload exactly (a mismatch fails with source_kind_mismatch); never claim deterministic_static for an LLM draft.
+   - Route task (operation): {"kind":"route","task_id":"route:<METHOD> <path>","method":"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS","path":"/...","transport":"http|sse|websocket|static_fallback","operation_citation":{...route span...},"handler_citation":{...handler span...},"summary":"optional","description":"optional","security":{"scheme":"bearer|api_key|basic|digest|oauth2|openIdConnect","name":"...","header_name":"optional","citation":{...auth guard...}},"parameters":[{"name":"...","in":"query|path|header|cookie","required":true,"schema_type":"string","citation":{...}}],"request_body":{"content_type":"application/json","schema_ref":"<name from schema_index> (OR inline properties, never both)","citation":{...}},"responses":{"200":{"content_type":"application/json","schema_ref":"<name from schema_index> (OR inline properties, never both)","headers":{},"citation":{...}}}}. security, request_body, summary, and description are optional; responses must not be empty. Use exactly one of schema_ref or inline properties per body/response, never both.
 4. Citation rules (the deterministic gate verifies every cited element and drops failures):
    - Cite repo-relative file:line as {"file":"...","start_line":N,"end_line":N,"snippet":"..."}.
    - 1 <= start_line <= end_line <= file line count, and end_line - start_line <= 15 (at most 16 lines; maximum 16-line span).
@@ -499,8 +513,8 @@ Workflow:
 5. Submit and handle drops. Call nasca_submit with {"claim_id":"<claim_id from nasca_next>","fragment":<DraftFragment object>}. The result reports proposed/kept/dropped counts, task_status ("done" or "claimed"), kept_elements, and drops[] with pointer, element_kind, drop_reason (fileMissing, rangeInvalid, spanTooWide, snippetMismatch, anchorMismatch), and citation. If dropped > 0, task_status is "claimed": the task stays claimed under the same claim_id, the partial verified fragment and drops are stored, and you must inspect every drop reason, fix the citation against the real source, and resubmit the corrected fragment with the SAME claim_id (no nasca_next re-claim; only if the lease expired and a resubmit fails with task_not_claimed, claim the task again with nasca_next). Never fabricate citations or smuggle symbols to make a drop pass; omit an element only when the code truly does not support it. When dropped == 0, task_status is "done" and the task is complete.
 6. Missing or dynamic routes. If adapters missed a route or the framework is unsupported, call nasca_register_route with {"method":"...","path":"/...","file":"...","start_line":N,"end_line":N,"snippet":"..."} plus optional handler_file/handler_start_line/handler_end_line/handler_snippet and transport (http, sse, websocket, static_fallback). Its operation citation goes through the same citation gate, and it refuses duplicates or routes already found deterministically. Then claim the new route task with nasca_next and draft it normally.
 7. Repeat the claim -> read spans -> draft -> submit cycle until no pending schema, route, or requeue tasks remain (respecting max_tasks if supplied).
-8. Assemble and report. Call nasca_assemble with {} to write openapi.yaml plus the evidence.json sidecar, or with {"inline_evidence":true} to attach x-evidence extensions inside openapi.yaml. Then call nasca_report for route coverage, drop rate, evidence mix, hygiene, and probe stats. Optionally call nasca_check with {} to run vimanam surface on openapi.yaml (assembled on demand if missing) and enqueue requeue tasks for hygiene findings; the binary is resolved from explicit vimanam, NASCA_VIMANAM_BIN, or PATH and capability is probed at runtime, so when vimanam is missing, lacks a functional surface subcommand, or surface is unavailable it returns a successful degraded status with a warning and zero requeues. Optionally call nasca_probe with {"config":"nasca.probe.toml"} (or your plan path) to run a live probe plan; it returns the same structured summary as `nasca probe --json`, upgrades confirmed elements to observed(n), and enqueues requeue tasks for mismatches (remote hosts require both allow_remote and confirm_remote).
-9. Downstream deliverables (optional). These are external vimanam CLI commands, not nasca MCP tools, run directly with the same configured vimanam binary (explicit vimanam, NASCA_VIMANAM_BIN, or PATH). From the repository root: `vimanam openapi.yaml --output-mode skill -o ./<skill-out>` generates an agent-navigable SKILL.md tree in that output directory from the verified spec; `vimanam diff <old> <new>` compares two spec revisions and reports breaking, non-breaking, and needing-review changes (in vimanam 2.7.x, `vimanam diff --from-ref <old-ref> --to-ref <new-ref> --spec <path>` compares Git refs, and `--fail-on-breaking` exits 3 on breaking changes; `vimanam history --from-ref <old-ref> --to-ref <new-ref> --spec <path>` emits a dated JSON timeline of contract changes across refs, with `--refs commits` to walk commits touching the spec instead of the default `--refs tags`).
+8. Assemble and report. Call nasca_assemble with {} to write openapi.yaml plus the evidence.json sidecar, or with {"inline_evidence":true} to attach x-evidence extensions inside openapi.yaml. Then call nasca_report for route coverage, drop rate, evidence mix, hygiene, and probe stats. Optionally call nasca_check with {} to run vimanam surface on openapi.yaml (assembled on demand if missing) and enqueue requeue tasks for hygiene findings; the binary is resolved from the server's --vimanam-bin, NASCA_VIMANAM_BIN, or PATH (an explicit vimanam argument may only be exactly `vimanam` or exactly the server-configured binary) and capability is probed at runtime, so when vimanam is missing, lacks a functional surface subcommand, or surface is unavailable it returns a successful degraded status with a warning and zero requeues. Optionally call nasca_probe with {"config":"nasca.probe.toml"} (or your plan path) to run a live probe plan; it returns the same structured summary as `nasca probe --json`, upgrades confirmed elements to observed(n), and enqueues requeue tasks for mismatches (remote hosts require both allow_remote and confirm_remote, and only when the server was started with --allow-remote-probes; otherwise the call fails with remote_not_permitted).
+9. Downstream deliverables (optional). These are external vimanam CLI commands, not nasca MCP tools, run directly with the same configured vimanam binary (the server's --vimanam-bin, NASCA_VIMANAM_BIN, or vimanam on PATH). From the repository root: `vimanam openapi.yaml --output-mode skill -o ./<skill-out>` generates an agent-navigable SKILL.md tree in that output directory from the verified spec; `vimanam diff <old> <new>` compares two spec revisions and reports breaking, non-breaking, and needing-review changes (in vimanam 2.7.x, `vimanam diff --from-ref <old-ref> --to-ref <new-ref> --spec <path>` compares Git refs, and `--fail-on-breaking` exits 3 on breaking changes; `vimanam history --from-ref <old-ref> --to-ref <new-ref> --spec <path>` emits a dated JSON timeline of contract changes across refs, with `--refs commits` to walk commits touching the spec instead of the default `--refs tags`).
 
 Evidence grades: static (adapter-derived schema verified with source_kind deterministic_static), cited (verified citation-bearing element), inferred (summary/description kept only under a verified parent), observed(N) (upgraded only by a live probe)."#;
 
@@ -515,15 +529,17 @@ fn parse_args<T: DeserializeOwned>(tool: &str, arguments: JsonObject) -> Result<
 
 /// Run the stdio MCP server on a fresh Tokio runtime.
 ///
-/// Used by the synchronous CLI dispatch (`nasca mcp [--repo PATH]`). Stdout is
+/// Used by the synchronous CLI dispatch
+/// (`nasca mcp [--repo PATH] [--allow-remote-probes] [--vimanam-bin PATH]`). Stdout is
 /// reserved for JSON-RPC protocol frames; errors are returned to the caller
 /// (which writes them to stderr).
-pub fn run_stdio(repo_root: impl AsRef<Path>) -> Result<(), ServerError> {
+pub fn run_stdio(repo_root: impl AsRef<Path>, policy: ServerPolicy) -> Result<(), ServerError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(ServerError::Runtime)?;
-    runtime.block_on(NascaServer::new(repo_root.as_ref().to_path_buf()).serve_stdio())
+    runtime
+        .block_on(NascaServer::with_policy(repo_root.as_ref().to_path_buf(), policy).serve_stdio())
 }
 
 #[cfg(test)]

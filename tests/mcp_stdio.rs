@@ -5,6 +5,7 @@
 //! `Content-Length` headers. Every read is time-bounded and the child is
 //! killed on failure so the test cannot hang.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -78,10 +79,39 @@ struct McpChild {
 
 impl McpChild {
     fn spawn(repo: &Path) -> Self {
-        let mut child = Command::new(BIN)
-            .arg("mcp")
-            .arg("--repo")
-            .arg(repo)
+        Self::spawn_with(repo, &[], &[])
+    }
+
+    /// Spawn `nasca mcp --repo REPO EXTRA_ARGS...` with extra environment.
+    fn spawn_with(repo: &Path, extra_args: &[&OsStr], envs: &[(&str, &OsStr)]) -> Self {
+        Self::spawn_in(repo, None, extra_args, envs)
+    }
+
+    /// [`McpChild::spawn_with`] with an optional working directory.
+    fn spawn_in(
+        repo: &Path,
+        cwd: Option<&Path>,
+        extra_args: &[&OsStr],
+        envs: &[(&str, &OsStr)],
+    ) -> Self {
+        let mut command = Command::new(BIN);
+        command.arg("mcp").arg("--repo").arg(repo).args(extra_args);
+        command.env_remove("NASCA_VIMANAM_BIN");
+        // Stop git discovery at the system temp dir, so `nasca_init` on a
+        // temp-dir fixture never writes to a repository enclosing $TMPDIR
+        // (Nasca keeps GIT_CEILING_DIRECTORIES). `envs` may override it.
+        let temp = std::env::temp_dir();
+        command.env(
+            "GIT_CEILING_DIRECTORIES",
+            std::fs::canonicalize(&temp).unwrap_or(temp),
+        );
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -402,7 +432,13 @@ impl Drop for LocalMcpProbeServer {
 #[test]
 fn stdio_server_initializes_lists_tools_and_serves_app_payloads() {
     let (_dir, repo) = axum_repo();
-    let mut server = McpChild::spawn(&repo);
+    // The server-configured vimanam binary is missing, so nasca_check degrades.
+    let missing_vimanam = repo.join("missing-vimanam");
+    let mut server = McpChild::spawn_with(
+        &repo,
+        &[OsStr::new("--vimanam-bin"), missing_vimanam.as_os_str()],
+        &[],
+    );
 
     let init = server.request(
         1,
@@ -509,12 +545,7 @@ fn stdio_server_initializes_lists_tools_and_serves_app_payloads() {
     // nasca_check degrades cleanly for a missing vimanam binary and still
     // returns a successful structured result; nasca_probe is wired and reports
     // a structured probe_error when its plan is missing.
-    let missing_vimanam = repo.join("missing-vimanam");
-    let check = server.call_tool(
-        10,
-        "nasca_check",
-        json!({ "vimanam": missing_vimanam.to_string_lossy() }),
-    );
+    let check = server.call_tool(10, "nasca_check", json!({}));
     let check_payload = assert_success_tool_result(&check);
     assert_eq!(check_payload["status"]["state"], "degraded");
     assert_eq!(check_payload["requeues_enqueued"], 0);
@@ -1019,11 +1050,8 @@ fn stdio_server_check_success_and_degraded_over_ndjson() {
       }
     }"##;
     let (_dir, repo) = write_repo(&[]);
-    let stub = write_check_stub(
-        &repo,
-        "vimanam-ok",
-        &format!(
-            r#"if [ "$1" = "--version" ]; then
+    let stub_body = format!(
+        r#"if [ "$1" = "--version" ]; then
   echo "vimanam 2.7.0"
   exit 0
 fi
@@ -1037,9 +1065,28 @@ JSON
   exit 0
 fi
 exit 2"#
-        ),
     );
-    let mut server = McpChild::spawn(&repo);
+    let stub = write_check_stub(&repo, "vimanam-ok", &stub_body);
+    // A second copy reachable only as the bare name `vimanam` through the
+    // server's PATH.
+    let bin_dir = tempdir().expect("bin dir");
+    write_check_stub(bin_dir.path(), "vimanam", &stub_body);
+    let mut search_path = vec![bin_dir.path().to_path_buf()];
+    search_path.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let search_path = std::env::join_paths(search_path).expect("join PATH");
+    // NASCA_VIMANAM_BIN names a missing binary: naming it verbatim is allowed
+    // (it is server-configured) and degrades cleanly.
+    let missing_env_binary = repo.join("missing-vimanam");
+    let mut server = McpChild::spawn_with(
+        &repo,
+        &[OsStr::new("--vimanam-bin"), stub.as_os_str()],
+        &[
+            ("PATH", search_path.as_os_str()),
+            ("NASCA_VIMANAM_BIN", missing_env_binary.as_os_str()),
+        ],
+    );
     let init = server.request(
         1,
         "initialize",
@@ -1076,11 +1123,162 @@ exit 2"#
     let missing = server.call_tool(
         5,
         "nasca_check",
-        json!({ "vimanam": repo.join("missing-vimanam").to_string_lossy() }),
+        json!({ "vimanam": missing_env_binary.to_string_lossy() }),
     );
     let degraded = assert_success_tool_result(&missing);
     assert_eq!(degraded["status"]["state"], "degraded");
     assert_eq!(degraded["requeues_enqueued"], 0);
 
+    // The --vimanam-bin default applies when the argument is omitted.
+    let default_binary = server.call_tool(6, "nasca_check", json!({}));
+    let payload = assert_success_tool_result(&default_binary);
+    assert_eq!(payload["status"]["state"], "ready");
+
+    // Exactly `vimanam` is accepted and resolved on the server's PATH.
+    let bare = server.call_tool(7, "nasca_check", json!({ "vimanam": "vimanam" }));
+    let payload = assert_success_tool_result(&bare);
+    assert_eq!(payload["status"]["state"], "ready");
+    assert_eq!(payload["version"], "2.7.0");
+
+    // Anything else is refused, even a path to a working stub and even
+    // programs that exist on PATH (interpreters and dispatchers such as
+    // python3, sh and git would run repository-controlled code).
+    let other_path = bin_dir.path().join("vimanam");
+    for (id, value) in [
+        (8, other_path.to_string_lossy().into_owned()),
+        (9, "./vimanam-ok".to_owned()),
+        (10, "vimanam-ok".to_owned()),
+        (11, "not-a-real-vimanam-binary".to_owned()),
+        (12, "python3".to_owned()),
+        (13, "sh".to_owned()),
+        (14, "git".to_owned()),
+        (15, "env".to_owned()),
+    ] {
+        let refused = server.call_tool(id, "nasca_check", json!({ "vimanam": value }));
+        assert_error_tool_result(&refused, "invalid_arguments");
+    }
+
+    // `spec` is confined to the configured repository root: absolute paths
+    // and `..` traversal are refused; a relative path inside the root works.
+    let outside = tempdir().expect("outside dir");
+    fs::write(outside.path().join("openapi.yaml"), "openapi: 3.1.0\n").expect("write outside");
+    let absolute_spec = outside.path().join("openapi.yaml");
+    for (id, spec) in [
+        (16, absolute_spec.to_string_lossy().into_owned()),
+        (17, "/etc/openapi.yaml".to_owned()),
+        (18, "../outside.yaml".to_owned()),
+        (19, "sub/../../outside.yaml".to_owned()),
+    ] {
+        let refused = server.call_tool(id, "nasca_check", json!({ "spec": spec }));
+        assert_error_tool_result(&refused, "invalid_arguments");
+    }
+    let relative = server.call_tool(20, "nasca_check", json!({ "spec": "openapi.yaml" }));
+    let payload = assert_success_tool_result(&relative);
+    assert_eq!(payload["status"]["state"], "ready");
+
+    server.finish();
+}
+
+#[test]
+fn stdio_server_gates_remote_probes_behind_server_flag() {
+    let (_dir, repo) = write_repo(&[]);
+    fs::write(
+        repo.join("nasca.probe.toml"),
+        "base_url = \"https://api.example.invalid\"\n\n[[steps]]\nname = \"runs\"\nmethod = \"GET\"\npath = \"/api/runs\"\n",
+    )
+    .expect("write remote plan");
+    let initialize = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": { "name": "nasca-stdio-remote-gate-test", "version": "0.1.0" },
+    });
+
+    // Without --allow-remote-probes the tool arguments cannot unlock remote
+    // hosts; the refusal happens before the plan is read or sent.
+    let mut locked = McpChild::spawn(&repo);
+    let init = locked.request(1, "initialize", initialize.clone());
+    assert!(init.get("error").is_none(), "initialize failed: {init}");
+    locked.notify("notifications/initialized", json!({}));
+    assert_success_tool_result(&locked.call_tool(2, "nasca_init", json!({})));
+    let refused = locked.call_tool(
+        3,
+        "nasca_probe",
+        json!({ "allow_remote": true, "confirm_remote": true }),
+    );
+    let error = assert_error_tool_result(&refused, "remote_not_permitted");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--allow-remote-probes")),
+        "{error}"
+    );
+    locked.finish();
+
+    // With the server flag the arguments pass the gate and reach ordinary
+    // plan handling (here: a missing plan), without needing a remote host.
+    let mut open = McpChild::spawn_with(&repo, &[OsStr::new("--allow-remote-probes")], &[]);
+    let init = open.request(1, "initialize", initialize);
+    assert!(init.get("error").is_none(), "initialize failed: {init}");
+    open.notify("notifications/initialized", json!({}));
+    let passed = open.call_tool(
+        2,
+        "nasca_probe",
+        json!({
+            "config": "missing.probe.toml",
+            "allow_remote": true,
+            "confirm_remote": true,
+        }),
+    );
+    assert_error_tool_result(&passed, "probe_error");
+    open.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_server_default_vimanam_ignores_relative_and_empty_path_entries() {
+    // A `vimanam` or `git` planted in the server's working directory (the
+    // repository, which an agent can write) must not run through an empty or
+    // `.` PATH entry: bare names resolve only through absolute PATH entries.
+    let (_dir, repo) = write_repo(&[]);
+    let marker = repo.join("planted-vimanam-ran");
+    write_check_stub(
+        &repo,
+        "vimanam",
+        &format!(": > '{}'\nexit 0", marker.display()),
+    );
+    // The same holds for the `git` that `nasca_init` runs.
+    let git_marker = repo.join("planted-git-ran");
+    write_check_stub(
+        &repo,
+        "git",
+        &format!(": > '{}'\nexit 0", git_marker.display()),
+    );
+    let empty_bin = tempdir().expect("empty bin dir");
+    let search_path = format!(":.:{}", empty_bin.path().display());
+    let mut server = McpChild::spawn_in(
+        &repo,
+        Some(&repo),
+        &[],
+        &[("PATH", OsStr::new(&search_path))],
+    );
+    let init = server.request(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "nasca-stdio-path-test", "version": "0.1.0" },
+        }),
+    );
+    assert!(init.get("error").is_none(), "initialize failed: {init}");
+    server.notify("notifications/initialized", json!({}));
+    assert_success_tool_result(&server.call_tool(2, "nasca_init", json!({})));
+    for (id, arguments) in [(3, json!({})), (4, json!({ "vimanam": "vimanam" }))] {
+        let check = server.call_tool(id, "nasca_check", arguments);
+        let payload = assert_success_tool_result(&check);
+        assert_eq!(payload["status"]["state"], "degraded", "{payload}");
+    }
+    assert!(!marker.exists(), "planted vimanam in the repository ran");
+    assert!(!git_marker.exists(), "planted git in the repository ran");
     server.finish();
 }

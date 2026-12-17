@@ -1,6 +1,6 @@
 ---
 title: "Installation"
-description: "Install the Nasca binary from crates.io, the public repository, or a local clone; prebuilt installers arrive with the next release, and shell completions are not available yet."
+description: "Install the Nasca binary from crates.io with cargo install, or build it from the public repository or a local clone; see which prebuilt binaries each GitHub release ships. Shell completions are not available yet."
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -17,17 +17,33 @@ The examples below use Unix shell syntax and paths (`~/.cargo/bin`,
 workflow also builds Windows and macOS artifacts.
 </Aside>
 
+## Install from crates.io
+
+`nasca` 0.1.0 is published on crates.io. This is the recommended install:
+
+```bash
+cargo install nasca --locked
+```
+
+`--locked` builds with the `Cargo.lock` shipped in the published crate. Cargo
+builds from source and installs the binary into `~/.cargo/bin`, which is
+normally already on your `PATH`.
+
+The v0.1.0 release ships no packaged archives, so for 0.1.0
+`cargo binstall nasca`
+([cargo-binstall](https://github.com/cargo-bins/cargo-binstall)) may fetch a binary from the third-party QuickInstall service (built by someone
+other than this project) or ask to build from source. Use
+`cargo install nasca --locked` instead. Later releases attach cargo-dist
+archives; see [Prebuilt binaries](#prebuilt-binaries).
+
 ## Install from the public repository
 
-The repository is public, so Cargo can build and install the latest `main`
-directly. This works today:
+To build the latest `main` (unreleased changes included) straight from the
+public repository:
 
 ```bash
 cargo install --git https://github.com/noemaforge/nasca --locked
 ```
-
-`--locked` builds with the committed `Cargo.lock`. Cargo installs the binary
-into `~/.cargo/bin`, which is normally already on your `PATH`.
 
 ## Install from a local clone
 
@@ -47,31 +63,40 @@ cargo build --release --locked
 ./target/release/nasca --version
 ```
 
-## Install from crates.io
-
-`nasca` 0.1.0 is published on crates.io:
-
-```bash
-cargo install nasca
-cargo binstall nasca   # uses a prebuilt binary when one exists, else builds
-```
-
-`cargo binstall` can only use prebuilt artifacts from releases that ship them,
-so it falls back to building from source until the next release.
-
 ## Prebuilt binaries
 
-The v0.1.0 GitHub release has a single Linux x86_64 binary. Starting with
-**v0.1.1**, the cargo-dist release workflow ships prebuilt archives for macOS
-(Apple Silicon and Intel), Linux (aarch64 and x86_64), and Windows (x86_64),
-plus a shell installer and a PowerShell installer, with SHA-256 checksums.
-These are **not available for v0.1.0**, so use a source install above until
-v0.1.1 is published. When it is, download from the
-[GitHub releases page](https://github.com/noemaforge/nasca/releases).
+What the [GitHub releases page](https://github.com/noemaforge/nasca/releases)
+offers depends on the release:
 
-The [Homebrew tap](https://github.com/noemaforge/homebrew-tap) formula is also
-updated automatically from v0.1.1; after that,
-`brew install noemaforge/tap/nasca` installs the prebuilt binary.
+- **v0.1.0** has a single unpackaged Linux x86_64 binary attached (asset
+  `nasca`, built for `x86_64-unknown-linux-gnu`), with no archives, installers,
+  or checksums, and nothing for other platforms.
+- **Releases after v0.1.0** are built by the cargo-dist release workflow. Each
+  one attaches archives for macOS (Apple Silicon and Intel), Linux (aarch64 and
+  x86_64), and Windows (x86_64, MSVC), SHA-256 checksums, a shell installer,
+  and a PowerShell installer. The release page shows the exact install
+  commands for that version.
+
+If the latest release is still v0.1.0, none of the packaged artifacts exist
+yet: install from crates.io instead.
+
+`cargo binstall` looks for archives on the GitHub release that matches the
+crates.io version. For 0.1.0 there are none, which is why it falls back as
+described [above](#install-from-cratesio).
+
+### Homebrew
+
+The [`noemaforge/homebrew-tap`](https://github.com/noemaforge/homebrew-tap)
+tap has a `nasca` formula:
+
+```bash
+brew install noemaforge/tap/nasca
+```
+
+For 0.1.0 it installs the Linux x86_64 binary above and builds from the
+crates.io source everywhere else (Homebrew pulls in Rust for the build). For
+releases after v0.1.0, the release workflow is set up to publish a formula that
+installs the prebuilt archives instead.
 
 ## Shell completions
 

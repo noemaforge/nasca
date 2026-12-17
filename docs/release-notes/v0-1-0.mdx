@@ -16,9 +16,9 @@ Rust core verifies, drops, and emits.
 
 For the full list, see the [0.1.0 changelog entry](https://github.com/noemaforge/nasca/blob/main/CHANGELOG.md#010).
 
-Install 0.1.0 from the public repository today with
-`cargo install --git https://github.com/noemaforge/nasca --locked`; see
-[Installation](../installation.mdx) for crates.io and prebuilt binary status.
+Install 0.1.0 from crates.io with `cargo install nasca --locked`; see
+[Installation](../installation.mdx) for source builds and prebuilt binary
+status.
 
 ## Citation-backed OpenAPI 3.1.0 generation
 
@@ -108,5 +108,8 @@ differential oracle replays under `cargo test --lib formal_oracle`.
   only confirmed elements upgrade to `observed`.
 - Hygiene needs a compatible Vimanam binary providing `surface`; without one,
   `nasca check` reports a degraded warning rather than findings.
-- 0.1.0 is not on crates.io yet, and there are no prebuilt binaries or shell
-  completions: install from source.
+- 0.1.0 ships no packaged prebuilt archives, installers, or shell
+  completions; its GitHub release has a single Linux x86_64 binary. Install
+  with `cargo install nasca --locked`. Without archives, `cargo binstall nasca`
+  may fall back to a third-party QuickInstall binary or prompt to build from
+  source for 0.1.0.

@@ -4,8 +4,8 @@
 [![Docs](https://img.shields.io/badge/docs-vimanam.dev%2Fnasca-047857)](https://vimanam.dev/nasca/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.96-blue.svg)](Cargo.toml)
-<!-- [![crates.io](https://img.shields.io/crates/v/nasca.svg)](https://crates.io/crates/nasca) -->
-<!-- [![Release](https://img.shields.io/github/v/release/noemaforge/nasca)](https://github.com/noemaforge/nasca/releases) -->
+[![crates.io](https://img.shields.io/crates/v/nasca.svg)](https://crates.io/crates/nasca)
+[![Release](https://img.shields.io/github/v/release/noemaforge/nasca)](https://github.com/noemaforge/nasca/releases)
 
 **Nasca draws the lines on the ground; Vimanam flies over them.**
 
@@ -24,29 +24,33 @@ quickstart, the CLI and MCP reference, and the measured benchmarks.
 
 ## Install
 
-Nasca is a single Rust binary (Rust 1.96+). Install it from the public
-repository today:
+Nasca is a single Rust binary (Rust 1.96+), published on crates.io:
 
 ```bash
-cargo install --git https://github.com/noemaforge/nasca --locked
+cargo install nasca --locked
 ```
 
-The crate is also on crates.io (`cargo install nasca`), and from a local clone
-use `cargo install --path . --locked`. Prebuilt archives, shell/PowerShell
-installers, and the Homebrew formula arrive with the next release (v0.1.1);
-shell completions are not available yet. The
+To build the latest `main` instead, use
+`cargo install --git https://github.com/noemaforge/nasca --locked`, or
+`cargo install --path . --locked` from a local clone.
+
+Prebuilt binaries depend on the release. v0.1.0 ships one raw Linux x86_64
+binary and no packaged archives, so `cargo binstall nasca` may fall back to a
+third-party QuickInstall binary or offer to build from source; prefer
+`cargo install nasca --locked`. Releases after v0.1.0 are built by the
+cargo-dist release workflow, with archives for macOS, Linux, and Windows plus
+shell and PowerShell installers attached to the
+[GitHub release](https://github.com/noemaforge/nasca/releases).
+Shell completions are not available yet. The
 [Installation guide](https://vimanam.dev/nasca/installation/) covers every
 option and how to verify the binary.
 
 ## Quickstart
 
-Build from a fresh clone (Rust 1.96+, binary `nasca` version `0.1.0`):
+Install the binary (Rust 1.96+, binary `nasca` version `0.1.0`):
 
 ```bash
-git clone https://github.com/noemaforge/nasca
-cd nasca
-cargo build --release
-export PATH="$PWD/target/release:$PATH"
+cargo install nasca --locked
 nasca --version                 # nasca 0.1.0
 ```
 
@@ -80,8 +84,10 @@ nasca probe --config nasca.probe.toml   # localhost-only unless --allow-remote -
 ```
 
 `nasca check` never hardcodes a binary path or version. Binary selection is
-explicit `--vimanam PATH` (or the MCP `vimanam` argument), then
-`NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`. Capability is probed at runtime
+explicit `--vimanam PATH`, then (for `nasca mcp`) the server's
+`--vimanam-bin PATH`, then `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`. The
+MCP `vimanam` argument may only be exactly `vimanam` or exactly the
+server-configured binary. Capability is probed at runtime
 (`--version` is reported only; a functional `surface` subcommand is required).
 If no compatible binary is found, `check` exits successfully with a degraded
 warning and zero requeues.
@@ -113,8 +119,8 @@ arguments `include` globs and `max_tasks`). The thin skill wrapper lives at
 
 The documentation pages below are published at **[vimanam.dev/nasca](https://vimanam.dev/nasca/)**:
 
-- **[Installation](https://vimanam.dev/nasca/installation/)** — install from crates.io, the public repository, or a local clone; prebuilt installers arrive with the next release, and shell completions are not available yet.
-- **[Quickstart](https://vimanam.dev/nasca/quickstart/)** — build from source and take a small axum fixture from `init` to `assemble` and `report`.
+- **[Installation](https://vimanam.dev/nasca/installation/)** — `cargo install nasca --locked` from crates.io, source builds from the public repository or a local clone, and which prebuilt binaries each release ships; shell completions are not available yet.
+- **[Quickstart](https://vimanam.dev/nasca/quickstart/)** — install `nasca` and take a small axum fixture from `init` to `assemble` and `report`.
 - **[CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)** — every subcommand, global flag, JSON payload shape, exit code, MCP tool and prompt, and workspace lifecycle rule.
 - **[Evidence and citations](https://vimanam.dev/nasca/evidence-and-citations/)** — evidence grades, the `DraftFragment` contract, citation gate rules 1-5, drop accounting, and the `evidence.json` sidecar.
 - **[Framework adapters](https://vimanam.dev/nasca/adapters/)** — the adapter contract, `rust-axum` and `python-ha`, includes and exclusions, and the `register-route` fallback.
@@ -248,11 +254,14 @@ Committed oracle vectors replay under `cargo test --lib formal_oracle`.
 
 ## Installation, status, and license
 
-- **Install:** `cargo install --git https://github.com/noemaforge/nasca --locked`
-  or `cargo install --path . --locked` from a clone (Rust 1.96+, edition 2024, binary
-  `nasca` 0.1.0). See the
+- **Install:** `cargo install nasca --locked` from crates.io (Rust 1.96+,
+  edition 2024, binary `nasca` 0.1.0); from source,
+  `cargo install --git https://github.com/noemaforge/nasca --locked` or
+  `cargo install --path . --locked` from a clone. See the
   [Installation guide](https://vimanam.dev/nasca/installation/).
-- **crates.io:** `nasca` 0.1.0 is published; `cargo install nasca` works.
-  Prebuilt installers come with the next release.
+- **crates.io:** [`nasca`](https://crates.io/crates/nasca) 0.1.0 is published.
+- **Prebuilt binaries:** v0.1.0 has a single Linux x86_64 binary; releases
+  after it ship cargo-dist archives and installers for macOS, Linux, and
+  Windows.
 - **Status:** early development; the docs site tracks the shipped surface.
 - **License:** Apache-2.0; see [`LICENSE`](LICENSE).

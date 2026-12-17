@@ -2945,13 +2945,18 @@ impl SchemaOrigin {
         }
     }
 
-    /// Element kind for property/items updates: schema-fragment properties are
-    /// `requestField` (matching `app.rs`'s `KeptElementRecord` for shared
-    /// schema fragments); inline route response properties are `responseField`.
+    /// Element kind reported on probe updates and requeues for property/items
+    /// observations. Every field the reconciler inspects was observed in a
+    /// response body, so both origins report `responseField`, including
+    /// properties of a shared `$ref` schema at
+    /// `/components/schemas/<Name>/properties/<field>`. (The schema
+    /// fragment's own kept records keep the submission-time `requestField`
+    /// convention; updates are applied by pointer, so the reported kind does
+    /// not need to match the stored record's kind.) `ResponseField` already
+    /// exists in the formal `ElementKind` model, so this adds no model drift.
     fn element_kind(self) -> ElementKind {
         match self {
-            Self::Shared => ElementKind::RequestField,
-            Self::Inline => ElementKind::ResponseField,
+            Self::Shared | Self::Inline => ElementKind::ResponseField,
         }
     }
 }
@@ -5262,9 +5267,9 @@ expect_status = [200]
             .find(|update| update.pointer.ends_with("/properties/id"))
             .expect("id update");
         assert_eq!(id_update.task_id, "schema:RunSummary");
-        // Shared-schema properties are `requestField` (matching app.rs's
-        // KeptElementRecord for schema fragments), not `responseField`.
-        assert_eq!(id_update.element_kind, "requestField");
+        // Shared-schema properties observed in a response body report
+        // `responseField` (they were seen in a response, not a request).
+        assert_eq!(id_update.element_kind, "responseField");
         assert_eq!(id_update.evidence, "observed:1");
         assert_eq!(
             id_update.citation,
@@ -5275,7 +5280,7 @@ expect_status = [200]
             .iter()
             .find(|update| update.pointer.ends_with("/properties/seed"))
             .expect("seed update");
-        assert_eq!(seed_update.element_kind, "requestField");
+        assert_eq!(seed_update.element_kind, "responseField");
         assert_eq!(seed_update.evidence, "observed:1");
     }
 
@@ -5340,7 +5345,7 @@ expect_status = [200]
                 Some(&sanitized),
                 "{requeue:?}"
             );
-            assert_eq!(requeue.element_kind.as_deref(), Some("requestField"));
+            assert_eq!(requeue.element_kind.as_deref(), Some("responseField"));
             assert_eq!(requeue.task_id, "schema:RunSummary");
             assert_eq!(requeue.target_key, "RunSummary");
         }
@@ -5894,7 +5899,7 @@ expect_status = [200]
         let items_pointer = "/components/schemas/RunSummary/properties/tags/items";
 
         // First element type matches: `/items` is confirmed with the items
-        // citation and a shared-schema requestField kind.
+        // citation and the `responseField` kind.
         let ok_run = t53_run(vec![t53_step(
             "get-run",
             "/api/runs/{{run_id}}",
@@ -5917,7 +5922,7 @@ expect_status = [200]
             .iter()
             .find(|update| update.pointer == items_pointer)
             .expect("items update");
-        assert_eq!(items_update.element_kind, "requestField");
+        assert_eq!(items_update.element_kind, "responseField");
         assert_eq!(items_update.task_id, "schema:RunSummary");
         assert_eq!(items_update.evidence, "observed:1");
         assert_eq!(items_update.citation, Some(items_citation.clone()));
@@ -5956,7 +5961,7 @@ expect_status = [200]
         assert_eq!(requeue.verdict, "typeMismatch");
         assert_eq!(requeue.expected.as_deref(), Some("string"));
         assert_eq!(requeue.observed.as_deref(), Some("int"));
-        assert_eq!(requeue.element_kind.as_deref(), Some("requestField"));
+        assert_eq!(requeue.element_kind.as_deref(), Some("responseField"));
         assert_eq!(requeue.task_id, "schema:RunSummary");
         assert_eq!(requeue.target_key, "RunSummary");
         assert_eq!(requeue.http_status, Some(200));
@@ -6239,7 +6244,7 @@ expect_status = [200]
             .iter()
             .find(|update| update.pointer.ends_with("/properties/tags/items"))
             .expect("items update");
-        assert_eq!(items_update.element_kind, "requestField");
+        assert_eq!(items_update.element_kind, "responseField");
         assert_eq!(items_update.evidence, "observed:1");
     }
 

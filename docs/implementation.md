@@ -9,7 +9,7 @@ Build-ready specification for **`github.com/noemaforge/nasca`** (crate/binary `n
 ## 1. Overview & Design Principles
 
 - **Goal:** Point Nasca at a codebase with no API spec and produce an **OpenAPI 3.1.0** document (`openapi.yaml`) where every operation, parameter, header, schema field, status code, and auth requirement cites the `file:line` it came from — and optional live probing upgrades fields from `cited` to `observed`.
-- **Repo & crate:** `noemaforge/nasca` (crate/binary `nasca`; not yet published to crates.io).
+- **Repo & crate:** `noemaforge/nasca` (crate/binary `nasca`; 0.1.0 published to crates.io).
 - **Build method:** agentic Implementation/Review/Remediation loops from OpenCode (Nexus Auto opening phase, then OpenCode Go models; see `docs/submission.md`).
 - **Zero LLM calls in the binary:** `nasca` contains no model client and requires no API key. Reading handlers and drafting descriptions runs in the user's coding agent (`nexus claude`, `nexus codex`, `nexus opencode`) over **MCP** or **CLI**.
 - **Output format:** Clean **OpenAPI 3.1.0** (`openapi.yaml`) + JSON Pointer–indexed **`evidence.json`** sidecar by default (`--inline-evidence` adds `x-evidence` extensions on request).
@@ -408,11 +408,12 @@ All CLI subcommands accept the global flags `--json` and `--repo PATH` (default 
 | Hygiene check | `nasca check [--spec PATH] [--vimanam PATH]` | `nasca_check` | Run `vimanam surface`, ingest Contract v2 JSON, enqueue `requeue` tasks |
 | Live probe | `nasca probe --config nasca.probe.toml [--allow-remote] [--confirm-remote] [--check-unauthenticated] [--timeout-secs N]` | `nasca_probe` | Execute probe plan, persist `probe_runs`, upgrade kept `cited`/`static` → `observed(n)`, enqueue mismatches |
 | Scorecard | `nasca report` | `nasca_report` | Output route coverage, drop rate, evidence mix, hygiene & probe stats |
-| MCP server | `nasca mcp [--repo PATH]` | *(server entrypoint)* | Serve tools and the `nasca_spec_repo` MCP prompt over `rmcp` stdio |
+| MCP server | `nasca mcp [--repo PATH] [--allow-remote-probes] [--vimanam-bin PATH]` | *(server entrypoint)* | Serve tools and the `nasca_spec_repo` MCP prompt over `rmcp` stdio |
 
 ### MCP tool behavior (T4.6)
 
-- **Transport:** `nasca mcp [--repo PATH]` serves `rmcp` over stdio using
+- **Transport:** `nasca mcp [--repo PATH] [--allow-remote-probes]
+  [--vimanam-bin PATH]` serves `rmcp` over stdio using
   newline-delimited JSON-RPC 2.0 (one JSON object per line, no
   `Content-Length` headers). The repository root configured at startup
   (`--repo`, default `.`) is used by every tool. Stdout carries only protocol
@@ -448,11 +449,17 @@ All CLI subcommands accept the global flags `--json` and `--repo PATH` (default 
   `nasca_probe` is wired to `App::probe` and returns the same structured
   `ProbeAppResult` as `nasca probe --json` (default config
   `nasca.probe.toml` resolved against the configured repository root).
+  Unless the server was started with `nasca mcp --allow-remote-probes`, a
+  `nasca_probe` call that sets `allow_remote` or `confirm_remote` fails with
+  `remote_not_permitted` before the plan is read or any request is sent;
+  with the flag, both arguments are still required for a remote base URL.
   `nasca_check` is wired to `App::check` and returns the same `CheckResult` as
-  `nasca check --json`; its optional arguments are `spec` (relative to the
-  configured root unless absolute; defaults to `openapi.yaml` assembled on
-  demand), `vimanam` (binary path/name; defaults to `NASCA_VIMANAM_BIN` and
-  then `vimanam` on `PATH`), and
+  `nasca check --json`; its optional arguments are `spec` (a relative path
+  confined to the configured root, absolute paths and `..` rejected; defaults
+  to `openapi.yaml` assembled on demand), `vimanam` (only exactly `vimanam` or
+  exactly the server-configured `nasca mcp --vimanam-bin` / `NASCA_VIMANAM_BIN`
+  value; defaults to `--vimanam-bin`, then `NASCA_VIMANAM_BIN`, then `vimanam`
+  resolved through absolute `PATH` entries), and
   `timeout_secs` (must be >= 1). A missing or incompatible `vimanam` returns a
   successful structured result with `status.state = "degraded"` and no
   requeues; a missing explicit spec returns `io_error`, and surface/parse

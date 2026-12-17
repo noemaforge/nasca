@@ -5,7 +5,10 @@ import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
 ---
 
 <Tabs>
-  <TabItem label="Public repo">
+  <TabItem label="crates.io">
+    <Code lang="bash" code="cargo install nasca --locked" />
+  </TabItem>
+  <TabItem label="Public repo (main)">
     <Code lang="bash" code="cargo install --git https://github.com/noemaforge/nasca --locked" />
   </TabItem>
   <TabItem label="Local clone">
@@ -15,11 +18,5 @@ import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
 cd nasca
 cargo install --path . --locked`}
     />
-  </TabItem>
-  <TabItem label="crates.io (coming)">
-    <p>
-      Not published yet. Once <code>nasca</code> 0.1.0 is on crates.io:
-    </p>
-    <Code lang="bash" code="cargo install nasca" />
   </TabItem>
 </Tabs>

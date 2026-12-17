@@ -1,6 +1,6 @@
 ---
 title: "Quickstart"
-description: "Install Nasca from source and turn a small axum fixture into a citation-backed OpenAPI 3.1.0 spec and evidence.json sidecar end to end."
+description: "Install Nasca and turn a small axum fixture into a citation-backed OpenAPI 3.1.0 spec and evidence.json sidecar end to end."
 ---
 
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -16,7 +16,8 @@ end, with every element citing a real `file:line` in the repository.
 ## Install
 
 Nasca is a single Rust binary named `nasca` (version `0.1.0`, Rust `1.96+`,
-edition 2024). Pick an install path; only the first two work today:
+edition 2024), published on crates.io. Pick an install path; all three build
+from source:
 
 <InstallSwitcher />
 
@@ -90,7 +91,9 @@ From the root of the repository you want to spec:
    ```
 
    Creates `.nasca/state.db` and pins the canonical repository root, current
-   git commit, and detected adapters.
+   git commit, and detected adapters. In a git repository it also adds
+   `.nasca/` to the enclosing repository's `.git/info/exclude`, so the state
+   database stays out of `git status`.
 
 2. **Discover tasks.**
 

@@ -7,5 +7,6 @@ pub mod citation_reader;
 pub mod openapi_emit;
 pub mod pointer;
 pub mod probe_runner;
+pub mod program_path;
 pub mod store;
 pub mod vimanam;

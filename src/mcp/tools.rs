@@ -46,7 +46,7 @@ use crate::core::discovery::Transport;
 use crate::core::fragment::Citation;
 use crate::io::probe_runner::{BaseUrlPolicy, RunOptions};
 use crate::io::store::TaskKind;
-use crate::io::vimanam::VimanamOptions;
+use crate::io::vimanam::{DEFAULT_VIMANAM_BIN, VimanamOptions};
 
 /// Stable MCP tool names exposed by the Nasca server.
 pub const TOOL_INIT: &str = "nasca_init";
@@ -200,9 +200,9 @@ pub struct DiscoverArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NextKind {
-    /// Phase 1.5 shared schema tasks.
+    /// Shared schema tasks.
     Schema,
-    /// Phase 2 route tasks.
+    /// Route tasks.
     Route,
     /// Requeue tasks from probe mismatches or hygiene findings.
     Requeue,
@@ -347,9 +347,14 @@ pub struct CheckArgs {
     /// paths and `..` traversal are rejected with `invalid_arguments`.
     #[serde(default)]
     pub spec: Option<String>,
-    /// Optional executable to use as `vimanam` (a path or a name on `PATH`;
-    /// default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Any executable
-    /// that implements the `surface` subcommand can be supplied.
+    /// Optional `vimanam` binary selection. Over MCP the only accepted
+    /// values are exactly `vimanam` (looked up on the server's `PATH`) or
+    /// exactly the binary configured server-side (`nasca mcp --vimanam-bin
+    /// PATH` or `NASCA_VIMANAM_BIN`). Any other value, including other
+    /// program names and paths, is rejected with `invalid_arguments`.
+    /// Default when omitted: `--vimanam-bin`, then `NASCA_VIMANAM_BIN`, then
+    /// `vimanam` on `PATH`. Bare names are looked up only in absolute `PATH`
+    /// directories.
     #[serde(default)]
     pub vimanam: Option<String>,
     /// Optional per-invocation timeout in seconds (must be >= 1).
@@ -371,13 +376,16 @@ pub struct ProbeArgs {
     pub config: Option<String>,
     /// Permit a remote base_url host (must be paired with `confirm_remote`).
     ///
-    /// Over MCP both flags are supplied by the calling agent, not a human:
-    /// the two-flag remote lock is the agent's explicit choice.
+    /// Over MCP this only takes effect when the server was started with
+    /// `nasca mcp --allow-remote-probes` (a human decision at server start).
+    /// Without that flag, any call that sets `allow_remote` or
+    /// `confirm_remote` is refused with `remote_not_permitted` before any
+    /// network activity; localhost probing is unaffected.
     #[serde(default)]
     pub allow_remote: bool,
     /// Explicitly confirm remote probing (paired with `allow_remote`).
     ///
-    /// See `allow_remote`: over MCP there is no interactive human confirmation.
+    /// Gated by `nasca mcp --allow-remote-probes` exactly like `allow_remote`.
     #[serde(default)]
     pub confirm_remote: bool,
     /// Also send an unauthenticated copy of each step to verify security guards.
@@ -399,6 +407,57 @@ impl Default for ProbeArgs {
             timeout_secs: None,
         }
     }
+}
+
+/// Server-start policy for MCP tools, fixed by the human who launched
+/// `nasca mcp` and never widened by tool arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerPolicy {
+    /// `nasca mcp --allow-remote-probes`: when false, `nasca_probe` refuses
+    /// `allow_remote`/`confirm_remote` with `remote_not_permitted`.
+    pub allow_remote_probes: bool,
+    /// `nasca mcp --vimanam-bin PATH`: the server-configured `vimanam`
+    /// binary, used as the `nasca_check` default and accepted verbatim as the
+    /// `vimanam` argument.
+    pub vimanam_bin: Option<PathBuf>,
+}
+
+/// Select the program `nasca_check` runs over MCP under the server policy.
+///
+/// `value` is the caller's `vimanam` argument and `configured` the
+/// server-configured binaries (`nasca mcp --vimanam-bin`, then
+/// `NASCA_VIMANAM_BIN`), both fixed by the human who started the server.
+///
+/// - omitted: the first configured binary, else `vimanam`;
+/// - exactly `vimanam` ([`DEFAULT_VIMANAM_BIN`]): the default name;
+/// - exactly a configured binary: that binary.
+///
+/// Every other value (another program name, any path, blank) is
+/// `invalid_arguments`: the caller cannot choose what program runs.
+fn select_mcp_vimanam(value: Option<&str>, configured: &[PathBuf]) -> Result<PathBuf, ToolError> {
+    let Some(value) = value else {
+        return Ok(configured
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_VIMANAM_BIN)));
+    };
+    if value == DEFAULT_VIMANAM_BIN {
+        return Ok(PathBuf::from(DEFAULT_VIMANAM_BIN));
+    }
+    if configured
+        .iter()
+        .any(|binary| binary.as_os_str() == std::ffi::OsStr::new(value))
+    {
+        return Ok(PathBuf::from(value));
+    }
+    Err(ToolError::new(
+        "invalid_arguments",
+        format!(
+            "vimanam over MCP must be omitted, exactly {DEFAULT_VIMANAM_BIN:?}, or exactly the \
+             server-configured binary (nasca mcp --vimanam-bin PATH or NASCA_VIMANAM_BIN); \
+             got {value:?}"
+        ),
+    ))
 }
 
 fn resolve_init_root(configured: &Path, repo: Option<&str>) -> Result<PathBuf, ToolError> {
@@ -493,12 +552,14 @@ fn init_result_from_app(app: App) -> Result<InitResult, ToolError> {
         .ok_or_else(|| ToolError::new("missing_meta", "workspace metadata row was not written"))?;
     let adapters: Vec<String> = serde_json::from_str(&meta.adapters_json)
         .map_err(|err| ToolError::new("json_error", err.to_string()))?;
+    let git_exclude = crate::app::exclude_workspace_from_git(&repo_root);
     Ok(InitResult {
         repo_root,
         workspace_path,
         git_commit: meta.git_commit,
         adapters,
         created_at: meta.created_at,
+        git_exclude,
     })
 }
 
@@ -615,7 +676,17 @@ pub fn run_assemble(
 }
 
 /// `nasca_check`: run `vimanam surface` hygiene checks and enqueue requeues.
-pub fn run_check(configured_root: &Path, args: &CheckArgs) -> Result<CheckResult, ToolError> {
+///
+/// The `vimanam` argument is restricted by `select_mcp_vimanam`; the
+/// default binary is `policy.vimanam_bin`, then `NASCA_VIMANAM_BIN`, then
+/// `vimanam`. A bare program name is resolved to an absolute path through
+/// `crate::io::program_path::resolve_program_on_path`, skipping empty and
+/// relative `PATH` entries.
+pub fn run_check(
+    configured_root: &Path,
+    policy: &ServerPolicy,
+    args: &CheckArgs,
+) -> Result<CheckResult, ToolError> {
     if args.timeout_secs == Some(0) {
         return Err(ToolError::new(
             "invalid_arguments",
@@ -626,15 +697,18 @@ pub fn run_check(configured_root: &Path, args: &CheckArgs) -> Result<CheckResult
     if let Some(spec) = args.spec.as_deref() {
         options = options.with_spec(confine_relative_path(configured_root, spec, "spec")?);
     }
-    if let Some(vimanam) = args.vimanam.as_deref() {
-        if vimanam.trim().is_empty() {
-            return Err(ToolError::new(
-                "invalid_arguments",
-                "vimanam must not be empty",
-            ));
-        }
-        options = options.with_binary(PathBuf::from(vimanam));
+    let mut configured: Vec<PathBuf> = policy.vimanam_bin.iter().cloned().collect();
+    if let Some(env) = std::env::var_os(crate::io::vimanam::VIMANAM_BIN_ENV)
+        && !env.to_string_lossy().trim().is_empty()
+    {
+        configured.push(PathBuf::from(env));
     }
+    let program = select_mcp_vimanam(args.vimanam.as_deref(), &configured)?;
+    let path_var = std::env::var_os("PATH");
+    options = options.with_binary(crate::io::program_path::resolve_program_on_path(
+        &program,
+        path_var.as_deref(),
+    ));
     if let Some(timeout_secs) = args.timeout_secs {
         options = options.with_timeout(std::time::Duration::from_secs(timeout_secs));
     }
@@ -643,11 +717,28 @@ pub fn run_check(configured_root: &Path, args: &CheckArgs) -> Result<CheckResult
 }
 
 /// `nasca_probe`: execute a probe plan, reconcile verdicts, and persist the run.
-pub fn run_probe(configured_root: &Path, args: &ProbeArgs) -> Result<ProbeAppResult, ToolError> {
+///
+/// Remote probing over MCP needs the server-start flag
+/// `nasca mcp --allow-remote-probes`; without it a call setting
+/// `allow_remote` or `confirm_remote` is refused with `remote_not_permitted`
+/// before the plan is read or any request is sent.
+pub fn run_probe(
+    configured_root: &Path,
+    policy: &ServerPolicy,
+    args: &ProbeArgs,
+) -> Result<ProbeAppResult, ToolError> {
     if args.timeout_secs == Some(0) {
         return Err(ToolError::new(
             "invalid_arguments",
             "timeout_secs must be at least 1",
+        ));
+    }
+    if (args.allow_remote || args.confirm_remote) && !policy.allow_remote_probes {
+        return Err(ToolError::new(
+            "remote_not_permitted",
+            "remote probing over MCP is disabled: restart the server with \
+             `nasca mcp --allow-remote-probes` to let allow_remote/confirm_remote take effect \
+             (localhost probing needs neither)",
         ));
     }
     // Accept both advertised default (`Some("nasca.probe.toml")`) and an
@@ -1106,23 +1197,35 @@ pub fn register() {
         let (_dir, repo) = axum_repo();
         run_init(&repo, &InitArgs::default()).expect("init");
         let missing_binary = repo.join("missing-vimanam");
-        let check = run_check(
-            &repo,
-            &CheckArgs {
-                vimanam: Some(missing_binary.to_string_lossy().into_owned()),
-                ..CheckArgs::default()
-            },
-        )
-        .expect("missing vimanam degrades cleanly");
+        let policy = ServerPolicy {
+            vimanam_bin: Some(missing_binary.clone()),
+            ..ServerPolicy::default()
+        };
+        let check = run_check(&repo, &policy, &CheckArgs::default())
+            .expect("missing server-configured vimanam degrades cleanly");
         assert!(matches!(
             check.status,
             crate::app::CheckStatus::Degraded { .. }
         ));
         assert_eq!(check.requeues_enqueued, 0);
         assert!(check.findings.is_empty());
+        let check = run_check(
+            &repo,
+            &policy,
+            &CheckArgs {
+                vimanam: Some(missing_binary.to_string_lossy().into_owned()),
+                ..CheckArgs::default()
+            },
+        )
+        .expect("the server-configured binary is accepted verbatim");
+        assert!(matches!(
+            check.status,
+            crate::app::CheckStatus::Degraded { .. }
+        ));
 
         let zero_timeout = run_check(
             &repo,
+            &policy,
             &CheckArgs {
                 timeout_secs: Some(0),
                 ..CheckArgs::default()
@@ -1135,6 +1238,7 @@ pub fn register() {
         for spec in ["../outside.yaml", "/etc/openapi.yaml"] {
             let err = run_check(
                 &repo,
+                &policy,
                 &CheckArgs {
                     spec: Some(spec.to_owned()),
                     ..CheckArgs::default()
@@ -1145,6 +1249,7 @@ pub fn register() {
         }
         let missing = run_check(
             &repo,
+            &policy,
             &CheckArgs {
                 spec: Some("does-not-exist.yaml".to_owned()),
                 ..CheckArgs::default()
@@ -1157,11 +1262,12 @@ pub fn register() {
             ProbeArgs::default().config.as_deref(),
             Some("nasca.probe.toml")
         );
-        let err = run_probe(&repo, &ProbeArgs::default()).expect_err("missing plan");
+        let err = run_probe(&repo, &policy, &ProbeArgs::default()).expect_err("missing plan");
         assert_eq!(err.code, "probe_error");
         assert!(err.message.contains("nasca.probe.toml"), "{}", err.message);
         let err = run_probe(
             &repo,
+            &policy,
             &ProbeArgs {
                 config: None,
                 ..ProbeArgs::default()
@@ -1173,6 +1279,7 @@ pub fn register() {
 
         let zero = run_probe(
             &repo,
+            &policy,
             &ProbeArgs {
                 timeout_secs: Some(0),
                 ..ProbeArgs::default()
@@ -1206,5 +1313,171 @@ pub fn register() {
         )
         .expect_err("absolute path must be rejected");
         assert_eq!(absolute.code, "invalid_arguments");
+    }
+
+    #[cfg(unix)]
+    fn write_executable(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write executable");
+        let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).expect("chmod");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_vimanam_policy_accepts_only_default_name_and_configured_binary() {
+        let other_dir = tempdir().expect("other dir");
+        let configured = write_executable(other_dir.path(), "configured-vimanam");
+        let configured_list = vec![configured.clone()];
+
+        // Omitted: the configured binary, else the default name.
+        assert_eq!(
+            select_mcp_vimanam(None, &configured_list).expect("default"),
+            configured
+        );
+        assert_eq!(
+            select_mcp_vimanam(None, &[]).expect("default"),
+            PathBuf::from("vimanam")
+        );
+        // Exactly `vimanam`: accepted with or without a configured binary.
+        assert_eq!(
+            select_mcp_vimanam(Some("vimanam"), &configured_list).expect("vimanam"),
+            PathBuf::from("vimanam")
+        );
+        assert_eq!(
+            select_mcp_vimanam(Some("vimanam"), &[]).expect("vimanam"),
+            PathBuf::from("vimanam")
+        );
+        // Exactly the server-configured binary: accepted verbatim.
+        assert_eq!(
+            select_mcp_vimanam(Some(configured.to_str().expect("utf-8")), &configured_list)
+                .expect("configured binary"),
+            configured
+        );
+
+        // Any other program name (interpreters and dispatchers included),
+        // any path, drive-prefixed names and blanks are rejected.
+        let absolute_other = other_dir
+            .path()
+            .join("vimanam")
+            .to_string_lossy()
+            .into_owned();
+        for value in [
+            absolute_other.as_str(),
+            "python3",
+            "sh",
+            "bash",
+            "git",
+            "env",
+            "node",
+            "perl",
+            "vimanam2",
+            "VIMANAM",
+            " vimanam",
+            "vimanam ",
+            "./vimanam",
+            "bin/vimanam",
+            "../vimanam",
+            "..",
+            "sub\\vimanam",
+            "C:vimanam",
+            "vimanam:stream",
+            "",
+            "   ",
+        ] {
+            let err = select_mcp_vimanam(Some(value), &configured_list).expect_err(value);
+            assert_eq!(err.code, "invalid_arguments", "{value:?}");
+        }
+    }
+
+    #[test]
+    fn tools_check_rejects_vimanam_paths_over_mcp() {
+        let (_dir, repo) = axum_repo();
+        run_init(&repo, &InitArgs::default()).expect("init");
+        let outside = tempdir().expect("outside");
+        let arbitrary = outside.path().join("payload.sh");
+        for value in [
+            arbitrary.to_string_lossy().into_owned(),
+            "./payload.sh".to_owned(),
+            "python3".to_owned(),
+            "sh".to_owned(),
+            "git".to_owned(),
+        ] {
+            let err = run_check(
+                &repo,
+                &ServerPolicy::default(),
+                &CheckArgs {
+                    vimanam: Some(value.clone()),
+                    ..CheckArgs::default()
+                },
+            )
+            .expect_err("path vimanam must be rejected");
+            assert_eq!(err.code, "invalid_arguments", "{value}");
+        }
+    }
+
+    #[test]
+    fn tools_probe_refuses_remote_flags_without_server_opt_in() {
+        let (_dir, repo) = axum_repo();
+        run_init(&repo, &InitArgs::default()).expect("init");
+        // A plan pointing at a remote host: the refusal must come from the
+        // server gate, before the plan is read or any request is sent.
+        fs::write(
+            repo.join("nasca.probe.toml"),
+            "base_url = \"https://api.example.invalid\"\n\n[[steps]]\nname = \"runs\"\nmethod = \"GET\"\npath = \"/api/runs\"\n",
+        )
+        .expect("write plan");
+        let locked = ServerPolicy::default();
+        for (allow_remote, confirm_remote) in [(true, true), (true, false), (false, true)] {
+            let err = run_probe(
+                &repo,
+                &locked,
+                &ProbeArgs {
+                    allow_remote,
+                    confirm_remote,
+                    ..ProbeArgs::default()
+                },
+            )
+            .expect_err("remote flags refused without --allow-remote-probes");
+            assert_eq!(err.code, "remote_not_permitted", "{}", err.message);
+            assert!(
+                err.message.contains("--allow-remote-probes"),
+                "{}",
+                err.message
+            );
+        }
+
+        // With the server opt-in the flags pass the gate and reach the
+        // ordinary plan handling (a missing plan here), proving the gate is
+        // what refused above without needing a real remote host.
+        let open = ServerPolicy {
+            allow_remote_probes: true,
+            ..ServerPolicy::default()
+        };
+        let err = run_probe(
+            &repo,
+            &open,
+            &ProbeArgs {
+                config: Some("missing.probe.toml".to_owned()),
+                allow_remote: true,
+                confirm_remote: true,
+                ..ProbeArgs::default()
+            },
+        )
+        .expect_err("missing plan after the gate");
+        assert_eq!(err.code, "probe_error", "{}", err.message);
+        assert!(
+            err.message.contains("missing.probe.toml"),
+            "{}",
+            err.message
+        );
+
+        // Without the flags, the remote plan is still refused by the
+        // existing base-URL lock, whatever the server policy.
+        let err = run_probe(&repo, &open, &ProbeArgs::default()).expect_err("remote plan");
+        assert_ne!(err.code, "remote_not_permitted");
     }
 }

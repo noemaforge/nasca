@@ -75,13 +75,19 @@ order:
    root) runs a local probe, returns the same summary as
    `nasca probe --json`, upgrades confirmed kept elements to `observed(n)`,
    and enqueues requeue tasks for mismatches. Remote hosts require both
-   `allow_remote` and `confirm_remote`.
+   `allow_remote` and `confirm_remote`, and the server must have been started
+   with `nasca mcp --allow-remote-probes`; otherwise the call fails with
+   `remote_not_permitted`. Report that to the user: only they can restart the
+   server with that flag.
 
 `nasca_check` runs `vimanam surface` on `openapi.yaml` (assembled on demand)
 and enqueues requeue tasks for hygiene findings. When vimanam is missing or
 does not provide a working `surface` subcommand, it returns a
 successful degraded status with a warning and zero requeues; report that
-rather than inventing findings.
+rather than inventing findings. Leave its optional `vimanam` argument out:
+it only accepts exactly `vimanam` or exactly the server-configured binary
+(`nasca mcp --vimanam-bin PATH` or `NASCA_VIMANAM_BIN`); any other program name
+or path is rejected with `invalid_arguments`.
 
 ## Downstream vimanam commands
 

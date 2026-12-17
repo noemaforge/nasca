@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nasca mcp --allow-remote-probes`: server-start opt-in that lets
+  `nasca_probe` honour `allow_remote` + `confirm_remote`.
+- `nasca mcp --vimanam-bin PATH`: server-configured `vimanam` binary for
+  `nasca_check`.
+- `nasca init` adds `.nasca/` to the enclosing git repository's
+  `info/exclude` file (worktree-aware, idempotent) and reports it as
+  `git_exclude` in the init payload, with the file's absolute path, or
+  `git_not_found` when no executable `git` is on an absolute `PATH` entry.
+  A symlinked `info/` or `info/exclude` is refused (`failed`), never written
+  through.
+- cargo-dist release workflow: tagged releases after 0.1.0 attach archives for
+  macOS (aarch64, x86_64), Linux (aarch64, x86_64), and Windows (x86_64), with
+  SHA-256 checksums and shell/PowerShell installers. The workflow is set up
+  to publish the Homebrew formula to `noemaforge/homebrew-tap` once a
+  `HOMEBREW_TAP_TOKEN` repository secret is configured. The release plan
+  refuses to run unless
+  the tagged commit has a green `CI` run on `main`.
+
+### Changed
+
+- MCP `nasca_probe` refuses `allow_remote`/`confirm_remote` with
+  `remote_not_permitted` unless the server was started with
+  `--allow-remote-probes`.
+- MCP `nasca_check.vimanam` accepts only exactly `vimanam` or exactly the
+  server-configured binary (`--vimanam-bin` / `NASCA_VIMANAM_BIN`); any other
+  name or path returns `invalid_arguments`. Over MCP, bare names resolve only
+  through absolute `PATH` entries. The CLI `--vimanam` is unchanged.
+- `nasca init` / MCP `nasca_init` run `git` only from absolute `PATH`
+  directories (never through an empty or `.` entry), with repository
+  `core.fsmonitor` and hooks disabled and inherited `GIT_DIR`-style variables
+  cleared (`GIT_CEILING_DIRECTORIES` is respected). Bare program names
+  (`git`, the MCP default `vimanam`) skip PATH candidates this user cannot
+  execute and, on Windows, resolve through `PATHEXT` (`git` -> `git.exe`),
+  limited to the `.COM`, `.EXE`, `.BAT` and `.CMD` extensions that can be
+  spawned, instead of matching extensionless files.
+- Probe updates and requeues for shared `$ref` schema properties report
+  `element_kind: "responseField"` instead of `requestField`.
+- `--help` and MCP tool descriptions say "shared schema tasks" and "route
+  tasks" instead of blueprint phase numbers.
+
 ## [0.1.0]
 
 ### Added
@@ -38,6 +80,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CLI and MCP reference, evidence and citations, adapters, probing, benchmarks,
   and the Lean proofs.
 
-<!-- v0.1.0 is tagged only locally until pushed, so these avoid tag-based links that would 404. -->
-[Unreleased]: https://github.com/noemaforge/nasca/commits/main
-[0.1.0]: https://vimanam.dev/nasca/release-notes/v0-1-0/
+[Unreleased]: https://github.com/noemaforge/nasca/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/noemaforge/nasca/releases/tag/v0.1.0

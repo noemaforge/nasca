@@ -36,9 +36,12 @@
 > the pending remediation commit lands). See §5.1. Do not submit until the push
 > is complete and the repo page shows `0d8b929` (or newer).
 >
-> **crates.io:** `Cargo.toml` names the crate `nasca`, but it is not published
-> on crates.io (`README.md` says so, and `cargo search nasca` shows no exact
-> match). Do not claim a crates.io release.
+> **crates.io:** the crate `nasca` 0.1.0 is published on crates.io
+> (`cargo search nasca` lists `nasca = "0.1.0"`, checked 17 Dec 2026), and
+> `cargo install nasca --locked` is the documented install (`README.md`,
+> `docs/installation.mdx`). Only the source crate is published, and the v0.1.0
+> GitHub release has a single Linux x86_64 binary: no packaged archives or
+> installers (the cargo-dist workflow applies to releases after v0.1.0).
 
 ### 1.2 Project overview (paste draft, ~150 words)
 
@@ -116,7 +119,7 @@ Upload after recording (§2–§3). Paste the HackerSquad video URL here once up
 | **A (use this)** | "My favorite feature about Fireworks Nexus is… Nexus Auto's turn-by-turn model selection. It let one continuous session take an empty repo to the proved Lean 4.37.0 trust-boundary models, the differential oracle vectors, and the matching pure-Rust core — 19 commits in about 16 minutes on 16 Dec 2026 (00:11–00:27 IST), including T1.1–T1.11, T2.1–T2.7, and T3.1." | Git history proves the 19 commits and timestamps: `git log --oneline 1bf8123^..bfe8c1a`; the repo docs describe Lean-first proofs/oracle/core (`docs/implementation.md` §3, §12; `formal/README.md`). Build-session attribution to Nexus Auto is from the user/session record, **not** encoded in git commits. | **Best supported.** Concrete, time-stamped, and directly tied to Nexus Auto's defining feature. Flag: say "built in Nexus Auto" only if the user confirms the early session attribution (§6 rows 15–16). |
 | **B (fallback)** | "My favorite feature about Fireworks Nexus is… how cleanly it meets the agent over stdio MCP. Nasca's `nasca_spec_repo` prompt and nine tools plug into `nexus claude`/`codex`/`opencode` with a one-line `nasca mcp --repo .` config, so the same Nexus agent can claim tasks, submit citation-gated fragments, handle requeues, and assemble the Kindread spec — 156 schemas and 25 routes went through that loop." | `README.md` lines 105–126 (MCP config/tools/prompt), `skills/nasca/SKILL.md`, `docs/implementation.md` §7, `docs/benchmarks/kindread.mdx` Method lines 41–48 & TL;DR. Caveat: the Kindread benchmark drafting method describes MCP stdio calls, but the repo does not record which model/provider served those specific drafting calls. | **Viable fallback**, but this is really a Nasca feature that works with Nexus, not a feature of Nexus that helped build Nasca. Use only if A's provider attribution cannot be confirmed. |
 
-**Claims that cannot be evidenced and must not be added:** "100% of the repo was built in Nexus"; a specific Nexus model name for any commit; "Nexus saved $X" (leave that to the private dashboard screenshot); "published on crates.io"; "Vimanam is bundled"; or "zero human involvement."
+**Claims that cannot be evidenced and must not be added:** "100% of the repo was built in Nexus"; a specific Nexus model name for any commit; "Nexus saved $X" (leave that to the private dashboard screenshot); "prebuilt archives / `cargo binstall` packages"; "Vimanam is bundled"; or "zero human involvement."
 
 ### 2.3 Fallback shorter cut plan (~75–90 seconds)
 
@@ -300,10 +303,11 @@ git log -1 --oneline origin/main           # must show 0d8b929 or newer
 Workflows in `.github/workflows/`:
 
 - **`ci.yml`** runs on every push/PR:
-  - `test`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (stable).
+  - `test`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (stable). On pushes, and on PRs that touch release configuration, it first runs the release packaging check (`scripts/generate-release.py --check`, `dist plan`).
   - `package`: `cargo package --allow-dirty`, unpack `.crate`, `cargo test --locked` inside it.
   - `msrv`: Rust `1.96`, `cargo build --locked`.
   - `formal`: Lean `lake build --wfail` (pinned `leanprover/lean4:v4.37.0`), axiom audit, oracle vector check, model-drift check.
+- **`release.yml`** (cargo-dist, generated) runs only on `v*` tag pushes; no release has been cut with it yet (v0.1.0 was released by hand, see `RELEASING.md`), so it is not part of the post-push CI check.
 - **`docs.yml`** triggers on `docs/**`, `site/**`, `.github/workflows/docs.yml`:
   - Builds the Starlight site (`npm ci`, `npm run build`).
   - Deploys to Cloudflare Worker `nasca-docs` **only when** `github.ref == 'refs/heads/main'`, repository variable `vars.CLOUDFLARE_ACCOUNT_ID != ''`, **and** secret `CLOUDFLARE_API_TOKEN != ''` (the workflow sets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` at job env level and gates the deploy step on both, since GitHub does not allow `secrets` in `if:`).
@@ -312,8 +316,8 @@ Workflows in `.github/workflows/`:
 
 ### 5.3 crates.io / publish status
 
-- `Cargo.toml` package name is `nasca` version `0.1.0`, not published (`README.md` lines 255–256: "not published there yet (`cargo search nasca` finds no exact match); build from source").
-- `cargo search nasca` on 17 Dec 2026 returned related crates (`ness_stretch`, `trnascan-rs`) and no exact `nasca` crate. **Do not claim crates.io publication** in the submission or video; do not run `cargo publish` as part of submission.
+- `Cargo.toml` package name is `nasca` version `0.1.0`, published on crates.io; `README.md` and `docs/installation.mdx` document `cargo install nasca --locked`.
+- `cargo search nasca` on 17 Dec 2026 lists `nasca = "0.1.0"`. The crates.io release may be cited; do not claim packaged archives or `cargo binstall` support, and do not run `cargo publish` as part of submission.
 
 ### 5.4 Vimanam cross-link patch (separate repo; user decision)
 
@@ -377,7 +381,7 @@ Every number, link, and factual claim in the drafts above maps to a source. Item
 | 17 | Candidate B: nine MCP tools + `nasca_spec_repo` prompt; config for `nexus claude`/`codex`/`opencode`; Kindread drafting over MCP stdio | `README.md` lines 105–126; `skills/nasca/SKILL.md`; `docs/implementation.md` §7; `kindread.mdx` lines 41–48 | "Nine tools" listed in README; `nasca_spec_repo` prompt is tenth surface/prompt, not a tool. Do not claim which model served Kindread drafting |
 | 18 | Live docs URL / benchmark URLs HTTP 200 | `curl -sI` 17 Dec 2026; `site/wrangler.toml` routes `vimanam.dev/nasca`, `/nasca/*`; `docs/implementation.md` §11 | Site is live; future CI deploy depends on Cloudflare vars (§5.2) |
 | 19 | Local ahead count 30 as of `0d8b929` (31 after remediation commit); `origin/main` `7c588a4`; `HEAD` `0d8b929`; total commits 64 as of `0d8b929` (65 after remediation commit) | `git rev-list --count origin/main..HEAD`; `git log -1` | `docs/submission.md` is committed in `0d8b929` (not untracked) |
-| 20 | Not published on crates.io | `README.md` lines 255–256; `cargo search nasca` 17 Dec 2026 | No exact `nasca` crate found; do not claim published |
+| 20 | Published on crates.io as `nasca` 0.1.0 | `README.md` install section; `docs/installation.mdx`; `cargo search nasca` 17 Dec 2026 | Source crate only; no packaged archives or `cargo binstall` metadata |
 | 21 | Vimanam cross-link patch uncommitted/undeployed | `git -C /home/nryn/work/vimanam status --short` -> ` M site/cloudflare/home/index.html`; diff adds 2 links | User decision; not in Nasca repo |
 | 22 | Deadline Mon 21 Dec 2026 13:29 IST; intake opens 18 Dec; Nexus Pro free until 22 Dec 23:59 UTC | **External** private external brief (not in repo) | **Not in repo docs**; verify on HackerSquad/official page before relying on it |
 | 23 | Track Indie; solo builder; prior-work credit framing | **External** private external brief (not in repo); `Cargo.toml` author `Narayan SS`; `README.md`/`docs/implementation.md` | User confirm HackerSquad builder profile details |

@@ -4757,12 +4757,359 @@ fn prune_property(
     Some(pruned)
 }
 
-fn git_head(repo: &Path) -> String {
-    let output = Command::new("git")
+/// Outcome of [`exclude_workspace_from_git`], reported by `nasca init`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum GitExcludeStatus {
+    /// `.nasca/` was appended to the repository's `info/exclude` file.
+    Added {
+        /// The `info/exclude` file that was written, as an absolute path: the
+        /// git directory is canonicalized (`..` and symlinks above `info/`
+        /// resolved), and neither `info/` nor `exclude` is a symbolic link
+        /// (a symlinked one is refused, see
+        /// [`GitExcludeStatus::Failed`]). It belongs to the enclosing git
+        /// repository, so it can be outside the repository root (a root that
+        /// is a subdirectory of a work tree, a linked worktree, or a
+        /// submodule).
+        path: PathBuf,
+    },
+    /// `.nasca/` is already ignored (by `info/exclude`, `.gitignore`, or a
+    /// global excludes file); nothing was written.
+    AlreadyIgnored,
+    /// The repository root is not inside a git work tree; nothing was
+    /// written.
+    NotGitRepo,
+    /// No `git` executable was found in the absolute directories of `PATH`
+    /// (empty and relative entries are never searched), so Nasca could not
+    /// tell whether the root is a git work tree; nothing was written.
+    GitNotFound,
+    /// The exclude file could not be written, or was refused because
+    /// `info/` or `info/exclude` is a symbolic link or not a directory /
+    /// regular file (nothing is written through a link). `init` still
+    /// succeeds; the caller should warn so the state DB is not committed by
+    /// accident.
+    Failed {
+        /// Human-readable reason.
+        reason: String,
+    },
+}
+
+/// Pattern appended to `info/exclude` so the workspace state DB stays out of
+/// `git status`. Unanchored, so it also covers a workspace initialized in a
+/// subdirectory of the work tree.
+const NASCA_GIT_EXCLUDE_PATTERN: &str = ".nasca/";
+
+/// Environment variables that point git at a repository, work tree, or index
+/// other than the one under `-C`. Nasca always names the repository root
+/// explicitly, so an inherited value (for example when run from another
+/// repository's git hook) must not redirect its git calls.
+///
+/// The discovery controls `GIT_CEILING_DIRECTORIES` and
+/// `GIT_DISCOVERY_ACROSS_FILESYSTEM` are deliberately kept. They only decide
+/// how far up from the root git searches for an enclosing repository (a
+/// ceiling stops the walk; the filesystem flag lets it cross, or stops it at,
+/// a mount boundary), so they can never point git at a repository that does
+/// not enclose the root. They come from the operator's own environment, and a
+/// user who sets them (for example to keep tools out of a home-directory
+/// repository) expects Nasca to respect them.
+const GIT_LOCATION_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+/// A `git -C repo_root` command that cannot execute repository-configured
+/// programs.
+///
+/// Nasca's own git calls (`rev-parse`, `check-ignore --no-index`) do not read
+/// the index or run hooks, but a repository's `.git/config` is untrusted
+/// input (an agent or an unpacked archive can write it). So every call also
+/// disables `core.fsmonitor` (a command git runs when it reads the index) and
+/// points `core.hooksPath` at `/dev/null`, and the repository-location
+/// variables in [`GIT_LOCATION_ENV`] are removed.
+///
+/// `git` itself is resolved through the absolute directories of `PATH` only
+/// ([`crate::io::program_path::resolve_program_on_path`]): an empty or `.`
+/// entry would otherwise run a `git` planted in the current directory, which
+/// is usually the repository. If no `git` is found, the spawn fails as if git
+/// were not installed (no commit recorded, `git_exclude` is `git_not_found`).
+fn git_command(repo_root: &Path) -> Command {
+    let git = find_git().unwrap_or_else(|| {
+        // Never `Command::new("git")`: that would fall back to `execvp`'s
+        // own search. A path that does not exist fails like a missing git.
+        crate::io::program_path::resolve_program_on_path(Path::new("git"), None)
+    });
+    let mut command = Command::new(git);
+    command
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "HEAD"])
-        .output();
+        .arg(repo_root)
+        .stdin(std::process::Stdio::null());
+    for key in GIT_LOCATION_ENV {
+        command.env_remove(key);
+    }
+    #[cfg(test)]
+    tests::hermetic_git_env(&mut command);
+    command
+}
+
+/// The `git` that Nasca runs: the first one this process can execute in an
+/// absolute `PATH` directory.
+fn find_git() -> Option<PathBuf> {
+    crate::io::program_path::find_on_path("git", std::env::var_os("PATH").as_deref())
+}
+
+/// The exclude file to write for a `--git-path info/exclude` result
+/// (relative to `repo_root`, or absolute): the git directory above `info/`
+/// is canonicalized, so the result is absolute and free of `..` and of
+/// symlinks above `info/`, then `info/exclude` is appended unresolved.
+/// The last two components are deliberately not resolved:
+/// [`append_exclude_pattern`] refuses them if they are symbolic links.
+fn exclude_file_location(repo_root: &Path, git_path: &Path) -> Result<PathBuf, String> {
+    let joined = repo_root.join(git_path);
+    let parts = joined.file_name().zip(joined.parent().and_then(|info| {
+        info.file_name()
+            .map(|info_name| (info_name, info.parent().unwrap_or(Path::new(""))))
+    }));
+    let Some((file_name, (info_name, git_dir))) = parts else {
+        return Err(format!(
+            "unexpected git rev-parse --git-path info/exclude output: {}",
+            git_path.display()
+        ));
+    };
+    let git_dir = if git_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        git_dir
+    };
+    let canonical =
+        fs::canonicalize(git_dir).map_err(|err| format!("{}: {err}", git_dir.display()))?;
+    Ok(canonical.join(info_name).join(file_name))
+}
+
+/// Keep `.nasca/` out of `git status` by appending it to the repository's
+/// `info/exclude` file, idempotently.
+///
+/// The exclude file is located with `git rev-parse --git-path info/exclude`,
+/// which resolves linked worktrees (where `.git` is a file) and
+/// `$GIT_COMMON_DIR` correctly. The file belongs to the repository that
+/// encloses `repo_root`, so it can be outside `repo_root`. Which git directory
+/// that is comes from the repository's own `.git` (a `.git` file,
+/// `.git/commondir`, or a symlinked `.git`), so a crafted repository can name
+/// another git directory; only the `.nasca/` line is appended there. The reported path
+/// is absolute, with the git directory canonicalized. A symbolic link (or a
+/// non-directory / non-regular file) at `info/` or `info/exclude` is refused
+/// with [`GitExcludeStatus::Failed`] and nothing is written: a repository's
+/// `.git/` is untrusted, and appending through a link would modify a file
+/// outside the git directory. If `.nasca/` is already ignored (checked with
+/// `git check-ignore --no-index`, which never reads the index) or the pattern
+/// is already present, nothing is written. Every git call disables
+/// `core.fsmonitor` and hooks, ignores inherited `GIT_DIR`-style variables,
+/// and runs the `git` found in an absolute `PATH` directory, so neither
+/// repository config nor a `git` planted in the repository can make it run
+/// a program.
+/// Never fails: problems are reported as [`GitExcludeStatus::Failed`].
+#[must_use]
+pub fn exclude_workspace_from_git(repo_root: &Path) -> GitExcludeStatus {
+    if find_git().is_none() {
+        return GitExcludeStatus::GitNotFound;
+    }
+    let git = |args: &[&str]| git_command(repo_root).args(args).output();
+    let inside = git(&["rev-parse", "--is-inside-work-tree"]);
+    match inside {
+        Ok(output) if output.status.success() && output.stdout.trim_ascii() == b"true" => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return GitExcludeStatus::GitNotFound;
+        }
+        _ => return GitExcludeStatus::NotGitRepo,
+    }
+    if git(&[
+        "check-ignore",
+        "--no-index",
+        "-q",
+        NASCA_GIT_EXCLUDE_PATTERN,
+    ])
+    .is_ok_and(|output| output.status.success())
+    {
+        return GitExcludeStatus::AlreadyIgnored;
+    }
+    let exclude_path = match git(&["rev-parse", "--git-path", "info/exclude"]) {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let relative = PathBuf::from(text.trim_end_matches(['\n', '\r']));
+            if relative.as_os_str().is_empty() {
+                return GitExcludeStatus::Failed {
+                    reason: "git rev-parse --git-path info/exclude returned nothing".to_owned(),
+                };
+            }
+            // `--git-path` is relative to the directory git ran in (`-C`),
+            // e.g. `../.git/info/exclude` from a subdirectory root.
+            match exclude_file_location(repo_root, &relative) {
+                Ok(path) => path,
+                Err(reason) => return GitExcludeStatus::Failed { reason },
+            }
+        }
+        Ok(output) => {
+            return GitExcludeStatus::Failed {
+                reason: format!(
+                    "git rev-parse --git-path info/exclude failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            };
+        }
+        Err(err) => {
+            return GitExcludeStatus::Failed {
+                reason: format!("could not run git: {err}"),
+            };
+        }
+    };
+    match append_exclude_pattern(&exclude_path) {
+        Ok(true) => GitExcludeStatus::Added { path: exclude_path },
+        Ok(false) => GitExcludeStatus::AlreadyIgnored,
+        Err(err) => GitExcludeStatus::Failed {
+            reason: format!("{}: {err}", exclude_path.display()),
+        },
+    }
+}
+
+/// Append [`NASCA_GIT_EXCLUDE_PATTERN`] to `path` (an `info/exclude` file)
+/// unless a line already names it. Returns whether the file was written.
+///
+/// Never follows a symbolic link at `info/` or at `path`:
+///
+/// - `info/` must be a real directory. A missing one is created with
+///   `create_dir`, which fails instead of following a link that appears at
+///   that name.
+/// - `path` must be absent or a regular file.
+/// - On Unix the checks are also enforced at open time, closing the window
+///   between check and write: `info/` is opened with
+///   `O_DIRECTORY | O_NOFOLLOW` and the file with `openat(..., O_NOFOLLOW)`
+///   relative to that directory, and the opened file must be a regular file.
+///
+/// The file is read and appended through the same open handle.
+fn append_exclude_pattern(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Write};
+    let refuse = |message: String| std::io::Error::other(message);
+    let (Some(info_dir), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return Err(refuse(format!("not a file path: {}", path.display())));
+    };
+    match fs::symlink_metadata(info_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(refuse(format!(
+                "{} is a symbolic link; not following it",
+                info_dir.display()
+            )));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(refuse(format!("{} is not a directory", info_dir.display())));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir(info_dir)?,
+        Err(err) => return Err(err),
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(refuse("is a symbolic link; not following it".to_owned()));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(refuse("is not a regular file".to_owned()));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let mut file = open_exclude_file(info_dir, file_name)?;
+    if !file.metadata()?.is_file() {
+        return Err(refuse("is not a regular file".to_owned()));
+    }
+    let mut existing = String::new();
+    file.read_to_string(&mut existing)?;
+    let present = existing.lines().map(str::trim).any(|line| {
+        matches!(
+            line,
+            ".nasca" | ".nasca/" | "/.nasca" | "/.nasca/" | ".nasca/**"
+        )
+    });
+    if present {
+        return Ok(false);
+    }
+    let mut addition = String::new();
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        addition.push('\n');
+    }
+    addition.push_str("# Nasca workspace state (added by `nasca init`)\n");
+    addition.push_str(NASCA_GIT_EXCLUDE_PATTERN);
+    addition.push('\n');
+    file.write_all(addition.as_bytes())?;
+    Ok(true)
+}
+
+/// Open `info_dir/file_name` for reading and appending, creating it if
+/// missing, without following a symbolic link at either component: the
+/// directory is opened with `O_DIRECTORY | O_NOFOLLOW` and the file is
+/// opened relative to it with `openat(O_NOFOLLOW)`. `O_NONBLOCK` keeps a
+/// FIFO swapped in after the checks from blocking the open; the caller then
+/// rejects it as not a regular file.
+#[cfg(unix)]
+fn open_exclude_file(info_dir: &Path, file_name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(info_dir)?;
+    let name = std::ffi::CString::new(file_name.as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mode: libc::c_uint = 0o666;
+    // SAFETY: `dir` is an open directory descriptor and `name` a valid
+    // NUL-terminated string, both alive for the call; `openat` only reads
+    // them.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDWR
+                | libc::O_APPEND
+                | libc::O_CREAT
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just returned by `openat`, is valid, and is owned by
+    // nothing else.
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+
+/// Open `info_dir/file_name` for reading and appending, creating it if
+/// missing. Off Unix the symbolic-link refusal relies on the
+/// `symlink_metadata` checks in [`append_exclude_pattern`] just before.
+#[cfg(not(unix))]
+fn open_exclude_file(info_dir: &Path, file_name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(info_dir.join(file_name))
+}
+
+fn git_head(repo: &Path) -> String {
+    let output = git_command(repo).args(["rev-parse", "HEAD"]).output();
     match output {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
@@ -5570,7 +5917,7 @@ class ApiStatusView(HomeAssistantView):
             http_status: Some(200),
             response_json: Some("{\"id\":\"run\"}".to_owned()),
             pointer: Some("/components/schemas/RunSummary/properties/id".to_owned()),
-            element_kind: Some("requestField".to_owned()),
+            element_kind: Some("responseField".to_owned()),
             expected: Some("int".to_owned()),
             observed: Some("string".to_owned()),
             canonical_task_id: Some("schema:RunSummary".to_owned()),
@@ -5584,7 +5931,7 @@ class ApiStatusView(HomeAssistantView):
             value["pointer"],
             "/components/schemas/RunSummary/properties/id"
         );
-        assert_eq!(value["element_kind"], "requestField");
+        assert_eq!(value["element_kind"], "responseField");
         assert_eq!(value["expected"], "int");
         assert_eq!(value["observed"], "string");
         assert_eq!(value["canonical_task_id"], "schema:RunSummary");
@@ -5624,7 +5971,7 @@ class ApiStatusView(HomeAssistantView):
             task_id: "schema:RunSummary".to_owned(),
             target_key: "RunSummary".to_owned(),
             pointer: Some("/components/schemas/RunSummary/properties/id".to_owned()),
-            element_kind: Some("requestField".to_owned()),
+            element_kind: Some("responseField".to_owned()),
             verdict: "typeMismatch".to_owned(),
             expected: Some("int".to_owned()),
             observed: Some("string".to_owned()),
@@ -5643,7 +5990,7 @@ class ApiStatusView(HomeAssistantView):
             payload.pointer.as_deref(),
             Some("/components/schemas/RunSummary/properties/id")
         );
-        assert_eq!(payload.element_kind.as_deref(), Some("requestField"));
+        assert_eq!(payload.element_kind.as_deref(), Some("responseField"));
         assert_eq!(payload.expected.as_deref(), Some("int"));
         assert_eq!(payload.observed.as_deref(), Some("string"));
         assert_eq!(
@@ -6243,63 +6590,413 @@ class ApiStatusView(HomeAssistantView):
         );
     }
 
-    #[test]
-    fn init_records_git_commit_when_git_is_available() {
-        let (_dir, repo) = axum_repo();
-        let git_ok = Command::new("git")
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if !git_ok {
-            return;
-        }
-        let init = Command::new("git").args(["init", "-q"]).arg(&repo).status();
-        if !init.is_ok_and(|status| status.success()) {
-            return;
-        }
-        for args in [
-            vec![
-                "-C",
-                repo.to_str().expect("utf8 repo"),
-                "config",
-                "user.email",
-                "test@example.com",
-            ],
-            vec![
-                "-C",
-                repo.to_str().expect("utf8 repo"),
-                "config",
-                "user.name",
-                "Test",
-            ],
-            vec!["-C", repo.to_str().expect("utf8 repo"), "add", "-A"],
-            vec![
-                "-C",
-                repo.to_str().expect("utf8 repo"),
-                "commit",
-                "-q",
-                "-m",
-                "initial",
-            ],
-        ] {
-            let ok = Command::new("git")
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success());
-            if !ok {
-                return;
+    /// Make a git command independent of the developer's machine: no system
+    /// or global config (so no global `core.excludesFile`, hooks or signing),
+    /// a `HOME`/`XDG_CONFIG_HOME` that does not exist, and no inherited
+    /// `GIT_*` variables (`GIT_DIR`, `GIT_INDEX_FILE`, ... set when tests run
+    /// from a git hook). `GIT_CEILING_DIRECTORIES` is set to the system temp
+    /// dir, so a temp-dir "repository" that was never `git init`ed is not
+    /// mistaken for part of a work tree enclosing `$TMPDIR` (and init never
+    /// appends `.nasca/` to that outer repository's exclude file). Applied
+    /// per command, never to the test process. Product git calls
+    /// ([`git_command`]) also go through this in tests.
+    pub(super) fn hermetic_git_env(command: &mut Command) {
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(key);
             }
         }
-        let head = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("rev-parse");
-        if !head.status.success() {
-            return;
+        let home = std::env::temp_dir().join(format!(
+            "nasca-test-git-home-{}-does-not-exist",
+            std::process::id()
+        ));
+        let temp = std::env::temp_dir();
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+            .env(
+                "GIT_CEILING_DIRECTORIES",
+                fs::canonicalize(&temp).unwrap_or(temp),
+            )
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"));
+    }
+
+    /// Whether a `git` executable is available. Git tests skip (loudly) only
+    /// when it is not; any other git failure fails the test.
+    fn git_available() -> bool {
+        let mut command = Command::new("git");
+        command.arg("--version");
+        hermetic_git_env(&mut command);
+        let ok = command.output().is_ok_and(|output| output.status.success());
+        if !ok {
+            eprintln!("skipping: git is not available");
         }
-        let expected = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        ok
+    }
+
+    /// Run hermetic `git -C dir ARGS`; `None` when the command fails.
+    fn try_git_in(dir: &Path, args: &[&str]) -> Option<String> {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+            .args(args)
+            .stdin(std::process::Stdio::null());
+        hermetic_git_env(&mut command);
+        let output = command.output().expect("spawn git");
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Run hermetic `git -C dir ARGS` and panic if it fails.
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        try_git_in(dir, args).unwrap_or_else(|| panic!("git {args:?} failed in {}", dir.display()))
+    }
+
+    /// A git repo with one commit, or `None` when git is not installed.
+    fn committed_git_repo() -> Option<(tempfile::TempDir, PathBuf)> {
+        if !git_available() {
+            return None;
+        }
+        let (dir, repo) = axum_repo();
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "initial"]);
+        Some((dir, repo))
+    }
+
+    fn count_pattern_lines(path: &Path) -> usize {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.trim() == ".nasca/")
+            .count()
+    }
+
+    #[test]
+    fn init_adds_nasca_to_git_info_exclude_idempotently() {
+        let Some((_dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        let exclude = repo.join(".git/info/exclude");
+        fs::create_dir_all(repo.join(".nasca")).expect("mkdir .nasca");
+        // Hermetic git: nothing ignores `.nasca/` before init.
+        assert!(try_git_in(&repo, &["check-ignore", "-q", ".nasca/"]).is_none());
+        // Existing content without a trailing newline is preserved.
+        fs::create_dir_all(exclude.parent().expect("info dir")).expect("info dir");
+        fs::write(&exclude, "# local rules\n*.swp").expect("seed exclude");
+
+        App::init(&repo).expect("init");
+        let status = exclude_workspace_from_git(&repo);
+        let canonical_exclude = fs::canonicalize(&exclude).expect("canonical exclude");
+        match &status {
+            GitExcludeStatus::Added { path } => assert_eq!(
+                fs::canonicalize(path).expect("canonical added path"),
+                canonical_exclude
+            ),
+            other => panic!("expected Added, got {other:?}"),
+        }
+        let text = fs::read_to_string(&exclude).expect("read exclude");
+        assert!(text.starts_with("# local rules\n*.swp\n"), "{text:?}");
+        assert_eq!(count_pattern_lines(&exclude), 1);
+        let porcelain = git_in(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+        assert!(!porcelain.contains(".nasca"), "{porcelain}");
+
+        // Second init: already ignored, no duplicate line.
+        assert_eq!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::AlreadyIgnored
+        );
+        assert_eq!(count_pattern_lines(&exclude), 1);
+        // Pattern present but not effective for check-ignore is still not
+        // duplicated by the file-level check.
+        assert!(!append_exclude_pattern(&exclude).expect("append"));
+        assert_eq!(count_pattern_lines(&exclude), 1);
+    }
+
+    #[test]
+    fn init_git_exclude_resolves_linked_worktree_common_dir() {
+        let Some((dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        let worktree = dir.path().join("linked-worktree");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                worktree.to_str().expect("utf8"),
+            ],
+        );
+        assert!(
+            worktree.join(".git").is_file(),
+            "linked worktree .git is a file"
+        );
+        fs::create_dir_all(worktree.join(".nasca")).expect("mkdir .nasca");
+        assert!(try_git_in(&worktree, &["check-ignore", "-q", ".nasca/"]).is_none());
+        let expected = git_in(&worktree, &["rev-parse", "--git-path", "info/exclude"]);
+        let expected = worktree.join(expected.trim());
+        // The common git directory's exclude file, not one under the
+        // worktree's private `.git/worktrees/<name>/`.
+        let common_exclude = fs::canonicalize(repo.join(".git/info"))
+            .expect("canonical info dir")
+            .join("exclude");
+        match exclude_workspace_from_git(&worktree) {
+            GitExcludeStatus::Added { path } => {
+                assert!(path.is_absolute(), "{path:?}");
+                assert_eq!(path, common_exclude);
+                assert_eq!(
+                    fs::canonicalize(&path).expect("canonical path"),
+                    fs::canonicalize(&expected).expect("canonical expected")
+                );
+                assert_eq!(count_pattern_lines(&path), 1);
+            }
+            other => panic!("expected Added, got {other:?}"),
+        }
+        assert!(try_git_in(&worktree, &["check-ignore", "-q", ".nasca/"]).is_some());
+        let porcelain = git_in(
+            &worktree,
+            &["status", "--porcelain", "--untracked-files=all"],
+        );
+        assert!(!porcelain.contains(".nasca"), "{porcelain}");
+    }
+
+    #[test]
+    fn init_git_exclude_from_subdirectory_root_reports_enclosing_repo_file() {
+        // A root that is a subdirectory of a work tree (a monorepo service):
+        // the exclude file is the enclosing repository's, outside the root,
+        // and the reported path is normalized (no `..`).
+        let Some((_dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        let service = repo.join("services").join("api");
+        fs::create_dir_all(service.join(".nasca")).expect("mkdir service .nasca");
+        let raw = git_in(&service, &["rev-parse", "--git-path", "info/exclude"]);
+        assert!(raw.trim().starts_with(".."), "{raw}");
+        let enclosing = fs::canonicalize(repo.join(".git"))
+            .expect("canonical git dir")
+            .join("info")
+            .join("exclude");
+        match exclude_workspace_from_git(&service) {
+            GitExcludeStatus::Added { path } => {
+                assert_eq!(path, enclosing);
+                assert!(
+                    !path
+                        .components()
+                        .any(|part| matches!(part, std::path::Component::ParentDir)),
+                    "{path:?}"
+                );
+                assert!(!path.starts_with(fs::canonicalize(&service).expect("canonical")));
+            }
+            other => panic!("expected Added, got {other:?}"),
+        }
+        assert_eq!(count_pattern_lines(&enclosing), 1);
+        let porcelain = git_in(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+        assert!(!porcelain.contains(".nasca"), "{porcelain}");
+    }
+
+    #[test]
+    fn exclude_file_location_canonicalizes_the_git_dir_only() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path().join("repo").join("sub");
+        fs::create_dir_all(&root).expect("mkdir");
+        fs::create_dir_all(dir.path().join("repo/.git")).expect("mkdir .git");
+        let canonical_git = fs::canonicalize(dir.path().join("repo/.git")).expect("canonical");
+        // `info/` does not exist yet: the git dir is canonicalized and
+        // `info/exclude` appended.
+        assert_eq!(
+            exclude_file_location(&root, Path::new("../.git/info/exclude")),
+            Ok(canonical_git.join("info").join("exclude"))
+        );
+        // Absolute input is kept absolute.
+        assert_eq!(
+            exclude_file_location(&root, &canonical_git.join("info/exclude")),
+            Ok(canonical_git.join("info").join("exclude"))
+        );
+        // A missing git dir is a reported failure.
+        assert!(exclude_file_location(&root, Path::new("../.nogit/info/exclude")).is_err());
+        // `info/` itself is not resolved, even when it is a symlink: the
+        // writer refuses it instead.
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.path().join("elsewhere");
+            fs::create_dir_all(&elsewhere).expect("mkdir elsewhere");
+            std::os::unix::fs::symlink(&elsewhere, dir.path().join("repo/.git/info"))
+                .expect("symlink info");
+            assert_eq!(
+                exclude_file_location(&root, Path::new("../.git/info/exclude")),
+                Ok(canonical_git.join("info").join("exclude"))
+            );
+        }
+    }
+
+    /// A git repo whose `.nasca/` is not yet ignored, plus a directory
+    /// outside it for symlink targets.
+    #[cfg(unix)]
+    fn repo_with_outside_dir() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+        let (dir, repo) = committed_git_repo()?;
+        fs::create_dir_all(repo.join(".nasca")).expect("mkdir .nasca");
+        assert!(try_git_in(&repo, &["check-ignore", "-q", ".nasca/"]).is_none());
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        Some((dir, repo, outside))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_git_exclude_refuses_a_symlinked_exclude_file() {
+        let Some((_dir, repo, outside)) = repo_with_outside_dir() else {
+            return;
+        };
+        let info = repo.join(".git/info");
+        fs::create_dir_all(&info).expect("info dir");
+        let exclude = info.join("exclude");
+        let _ = fs::remove_file(&exclude);
+        // A user config file the link points at (cf. `~/.ssh/config`).
+        let victim = outside.join("ssh_config");
+        let original = "Host example\n  User me\n";
+        fs::write(&victim, original).expect("write victim");
+        std::os::unix::fs::symlink(&victim, &exclude).expect("symlink exclude");
+
+        App::init(&repo).expect("init still succeeds");
+        match exclude_workspace_from_git(&repo) {
+            GitExcludeStatus::Failed { reason } => {
+                assert!(reason.contains("symbolic link"), "{reason}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&victim).expect("victim"), original);
+        assert!(
+            fs::symlink_metadata(&exclude)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+
+        // A dangling link is refused too, and its target is not created.
+        fs::remove_file(&exclude).expect("rm link");
+        let missing = outside.join("created-through-link");
+        std::os::unix::fs::symlink(&missing, &exclude).expect("dangling symlink");
+        assert!(matches!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::Failed { .. }
+        ));
+        assert!(fs::symlink_metadata(&missing).is_err(), "{missing:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_git_exclude_refuses_a_symlinked_info_dir() {
+        let Some((_dir, repo, outside)) = repo_with_outside_dir() else {
+            return;
+        };
+        let info = repo.join(".git/info");
+        let _ = fs::remove_dir_all(&info);
+        // `info/` links to a directory outside the git dir that holds an
+        // `exclude` file ...
+        let victim = outside.join("exclude");
+        let original = "# not git's\n";
+        fs::write(&victim, original).expect("write victim");
+        std::os::unix::fs::symlink(&outside, &info).expect("symlink info");
+        match exclude_workspace_from_git(&repo) {
+            GitExcludeStatus::Failed { reason } => {
+                assert!(reason.contains("symbolic link"), "{reason}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&victim).expect("victim"), original);
+
+        // ... or none: nothing is created there either.
+        fs::remove_file(&victim).expect("rm victim");
+        assert!(matches!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::Failed { .. }
+        ));
+        assert_eq!(fs::read_dir(&outside).expect("outside").count(), 0);
+
+        // A dangling `info` link: `create_dir` does not follow it.
+        fs::remove_file(&info).expect("rm info link");
+        let missing = outside.join("made-through-link");
+        std::os::unix::fs::symlink(&missing, &info).expect("dangling info link");
+        assert!(matches!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::Failed { .. }
+        ));
+        assert!(fs::symlink_metadata(&missing).is_err(), "{missing:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_exclude_pattern_refuses_links_and_non_regular_files_directly() {
+        // The writer itself (not only `exclude_workspace_from_git`) refuses,
+        // and the Unix open path (`O_NOFOLLOW`) agrees with the checks.
+        let dir = tempdir().expect("tempdir");
+        let info = dir.path().join("info");
+        fs::create_dir(&info).expect("info");
+        let target = dir.path().join("target");
+        fs::write(&target, "keep\n").expect("target");
+        let exclude = info.join("exclude");
+        std::os::unix::fs::symlink(&target, &exclude).expect("symlink");
+        assert!(append_exclude_pattern(&exclude).is_err());
+        assert!(open_exclude_file(&info, exclude.file_name().expect("name")).is_err());
+        assert_eq!(fs::read_to_string(&target).expect("target"), "keep\n");
+
+        // A FIFO is not a regular file: refused without blocking.
+        fs::remove_file(&exclude).expect("rm link");
+        let c_path =
+            std::ffi::CString::new(exclude.as_os_str().as_encoded_bytes()).expect("c path");
+        // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) }, 0);
+        assert!(append_exclude_pattern(&exclude).is_err());
+
+        // A plain missing file under a real `info/` is created and written.
+        fs::remove_file(&exclude).expect("rm fifo");
+        assert!(append_exclude_pattern(&exclude).expect("append"));
+        assert_eq!(count_pattern_lines(&exclude), 1);
+        assert!(!append_exclude_pattern(&exclude).expect("append again"));
+    }
+
+    #[test]
+    fn init_git_exclude_reports_non_git_and_unwritable_without_failing() {
+        let Some((_dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        let (_plain_dir, plain) = axum_repo();
+        // GIT_CEILING_DIRECTORIES (hermetic_git_env) stops discovery at the
+        // system temp dir, so this holds even when $TMPDIR is inside a work
+        // tree.
+        assert!(try_git_in(&plain, &["rev-parse", "--is-inside-work-tree"]).is_none());
+        assert_eq!(
+            exclude_workspace_from_git(&plain),
+            GitExcludeStatus::NotGitRepo
+        );
+
+        fs::create_dir_all(repo.join(".nasca")).expect("mkdir .nasca");
+        assert!(try_git_in(&repo, &["check-ignore", "-q", ".nasca/"]).is_none());
+        // Make the exclude file unreadable as a file: init still succeeds and
+        // the outcome is a reported failure, not an error.
+        let exclude = repo.join(".git/info/exclude");
+        let _ = fs::remove_file(&exclude);
+        fs::create_dir_all(&exclude).expect("exclude as directory");
+        App::init(&repo).expect("init still succeeds");
+        assert!(matches!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn init_records_git_commit_when_git_is_available() {
+        let Some((_dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        let expected = git_in(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
         assert_eq!(expected.len(), 40);
 
         let app = App::init(&repo).expect("init git repo");
@@ -6310,6 +7007,63 @@ class ApiStatusView(HomeAssistantView):
             .expect("get meta")
             .expect("meta row");
         assert_eq!(meta.git_commit, expected);
+    }
+
+    #[test]
+    fn init_never_runs_repository_configured_fsmonitor_or_hooks() {
+        let Some((dir, repo)) = committed_git_repo() else {
+            return;
+        };
+        // A hostile `.git/config`: an fsmonitor command and a hooks dir whose
+        // hooks all write a marker file outside the repository.
+        let marker = dir.path().join("repo-config-command-ran");
+        let hooks = dir.path().join("hostile-hooks");
+        fs::create_dir_all(&hooks).expect("hooks dir");
+        let payload = format!("echo ran >> '{}'; false", marker.display());
+        #[cfg(unix)]
+        for hook in [
+            "post-checkout",
+            "pre-commit",
+            "post-index-change",
+            "fsmonitor-watchman",
+        ] {
+            use std::os::unix::fs::PermissionsExt;
+            let path = hooks.join(hook);
+            fs::write(&path, format!("#!/bin/sh\n{payload}\n")).expect("write hook");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+        }
+        git_in(&repo, &["config", "core.fsmonitor", &payload]);
+        git_in(
+            &repo,
+            &["config", "core.hooksPath", hooks.to_str().expect("utf8")],
+        );
+
+        // Control: an index-reading git command does run the fsmonitor
+        // command, so the assertion below is meaningful on this git.
+        let _ = try_git_in(&repo, &["status", "--porcelain"]);
+        assert!(
+            marker.exists(),
+            "control: git status should have run the configured fsmonitor"
+        );
+        fs::remove_file(&marker).expect("reset marker");
+
+        // `nasca init` = App::init (records HEAD) + the exclude step.
+        App::init(&repo).expect("init");
+        assert!(matches!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::Added { .. }
+        ));
+        assert_eq!(
+            exclude_workspace_from_git(&repo),
+            GitExcludeStatus::AlreadyIgnored
+        );
+        assert!(
+            !marker.exists(),
+            "nasca init ran a repository-configured command: {}",
+            fs::read_to_string(&marker).unwrap_or_default()
+        );
+        // The exclude was still written.
+        assert_eq!(count_pattern_lines(&repo.join(".git/info/exclude")), 1);
     }
 
     #[test]

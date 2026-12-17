@@ -16,7 +16,7 @@
 //! - `nasca register-route --method M --path P --file F --start-line N --end-line N --snippet S ...`
 //! - `nasca report`
 //! - `nasca probe --config nasca.probe.toml [--allow-remote] [--confirm-remote] [--check-unauthenticated] [--timeout-secs N]`
-//! - `nasca mcp [--repo PATH]` (serves the stdio MCP tools + `nasca_spec_repo` prompt)
+//! - `nasca mcp [--repo PATH] [--allow-remote-probes] [--vimanam-bin PATH]` (serves the stdio MCP tools + `nasca_spec_repo` prompt)
 //!
 //! # Repository selection
 //!
@@ -51,8 +51,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{
-    App, AppError, CheckResult, CheckStatus, ProbeAppResult, ProbeOptions, RegisterRouteInput,
-    RegisterRouteResult, Report,
+    App, AppError, CheckResult, CheckStatus, GitExcludeStatus, ProbeAppResult, ProbeOptions,
+    RegisterRouteInput, RegisterRouteResult, Report,
 };
 use crate::core::discovery::Transport;
 use crate::core::fragment::Citation;
@@ -87,7 +87,7 @@ pub struct Cli {
 pub enum Command {
     /// Initialize `.nasca/state.db` and pin repo root + git SHA.
     Init(InitArgs),
-    /// Run adapters and enqueue Phase 1.5 schemas + Phase 2 routes + exclusions.
+    /// Run adapters and enqueue shared schema tasks, route tasks, and exclusions.
     Discover(DiscoverArgs),
     /// Lease the next batch of tasks with source spans and verified `$ref` index.
     Next(NextArgs),
@@ -130,9 +130,9 @@ pub struct DiscoverArgs {
 /// Task-kind filter accepted by `nasca next --kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KindArg {
-    /// Phase 1.5 shared schema tasks.
+    /// Shared schema tasks.
     Schema,
-    /// Phase 2 route tasks.
+    /// Route tasks.
     Route,
     /// Requeue tasks from probe mismatches or hygiene findings.
     Requeue,
@@ -188,8 +188,10 @@ pub struct CheckArgs {
     #[arg(long = "spec", value_name = "PATH")]
     pub spec: Option<PathBuf>,
 
-    /// Path to the `vimanam` CLI binary (default: `NASCA_VIMANAM_BIN`, then
-    /// `vimanam` on `PATH`).
+    /// Path or name of the `vimanam` CLI binary (default:
+    /// `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). The human-invoked CLI
+    /// accepts any path; the MCP `nasca_check.vimanam` argument is restricted
+    /// (see `nasca mcp --vimanam-bin`).
     #[arg(long = "vimanam", value_name = "PATH")]
     pub vimanam: Option<PathBuf>,
 }
@@ -319,12 +321,23 @@ pub struct ProbeArgs {
     pub timeout_secs: Option<u64>,
 }
 
-/// Arguments for `nasca mcp [--repo PATH]`.
+/// Arguments for `nasca mcp [--repo PATH] [--allow-remote-probes] [--vimanam-bin PATH]`.
 ///
 /// The repository root comes from the global `--repo PATH` flag (default `.`).
 /// Stdout is reserved for MCP protocol frames; diagnostics go to stderr only.
 #[derive(Debug, Args)]
-pub struct McpArgs {}
+pub struct McpArgs {
+    /// Let `nasca_probe` honour `allow_remote` + `confirm_remote` (otherwise
+    /// remote probe requests are refused with `remote_not_permitted`).
+    #[arg(long = "allow-remote-probes")]
+    pub allow_remote_probes: bool,
+
+    /// `vimanam` binary for `nasca_check` (default: `NASCA_VIMANAM_BIN`, then
+    /// `vimanam` on `PATH`). The MCP `vimanam` argument may name exactly this
+    /// value, `NASCA_VIMANAM_BIN`, or the bare name `vimanam`, nothing else.
+    #[arg(long = "vimanam-bin", value_name = "PATH")]
+    pub vimanam_bin: Option<PathBuf>,
+}
 
 /// Structured result of `nasca init --json`.
 ///
@@ -343,6 +356,8 @@ pub struct InitResult {
     pub adapters: Vec<String>,
     /// Creation timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     pub created_at: String,
+    /// Whether `.nasca/` was added to the git `info/exclude` file.
+    pub git_exclude: GitExcludeStatus,
 }
 
 /// Runtime (non-usage) CLI failure with a stable machine-readable code.
@@ -549,9 +564,13 @@ pub fn dispatch(cli: Cli) -> Result<(), CliError> {
                 print_probe_human(&result)?;
             }
         }
-        Command::Mcp(_args) => {
+        Command::Mcp(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            run_mcp(&repo)?;
+            let policy = crate::mcp::tools::ServerPolicy {
+                allow_remote_probes: args.allow_remote_probes,
+                vimanam_bin: args.vimanam_bin,
+            };
+            run_mcp(&repo, policy)?;
         }
     }
     Ok(())
@@ -608,12 +627,14 @@ fn run_init(repo: &Path) -> Result<InitResult, CliError> {
         .get_meta()?
         .ok_or_else(|| CliError::new("missing_meta", "workspace metadata row was not written"))?;
     let adapters: Vec<String> = serde_json::from_str(&meta.adapters_json)?;
+    let git_exclude = crate::app::exclude_workspace_from_git(&repo_root);
     Ok(InitResult {
         repo_root,
         workspace_path,
         git_commit: meta.git_commit,
         adapters,
         created_at: meta.created_at,
+        git_exclude,
     })
 }
 
@@ -676,8 +697,9 @@ fn run_probe(
     Ok(app.probe(config, options)?)
 }
 
-fn run_mcp(repo: &Path) -> Result<(), CliError> {
-    crate::mcp::server::run_stdio(repo).map_err(|err| CliError::new("mcp_error", err.to_string()))
+fn run_mcp(repo: &Path, policy: crate::mcp::tools::ServerPolicy) -> Result<(), CliError> {
+    crate::mcp::server::run_stdio(repo, policy)
+        .map_err(|err| CliError::new("mcp_error", err.to_string()))
 }
 
 /// Read the submitted fragment JSON from `file`, or stdin when `file` is `-`.
@@ -720,8 +742,23 @@ fn print_init_human(result: &InitResult) -> Result<(), CliError> {
     } else {
         result.git_commit.as_str()
     };
+    let git_exclude = match &result.git_exclude {
+        GitExcludeStatus::Added { path } => format!("added .nasca/ to {}", path.display()),
+        GitExcludeStatus::AlreadyIgnored => ".nasca/ already ignored".to_owned(),
+        GitExcludeStatus::NotGitRepo => "(not a git repository)".to_owned(),
+        GitExcludeStatus::GitNotFound => {
+            "(git not found in an absolute PATH directory; nothing written)".to_owned()
+        }
+        GitExcludeStatus::Failed { reason } => {
+            eprintln!(
+                "nasca: warning: could not add .nasca/ to the git exclude file ({reason}); \
+                 add `.nasca/` to .gitignore so the state database is not committed"
+            );
+            "(failed; see warning)".to_owned()
+        }
+    };
     write_stdout(&format!(
-        "initialized workspace at {}\n  database: {}\n  git commit: {commit}\n  adapters: {adapters}\n  created at: {}\n",
+        "initialized workspace at {}\n  database: {}\n  git commit: {commit}\n  adapters: {adapters}\n  created at: {}\n  git exclude: {git_exclude}\n",
         result.repo_root.display(),
         result.workspace_path.display(),
         result.created_at,

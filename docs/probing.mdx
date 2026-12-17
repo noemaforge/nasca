@@ -48,7 +48,8 @@ and variable chaining:
 ```toml
 base_url = "http://127.0.0.1:8080"
 # Non-localhost hosts are refused unless BOTH --allow-remote and
-# --confirm-remote are passed (or the corresponding policy is set by App/MCP).
+# --confirm-remote are passed (over MCP: allow_remote + confirm_remote, and
+# only when the server was started with `nasca mcp --allow-remote-probes`).
 
 [auth]
 # Auth header values are environment-variable templates only; hardcoded
@@ -124,7 +125,9 @@ The default policy is localhost-only (`BaseUrlPolicy::LOCAL_ONLY`):
 <Aside type="caution" title="Remote hosts need two flags">
 Any host other than `127.0.0.1`, `localhost`, or `[::1]` is refused unless both
 `--allow-remote` and `--confirm-remote` are set (or both policy flags are passed
-through `App`/MCP).
+through `App`/MCP). Over MCP the two arguments come from the calling agent, so
+they only take effect when a human started the server with
+`nasca mcp --allow-remote-probes`.
 </Aside>
 
 - **Allowed hosts by default:** exactly `127.0.0.1`, `localhost` (domain
@@ -136,6 +139,14 @@ through `App`/MCP).
   refused with `RemoteConfirmationRequired`. Both
   `--allow-remote` and `--confirm-remote` (or both policy flags through
   `App`/MCP) are required.
+- **MCP server gate:** over MCP, `allow_remote` and `confirm_remote` are tool
+  arguments chosen by the calling agent, not a human confirmation. They only
+  take effect when the server was started with
+  `nasca mcp --allow-remote-probes`. Without that flag, a `nasca_probe` call
+  that sets either argument fails with the tool error `remote_not_permitted`
+  before the plan is read or any request is sent. Localhost probing needs
+  neither the flag nor the arguments. See
+  the [CLI and MCP reference](./cli-and-mcp.mdx#mcp-server).
 - **`base_url` validation** (`validate_base_url`):
   - non-empty, no surrounding whitespace, no whitespace or control characters
     anywhere, and no backslash;
@@ -295,6 +306,25 @@ tags, so a JSON integer observed against a drafted `number` is `typeMismatch`
   `undocumentedField` (`element_kind: "statusCode"`); no phantom status update
   is emitted.
 
+#### Mixed verdicts on one response
+
+Verdicts are per element, not per response, so one probed response can both
+upgrade and requeue. When the status matches a drafted response, that
+response status pointer (for example `/paths/~1api~1runs/get/responses/200`)
+is confirmed and becomes `observed:N`, and each documented field that matches
+is confirmed too. If the same body also contains a field the draft does not
+document, that field is requeued separately as `undocumentedField` at
+`.../properties/<field>` (or at
+`/components/schemas/<Name>/properties/<field>` for a `$ref` schema). The
+upgraded parent does not mean the whole body matched.
+
+To see a mixed verdict, read the probe result rather than the grade of the
+parent alone: the same run reports non-zero `confirmed` and `mismatched`
+counts (and non-zero `updates_applied` and `requeues_enqueued`) in both the
+human output and `--json`. The requeue task, with the field's pointer,
+`element_kind`, and verdict, stays pending in `nasca next --kind requeue`
+until the schema or route is resubmitted.
+
 ### `$ref` upgrades and element kinds
 
 Reconciliation updates the **existing** element at the canonical pointer; it
@@ -309,8 +339,10 @@ never appends new elements.
   properties are reconciled at
   `/components/schemas/<Name>/properties/<property>` with owning task
   `schema:<Name>`, default grade `static` (for a shared deterministic schema),
-  and element kind `requestField` (matching the schema fragment's kept-record
-  convention). Confirmed fields upgrade the shared schema itself through the
+  and element kind `responseField`, because the field was observed in a
+  response body. (The schema fragment's kept records still carry the
+  submission-time `requestField` kind; probe updates are applied by pointer,
+  so the reported kind does not have to match.) Confirmed fields upgrade the shared schema itself through the
   `$ref`, and its original `file:line` citation is preserved unchanged.
 - **Inline response properties:** when a response uses inline `properties`,
   fields reconcile at `/paths/.../responses/<status>/properties/<property>`
@@ -490,7 +522,8 @@ activity:
 
 - **Localhost by default; never production.** Keep `base_url` on
   `127.0.0.1`, `localhost`, or `[::1]`. Remote probing requires both
-  `--allow-remote` and `--confirm-remote` and should still never target a
+  `--allow-remote` and `--confirm-remote` (over MCP, also a server started
+  with `--allow-remote-probes`) and should still never target a
   production system. Prefer a local, disposable instance.
 - **Use throwaway data and credentials.** Point the server at a throwaway
   database (for example a temporary SQLite file) and create short-lived,
