@@ -68,6 +68,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `snippetMismatch`/`rangeInvalid`; bad input (including explicit `rev: null`)
   exits `2` and git runtime failures exit `1` with the structured error
   envelope (`git_error`).
+- `verify-citations` symbol claims (issue #167): claims may name `symbols`
+  instead of quoting a snippet (or supply both, validating both). Every symbol
+  is matched as a code identifier after language-aware comment/string removal
+  and reported as `in_span`, `elsewhere_in_file` (nearest line),
+  `elsewhere_in_repo` (deterministic file/line), or `absent`; all must be in the
+  cited span. Symbol-only failures use `symbolMismatch`.
+- `verify-citations --max-span N` (issue #168): configure the line-difference
+  cap (default `15`, `0` for unlimited) without changing the fixed submission
+  and verification gate. Every result now reports inclusive `span_lines`.
+- `verify-citations --ignore-indent` (issue #169): opt into leading-space/tab
+  normalization for snippet matching and moved-code relocation. Results that
+  pass only under this option report `matched_with: "ignore_indent"`; exact
+  matching remains the default everywhere.
+
+### Fixed
+
+- rust-axum implicit 200 anchors now accept the bare `Json` constructor passed
+  to `.map(Json)`/`map(Json)` (issue #166), outside string literals. Non-200
+  statuses still require an explicit numeric literal or `StatusCode::` symbol.
 
 ## [0.5.2] - 2026-12-21
 

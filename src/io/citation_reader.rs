@@ -3153,6 +3153,15 @@ pub fn identifier_anchor_matches_in(text: &str, name: &str, language: AnchorLang
             && contains_python_alias_wire_name(text, name, &strings))
 }
 
+/// Match a plain identifier outside string literals, without the serialization
+/// and quoted-key exceptions used by element anchors. The input should already
+/// have comments removed (for example by [`anchor_text_for_span`]).
+#[must_use]
+pub fn identifier_occurs_in_code(text: &str, name: &str, language: AnchorLanguage) -> bool {
+    let strings = find_string_spans(text, language);
+    contains_identifier_outside_strings(text, name, &strings, language)
+}
+
 /// Go parameter lookup in a string position: `URLParam(r, "id")`,
 /// `r.PathValue("id")`, `Vars(r)["id"]`, `r.URL.Query().Get("q")`,
 /// `r.Header.Get("X-Token")`, `r.FormValue("f")`.
@@ -6676,7 +6685,7 @@ impl CitationReader {
             return Vec::new();
         };
         let file_lines: Vec<&[u8]> = cached.normalized.iter().map(Vec::as_slice).collect();
-        relocate_in_lines(citation, &file_lines)
+        relocate_in_lines(citation, &file_lines, MAX_SPAN_LINE_DIFF, false)
     }
 
     /// Re-verify one declared dependency span against the working tree
@@ -6882,8 +6891,6 @@ impl CitationReader {
         }
         let start = citation.start_line;
         let end = citation.end_line;
-        let span = &file_lines[(start - 1) as usize..end as usize];
-
         // Rule 5 extension point (owned by the anchor layer): evaluate the
         // anchor predicate over the comment-stripped span text. With no
         // predicate (rules 1–4 only) the fact is reported as `true`,
@@ -6891,69 +6898,9 @@ impl CitationReader {
         let anchor_matches = match anchor {
             None => true,
             Some(predicate) => {
-                let span_text = span
-                    .iter()
-                    .map(|line| String::from_utf8_lossy(line))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let is_rust = is_rust_path(resolved);
-                let is_js = is_javascript_path(resolved);
-                let is_go = is_go_path(resolved);
-                let language = if is_rust {
-                    AnchorLanguage::Rust
-                } else if is_js {
-                    AnchorLanguage::JavaScript
-                } else if is_go {
-                    AnchorLanguage::Go
-                } else {
-                    AnchorLanguage::Python
-                };
                 let full_text = String::from_utf8_lossy(content);
-                let anchor_text = if is_go {
-                    go_anchor_text(&full_text, start, end)
-                } else if is_js {
-                    let stripped_full = js_strip_comments_preserve_len(&full_text);
-                    let raw_lines: Vec<&str> = stripped_full.split('\n').collect();
-                    let first = (start as usize).saturating_sub(1);
-                    let last = (end as usize).min(raw_lines.len());
-                    let span_stripped = raw_lines[first..last]
-                        .iter()
-                        .map(|line| line.trim_end_matches('\r').trim_end())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let spans = find_string_spans(&stripped_full, AnchorLanguage::JavaScript);
-                    let mut line_starts = Vec::with_capacity(raw_lines.len());
-                    let mut offset = 0usize;
-                    for line in &raw_lines {
-                        line_starts.push(offset);
-                        offset += line.len() + 1;
-                    }
-                    let continuation_lines: Vec<bool> = (start as usize - 1..end as usize)
-                        .map(|line_idx| {
-                            let line_start = *line_starts.get(line_idx).unwrap_or(&usize::MAX);
-                            spans.iter().any(|span| {
-                                span.content_start < line_start && line_start <= span.content_end
-                            })
-                        })
-                        .collect();
-                    let mut lines: Vec<&str> = span_stripped.split('\n').collect();
-                    for (idx, continuation) in continuation_lines.iter().enumerate() {
-                        if *continuation && idx < lines.len() {
-                            lines[idx] = "";
-                        }
-                    }
-                    lines.join("\n")
-                } else {
-                    let stripped = strip_comments(&span_text, is_rust);
-                    if is_rust {
-                        let initial_state = string_line_state_before(&full_text, start);
-                        mask_multiline_raw_strings(&stripped, &span_text, initial_state)
-                    } else {
-                        let initial_state = python_line_state_before(&full_text, start);
-                        mask_multiline_python_strings(&stripped, &span_text, initial_state)
-                    }
-                };
-                predicate(&anchor_text, language)
+                let anchor_text = anchor_text_for_span(resolved, &full_text, start, end);
+                predicate(&anchor_text, anchor_language(resolved))
             }
         };
         CitationCheck {
@@ -7035,6 +6982,92 @@ pub fn is_javascript_path(path: &Path) -> bool {
 #[must_use]
 pub fn is_go_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("go")
+}
+
+/// Select the anchor lexer from a source path.
+#[must_use]
+pub fn anchor_language(path: &Path) -> AnchorLanguage {
+    if is_rust_path(path) {
+        AnchorLanguage::Rust
+    } else if is_javascript_path(path) {
+        AnchorLanguage::JavaScript
+    } else if is_go_path(path) {
+        AnchorLanguage::Go
+    } else {
+        AnchorLanguage::Python
+    }
+}
+
+/// Produce the comment-stripped, multiline-string-masked text used by rule 5
+/// for an inclusive source span. Line positions are preserved. Invalid or
+/// empty ranges produce an empty string.
+///
+/// This is also the lexical substrate for `verify-citations` symbol claims, so
+/// identifiers in comments and string literals cannot count as code symbols.
+#[must_use]
+pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) -> String {
+    let language = anchor_language(path);
+    if language == AnchorLanguage::Go {
+        if start == 0 || end < start {
+            return String::new();
+        }
+        return go_anchor_text(full_text, start, end);
+    }
+    if language == AnchorLanguage::JavaScript {
+        let stripped_full = js_strip_comments_preserve_len(full_text);
+        let raw_lines: Vec<&str> = stripped_full.split('\n').collect();
+        let first = (start as usize).saturating_sub(1);
+        let last = (end as usize).min(raw_lines.len());
+        if first >= last || start == 0 {
+            return String::new();
+        }
+        let span_stripped = raw_lines[first..last]
+            .iter()
+            .map(|line| line.trim_end_matches('\r').trim_end())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let spans = find_string_spans(&stripped_full, AnchorLanguage::JavaScript);
+        let mut line_starts = Vec::with_capacity(raw_lines.len());
+        let mut offset = 0usize;
+        for line in &raw_lines {
+            line_starts.push(offset);
+            offset += line.len() + 1;
+        }
+        let continuation_lines: Vec<bool> = (first..last)
+            .map(|line_idx| {
+                let line_start = *line_starts.get(line_idx).unwrap_or(&usize::MAX);
+                spans
+                    .iter()
+                    .any(|span| span.content_start < line_start && line_start <= span.content_end)
+            })
+            .collect();
+        let mut lines: Vec<&str> = span_stripped.split('\n').collect();
+        for (idx, continuation) in continuation_lines.iter().enumerate() {
+            if *continuation && idx < lines.len() {
+                lines[idx] = "";
+            }
+        }
+        return lines.join("\n");
+    }
+
+    let normalized = normalized_lines(full_text.as_bytes());
+    if start == 0 || end < start || end as usize > normalized.len() {
+        return String::new();
+    }
+    let span_text = normalized[(start - 1) as usize..end as usize]
+        .iter()
+        .map(|line| String::from_utf8_lossy(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let is_rust = language == AnchorLanguage::Rust;
+    let stripped = strip_comments(&span_text, is_rust);
+    if is_rust {
+        let initial_state = string_line_state_before(full_text, start);
+        mask_multiline_raw_strings(&stripped, &span_text, initial_state)
+    } else {
+        let initial_state = python_line_state_before(full_text, start);
+        mask_multiline_python_strings(&stripped, &span_text, initial_state)
+    }
 }
 
 /// Strip comments using the lexical rules of `language`.
@@ -7511,8 +7544,56 @@ fn rust_attribute_len(text: &str) -> Option<usize> {
 /// the filesystem reader for callers that read content from git objects.
 #[must_use]
 pub fn verify_citation_content(citation: &Citation, content: &[u8]) -> CitationCheck {
+    verify_citation_content_with_options(citation, content, MAX_SPAN_LINE_DIFF, false)
+}
+
+/// In-memory citation verification with explicit span and indentation policy.
+/// `max_span_line_diff == 0` disables the span cap. `ignore_indent` additionally
+/// strips leading ASCII whitespace from every file and snippet line.
+#[must_use]
+pub fn verify_citation_content_with_options(
+    citation: &Citation,
+    content: &[u8],
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> CitationCheck {
     let normalized = normalized_lines(content);
-    match check_range_and_snippet(citation, &normalized, true) {
+    match check_range_and_snippet_with_options(
+        citation,
+        &normalized,
+        true,
+        max_span_line_diff,
+        ignore_indent,
+    ) {
+        Ok(()) => CitationCheck {
+            facts: CitationFacts {
+                file_exists: true,
+                range_valid: true,
+                span_within_cap: true,
+                snippet_matches: true,
+                anchor_matches: true,
+            },
+            failure: None,
+        },
+        Err(check) => check,
+    }
+}
+
+/// Verify only location and span policy for a symbol-only claim.
+#[must_use]
+pub fn verify_citation_location_with_options(
+    citation: &Citation,
+    content: &[u8],
+    max_span_line_diff: u32,
+) -> CitationCheck {
+    let normalized = normalized_lines(content);
+    match check_range_and_snippet_with_options(
+        citation,
+        &normalized,
+        false,
+        max_span_line_diff,
+        false,
+    ) {
         Ok(()) => CitationCheck {
             facts: CitationFacts {
                 file_exists: true,
@@ -7539,22 +7620,45 @@ pub fn verify_citation_content(citation: &Citation, content: &[u8]) -> CitationC
 /// missing/empty file yields no candidates.
 #[must_use]
 pub fn relocate_citation_content(citation: &Citation, content: &[u8]) -> Vec<Citation> {
+    relocate_citation_content_with_options(citation, content, MAX_SPAN_LINE_DIFF, false)
+}
+
+/// Relocation with explicit span and leading-indentation policy.
+#[must_use]
+pub fn relocate_citation_content_with_options(
+    citation: &Citation,
+    content: &[u8],
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> Vec<Citation> {
     let normalized = normalized_lines(content);
-    relocate_in_lines(citation, &normalized)
+    relocate_in_lines(citation, &normalized, max_span_line_diff, ignore_indent)
 }
 
 /// Shared relocation scan over normalized lines.
-fn relocate_in_lines(citation: &Citation, file_lines: &[&[u8]]) -> Vec<Citation> {
+fn relocate_in_lines(
+    citation: &Citation,
+    file_lines: &[&[u8]],
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> Vec<Citation> {
     let snippet_lines = normalized_lines(citation.snippet.as_bytes());
     if snippet_lines.is_empty() || snippet_lines.len() > file_lines.len() {
         return Vec::new();
     }
     let span_lines = snippet_lines.len();
-    if u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX) > MAX_SPAN_LINE_DIFF {
+    let span_diff = u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX);
+    if max_span_line_diff != 0 && span_diff > max_span_line_diff {
         return Vec::new();
     }
     let mut starts: Vec<u32> = (0..=file_lines.len() - span_lines)
-        .filter(|start| file_lines[*start..*start + span_lines] == snippet_lines[..])
+        .filter(|start| {
+            lines_match(
+                &file_lines[*start..*start + span_lines],
+                &snippet_lines,
+                ignore_indent,
+            )
+        })
         .map(|start| u32::try_from(start + 1).unwrap_or(u32::MAX))
         .collect();
     let original = citation.start_line;
@@ -7586,11 +7690,28 @@ fn check_range_and_snippet(
     file_lines: &[&[u8]],
     verify_snippet: bool,
 ) -> Result<(), CitationCheck> {
+    check_range_and_snippet_with_options(
+        citation,
+        file_lines,
+        verify_snippet,
+        MAX_SPAN_LINE_DIFF,
+        false,
+    )
+}
+
+fn check_range_and_snippet_with_options(
+    citation: &Citation,
+    file_lines: &[&[u8]],
+    verify_snippet: bool,
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> Result<(), CitationCheck> {
     let total_lines = file_lines.len();
     let start = citation.start_line;
     let end = citation.end_line;
     let range_valid = start >= 1 && end >= start && end as usize <= total_lines;
-    let span_within_cap = end >= start && end - start <= MAX_SPAN_LINE_DIFF;
+    let span_within_cap =
+        end >= start && (max_span_line_diff == 0 || end - start <= max_span_line_diff);
 
     if !range_valid {
         return Err(CitationCheck {
@@ -7627,7 +7748,7 @@ fn check_range_and_snippet(
     let span = &file_lines[(start - 1) as usize..end as usize];
     if verify_snippet {
         let snippet_lines = normalized_lines(citation.snippet.as_bytes());
-        if span != snippet_lines.as_slice() {
+        if !lines_match(span, &snippet_lines, ignore_indent) {
             return Err(CitationCheck {
                 facts: CitationFacts {
                     file_exists: true,
@@ -7644,6 +7765,17 @@ fn check_range_and_snippet(
         }
     }
     Ok(())
+}
+
+fn lines_match(file_lines: &[&[u8]], snippet_lines: &[&[u8]], ignore_indent: bool) -> bool {
+    file_lines.len() == snippet_lines.len()
+        && file_lines.iter().zip(snippet_lines).all(|(file, snippet)| {
+            if ignore_indent {
+                file.trim_ascii_start() == snippet.trim_ascii_start()
+            } else {
+                file == snippet
+            }
+        })
 }
 
 /// Split content into normalized lines for snippet comparison (rule 3);

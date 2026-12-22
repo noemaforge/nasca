@@ -1881,6 +1881,7 @@ mod tests {
             builtins.implicit_ok_markers(),
             [
                 "Json(",
+                "map(Json)",
                 "IntoResponse",
                 "(StatusCode::OK",
                 "self.json(",

@@ -15,8 +15,9 @@
 //! - `nasca verify [--policy PATH [--baseline PATH]] [--sarif [PATH]]`
 //! - `nasca verify --spec PATH [--evidence PATH] [--strict] [--sarif [PATH]]` (portable
 //!   verification of an assembled pair without a workspace)
-//! - `nasca verify-citations CLAIMS [--rev REF]` (read-only verification of a
-//!   citation list against git commits, without a workspace)
+//! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`
+//!   (read-only verification of a citation list against git commits, without a
+//!   workspace)
 //! - `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`
 //! - `nasca check [--spec PATH] [--vimanam PATH] [--sarif [PATH]]`
 //! - `nasca register-route --method M --path P --file F --start-line N --end-line N --snippet S ...`
@@ -562,11 +563,11 @@ pub struct VerifyArgs {
     pub sarif: Option<PathBuf>,
 }
 
-/// Arguments for `nasca verify-citations CLAIMS [--rev REF]`.
+/// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`.
 #[derive(Debug, Args)]
 pub struct VerifyCitationsArgs {
     /// JSON array of citations (`id`, `file`, `start_line`, `end_line`,
-    /// `snippet`, and optional per-entry `rev`).
+    /// `snippet` and/or `symbols`, and optional per-entry `rev`).
     #[arg(value_name = "CLAIMS")]
     pub claims: PathBuf,
 
@@ -576,6 +577,15 @@ pub struct VerifyCitationsArgs {
     /// working tree.
     #[arg(long = "rev", value_name = "REF")]
     pub rev: Option<String>,
+
+    /// Maximum end_line - start_line (default 15, matching the citation gate;
+    /// 0 disables the cap for this command only).
+    #[arg(long = "max-span", value_name = "N", default_value_t = crate::io::citation_reader::MAX_SPAN_LINE_DIFF)]
+    pub max_span: u32,
+
+    /// Also strip leading ASCII whitespace when matching and relocating snippets.
+    #[arg(long = "ignore-indent")]
+    pub ignore_indent: bool,
 }
 
 /// Arguments for `nasca assemble`.
@@ -1393,7 +1403,9 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         Command::VerifyCitations(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
             let options =
-                crate::verify_citations::VerifyCitationsOptions::new(args.claims, args.rev);
+                crate::verify_citations::VerifyCitationsOptions::new(args.claims, args.rev)
+                    .with_max_span(args.max_span)
+                    .with_ignore_indent(args.ignore_indent);
             let report = crate::verify_citations::run(&repo, &options).map_err(|err| {
                 CliError::with_exit_code(err.code(), err.to_string(), err.exit_code())
             })?;
@@ -2557,9 +2569,14 @@ fn print_verify_citations_human(
         let id = escape_human_id(&result.id);
         if result.valid {
             out.push_str(&format!(
-                "  {} {}:{} @ {} ({}): valid\n",
+                "  {} {}:{} @ {} ({}): valid",
                 id, result.file, range, result.rev, commit
             ));
+            if let Some(matched_with) = &result.matched_with {
+                out.push_str(&format!(" (matched_with {matched_with})"));
+            }
+            out.push('\n');
+            print_symbol_results(&mut out, &result.symbols);
             continue;
         }
         out.push_str(&format!(
@@ -2597,6 +2614,7 @@ fn print_verify_citations_human(
                 ));
             }
         }
+        print_symbol_results(&mut out, &result.symbols);
     }
     let label = if report.exit_code == 0 {
         "pass"
@@ -2605,6 +2623,27 @@ fn print_verify_citations_human(
     };
     out.push_str(&format!("result: {label} (exit {})\n", report.exit_code));
     write_stdout(&out)
+}
+
+fn print_symbol_results(
+    out: &mut String,
+    symbols: &Option<Vec<crate::verify_citations::SymbolResult>>,
+) {
+    for symbol in symbols.iter().flatten() {
+        out.push_str(&format!(
+            "    symbol {}: {}",
+            escape_human_id(&symbol.symbol),
+            symbol.outcome
+        ));
+        match (&symbol.file, symbol.line) {
+            (Some(file), Some(line)) => {
+                out.push_str(&format!(" at {}:{line}", escape_human_id(file)));
+            }
+            (None, Some(line)) => out.push_str(&format!(" at line {line}")),
+            _ => {}
+        }
+        out.push('\n');
+    }
 }
 
 fn format_line_range(start: u32, end: u32) -> String {

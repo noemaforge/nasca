@@ -4861,7 +4861,7 @@ fn classify_transport(code: &str) -> Transport {
 // ---------------------------------------------------------------------------
 
 /// Implicit-200 return-expression markers for axum handlers (blueprint §4).
-const IMPLICIT_OK_MARKERS: &[&str] = &["Json(", "IntoResponse", "(StatusCode::OK"];
+const IMPLICIT_OK_MARKERS: &[&str] = &["Json(", "map(Json)", "IntoResponse", "(StatusCode::OK"];
 
 /// Item-defining macros scanned transparently: their brace bodies contain
 /// real `struct`/`enum` definitions (conditionally compiled items, pinned
@@ -9840,8 +9840,28 @@ quote! {
         }
         assert_eq!(
             adapter.implicit_ok_markers(),
-            ["Json(", "IntoResponse", "(StatusCode::OK"]
+            ["Json(", "map(Json)", "IntoResponse", "(StatusCode::OK"]
         );
+    }
+
+    #[test]
+    fn bare_json_constructor_in_map_anchors_only_implicit_200() {
+        let adapter = RustAxumAdapter;
+        let bound = crate::adapters::AdapterAnchorRules::new(&adapter);
+        let rules = bound.rules();
+        for text in ["lookup(&id).map(Json)", "result.map(Json)"] {
+            assert!(crate::io::citation_reader::status_code_anchor_matches(
+                text, 200, &rules
+            ));
+            assert!(!crate::io::citation_reader::status_code_anchor_matches(
+                text, 201, &rules
+            ));
+        }
+        assert!(!crate::io::citation_reader::status_code_anchor_matches(
+            r#"let message = "lookup.map(Json)";"#,
+            200,
+            &rules,
+        ));
     }
 
     #[test]
@@ -9849,7 +9869,7 @@ quote! {
         let dir = tempdir().expect("tempdir");
         fs::write(
             dir.path().join("server.rs"),
-            "async fn missing() -> StatusCode {\n    StatusCode::NOT_FOUND\n}\nasync fn ok() -> Json<Value> {\n    Json(value)\n}\n",
+            "async fn missing() -> StatusCode {\n    StatusCode::NOT_FOUND\n}\nasync fn ok() -> Json<Value> {\n    Json(value)\n}\nasync fn mapped() -> Result<Json<Value>, String> {\n    lookup(&id).map(Json)\n}\n",
         )
         .expect("write server");
         let reader = CitationReader::new(dir.path()).expect("reader");
@@ -9896,6 +9916,43 @@ quote! {
         assert!(
             !reader
                 .verify_element_citation(&ok_request, &AnchorRules::empty())
+                .is_kept()
+        );
+
+        let mapped_request = ElementRequest::new(
+            "route:GET /mapped",
+            ElementKind::StatusCode,
+            "/responses/200",
+            SourceKind::LlmDraft,
+            crate::io::citation_reader::Citation {
+                file: "server.rs".to_owned(),
+                start_line: 8,
+                end_line: 8,
+                snippet: "    lookup(&id).map(Json)".to_owned(),
+            },
+            AnchorTarget::status_code(200),
+        );
+        assert!(
+            reader
+                .verify_element_citation(&mapped_request, &bound.rules())
+                .is_kept()
+        );
+        let non_ok_request = ElementRequest::new(
+            "route:GET /mapped",
+            ElementKind::StatusCode,
+            "/responses/201",
+            SourceKind::LlmDraft,
+            crate::io::citation_reader::Citation {
+                file: "server.rs".to_owned(),
+                start_line: 8,
+                end_line: 8,
+                snippet: "    lookup(&id).map(Json)".to_owned(),
+            },
+            AnchorTarget::status_code(201),
+        );
+        assert!(
+            !reader
+                .verify_element_citation(&non_ok_request, &bound.rules())
                 .is_kept()
         );
     }

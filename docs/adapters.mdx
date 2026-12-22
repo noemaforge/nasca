@@ -548,9 +548,12 @@ Additional rules:
 507 INSUFFICIENT_STORAGE 511 NETWORK_AUTHENTICATION_REQUIRED
 ```
 
-`implicit_ok_markers()` returns `Json(`, `IntoResponse`, and
-`(StatusCode::OK`. They are consulted only for status `200`; non-200 codes
-require an explicit numeric literal or a `StatusCode::...` symbol.
+`implicit_ok_markers()` returns `Json(`, `map(Json)`, `IntoResponse`, and
+`(StatusCode::OK`. The `map(Json)` marker covers the bare `Json` constructor
+passed as a function in both `.map(Json)` and unqualified `map(Json)` forms.
+Markers are matched outside string literals and consulted only for status
+`200`; non-200 codes require an explicit numeric literal or a
+`StatusCode::...` symbol.
 
 ## `python-ha` adapter
 

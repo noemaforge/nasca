@@ -1144,7 +1144,7 @@ default stale claims, missing/orphan evidence, and a provenance mismatch are
 reported with exit `0` (matching workspace verify); `--strict` exits `1` on
 any of them.
 
-### `nasca verify-citations CLAIMS [--rev REF]`
+### `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`
 
 Check a JSON list of citations against git commits **without a workspace, spec,
 adapter, or working-tree read** (issue #165).
@@ -1152,6 +1152,9 @@ adapter, or working-tree read** (issue #165).
 ```bash
 nasca verify-citations claims.json --rev HEAD --json
 nasca verify-citations claims.json --rev v0.5.0
+nasca verify-citations claims.json --rev HEAD --max-span 40
+nasca verify-citations claims.json --rev HEAD --max-span 0  # no span cap
+nasca verify-citations claims.json --rev HEAD --ignore-indent
 ```
 
 `CLAIMS` is a path to a JSON array; an empty array (or empty file) is bad
@@ -1163,6 +1166,16 @@ claim must have an effective revision from its own `rev` (which overrides
 supplied `--rev` is validated (and resolved) up front even when every claim
 overrides it, so an invalid default revision is still bad input. The repository
 comes from the global `--repo` flag (default `.`).
+
+`--max-span N` sets the largest permitted `end_line - start_line`; the default
+is `15` (at most 16 lines), deliberately matching the anti-gaming cap used by
+`submit`, the contract gate, and `nasca verify`. `0` disables the cap for this
+read-only command only. Invalid integers, negative values, and values above
+`u32::MAX` are usage errors (exit `2`). `--ignore-indent` opts into stripping
+leading ASCII whitespace (spaces and tabs, mixed consistently) as well as the
+usual trailing whitespace on every line during snippet comparison and
+relocation. It does not change line order or the one-for-one line count, and it
+applies only to `verify-citations`; submission and verification remain strict.
 
 **Input shape:**
 
@@ -1182,6 +1195,13 @@ comes from the global `--repo` flag (default `.`).
     "end_line": 10,
     "snippet": "...",
     "rev": "v0.5.0"
+  },
+  {
+    "id": "claim-3",
+    "file": "internal/analysis/jobs.go",
+    "start_line": 493,
+    "end_line": 521,
+    "symbols": ["EarlierReplies", "StageKeyCommitted"]
   }
 ]
 ```
@@ -1191,12 +1211,16 @@ comes from the global `--repo` flag (default `.`).
   JSON result; input order is preserved. Human output escapes control
   characters in ids so newlines or escape sequences cannot break or spoof
   report lines.
-- `file`, `start_line`, `end_line`, and `snippet` are required; `rev` is
-  optional. Fields must have their JSON types (`id`/`file`/`snippet`/`rev`
-  strings, line numbers non-negative JSON integers); unknown fields, empty
-  `file`/`snippet`, and negative or non-integer line numbers are rejected as
-  bad input. `rev`, when present, must be a string; explicit JSON `null` is
-  rejected as bad input (omit the field instead to inherit `--rev`).
+- `file`, `start_line`, and `end_line` are required, together with at least one
+  of `snippet` (a string) and `symbols` (an array of identifier strings); `rev`
+  is optional. When both `snippet` and `symbols` are present, **both** must
+  pass. A claim with neither is bad input. Fields must have their JSON types
+  (`id`/`file`/`snippet`/`rev` strings, line numbers non-negative JSON
+  integers); unknown fields, empty `file`/`snippet`/`symbols`, empty or
+  non-identifier symbols, and negative or non-integer line numbers are rejected
+  as bad input. Symbols contain only alphanumeric characters and `_`, with at
+  least one alphanumeric character. Explicit JSON `null` for `snippet`,
+  `symbols`, or `rev` is rejected (omit `rev` instead to inherit `--rev`).
 - `file` must be a repo-relative git tree path using `/` separators. Absolute
   paths, drive-prefixed paths, backslashes, empty/`.`/`..` components, and
   control characters are rejected as bad input (exit `2`). At the resolved
@@ -1217,15 +1241,38 @@ comes from the global `--repo` flag (default `.`).
   any claim, whereas the working-tree gate maps them to `fileMissing` per
   citation.
 
-**What is checked:** citation-gate rules 1–4 only - git-tree confinement,
-line range validity (`1 <= start_line <= end_line <= line count`), the 16-line
-span cap (`end_line - start_line <= 15`), and normalized snippet equality.
-Snippet normalization is the same contract as submission and `verify`: content
+**What is checked:** every claim gets git-tree confinement, line range validity
+(`1 <= start_line <= end_line <= line count`), and the configured span cap.
+Snippet claims additionally get normalized snippet equality. Snippet
+normalization is the same default contract as submission and `verify`: content
 is split on `\n` (a final line ending does not add a line) and trailing ASCII
 whitespace (including the `\r` of CRLF) is trimmed from both file lines and
-snippet lines. There is no element kind or rule-5 anchor to check. Failures
-use the existing drop-reason spellings: `fileMissing`, `rangeInvalid`,
-`spanTooWide`, or `snippetMismatch`.
+snippet lines. With `--ignore-indent`, leading spaces/tabs are stripped too.
+There is no element kind or rule-5 anchor to check. Location/snippet failures
+use `fileMissing`, `rangeInvalid`, `spanTooWide`, or `snippetMismatch`.
+
+For a symbol claim, each symbol must occur as a plain identifier inside the
+cited span after the citation gate's language-aware comment removal, multiline
+string masking, string-literal exclusion, and identifier-boundary matching.
+Names appearing only in comments or strings do not count. No snippet equality
+is performed for a symbol-only claim. Each entry in the result's `symbols`
+array has `symbol` and one `outcome`:
+
+- `in_span`: an identifier occurrence is inside the cited range;
+- `elsewhere_in_file`: no in-span occurrence, but the same file has one outside
+  the range; `line` is the nearest occurrence to the range (ties choose the
+  lower line);
+- `elsewhere_in_repo`: no same-file occurrence, but another regular blob at the
+  same commit has one; `file` and `line` identify the first match in sorted
+  repo-path order, then ascending line order. The cited file is excluded from
+  this fallback because its out-of-span matches are handled above;
+- `absent`: no code occurrence exists in any regular blob at that commit.
+
+The claim is valid only when every symbol is `in_span`; otherwise its reason is
+`symbolMismatch` and `summary.by_reason.symbolMismatch` is incremented. Symbol
+outcomes are emitted once the file, range, and span checks pass, including when
+a simultaneously supplied snippet mismatches. They are omitted for missing
+files, invalid ranges, and over-cap spans.
 
 When a snippet no longer matches at the cited lines (or the cited range is
 invalid) but occurs at another matching range in the same file at that commit
@@ -1235,7 +1282,9 @@ cited end was wrong), the failure reason is unchanged (`snippetMismatch` or
 relative to the cited `start_line`. `relocation.ambiguous` is `true` when
 more than one candidate exists; `relocation.suggested` is present only for a
 unique candidate. `summary.relocated` counts failed `snippetMismatch` and
-`rangeInvalid` claims with at least one candidate.
+`rangeInvalid` claims with at least one candidate. Relocation uses the selected
+`--max-span` and `--ignore-indent` policy, so a dedented snippet can relocate
+when the option is enabled. Symbol-only claims do not have snippet relocation.
 
 **Read-only / no workspace:** content is read from git objects at the resolved
 commit, never from the working tree. The command does not open, require, or
@@ -1255,7 +1304,8 @@ edits are ignored.
       "fileMissing": 0,
       "rangeInvalid": 0,
       "spanTooWide": 0,
-      "snippetMismatch": 1
+      "snippetMismatch": 1,
+      "symbolMismatch": 0
     },
     "relocated": 1,
     "ambiguous_relocations": 0
@@ -1268,6 +1318,7 @@ edits are ignored.
       "file": "src/users.rs",
       "start_line": 42,
       "end_line": 44,
+      "span_lines": 3,
       "valid": true
     },
     {
@@ -1277,6 +1328,7 @@ edits are ignored.
       "file": "src/old.rs",
       "start_line": 10,
       "end_line": 10,
+      "span_lines": 1,
       "valid": false,
       "reason": "snippetMismatch",
       "detail": "snippet does not match lines 10..=10 after normalization",
@@ -1292,9 +1344,22 @@ edits are ignored.
 ```
 
 Each result's `rev` is the effective requested revision (the entry's `rev` or
-`--rev`); `commit` is the resolved commit SHA. `reason`, `detail`, and
-`relocation` are omitted for valid results (and `relocation` is omitted when
-no candidate exists). `suggested` is omitted when `ambiguous` is true.
+`--rev`); `commit` is the resolved commit SHA. `span_lines` is the inclusive
+width `end_line - start_line + 1` (or `0` for a reversed range), including on
+failures. `reason`, `detail`, and `relocation` are omitted for valid results
+(and `relocation` is omitted when no candidate exists). `suggested` is omitted
+when `ambiguous` is true. `matched_with: "ignore_indent"` appears only when a
+snippet passes solely because `--ignore-indent` was used; exact matches and
+symbol-only claims omit it. For example, an out-of-span symbol result is:
+
+```json
+{
+  "symbol": "EarlierReplies",
+  "outcome": "elsewhere_in_repo",
+  "file": "internal/store/stages.go",
+  "line": 511
+}
+```
 
 **Human output:**
 
@@ -1319,12 +1384,16 @@ revision that git cannot resolve is `invalid_git_ref` (exit `2`).
 |---|---|
 | `0` | Every citation is valid. |
 | `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
-| `2` | Bad input: clap usage error, unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it), or unsafe citation path. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
+| `2` | Bad input: clap usage error (including an invalid `--max-span`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it), or unsafe citation path. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
 
-**Limit:** a valid citation proves only that the quoted code exists at that
-commit (after normalization) within the cited range and span cap. It does not
-prove that any claim made about that code is correct, and it does not check
-element anchors, specs, adapters, or runtime behavior.
+**Limits:** a valid snippet citation proves only that the quoted code exists at
+that commit (after normalization) within the cited range and span cap. A valid
+symbol claim proves less: the named identifiers occur in the cited span, not
+what the code does with them. Plain identifier matching has the same weakness
+as the element anchor's known limitation (#162): an unrelated local variable
+with the right name passes. Neither shape proves that a claim about the code is
+correct, and neither checks element anchors, specs, adapters, or runtime
+behavior.
 
 
 ### `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`

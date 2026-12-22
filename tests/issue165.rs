@@ -2,10 +2,15 @@
 //! list of citations against git commits without a spec, adapter, or
 //! `.nasca/` workspace.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use nasca::app::{App, SchemaTaskInput, build_schema_task};
+use nasca::core::citation::SourceKind;
+use nasca::core::fragment::{Citation, DraftFragment, SchemaFragment};
+use nasca::io::store::TaskKind;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -20,6 +25,9 @@ const DUPLICATE_SOURCE: &str =
 const LONG_SOURCE: &str = "line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n";
 const DIRTY_SOURCE: &str = "fn dirty() {\n    let value = 1;\n}\n";
 const CRLF_SOURCE: &[u8] = b"fn crlf() {\r\n    let value = 1;   \r\n}\r\n";
+const SYMBOLS_SOURCE: &str = "fn symbols() {\n    let InSpan = 1;\n    // CommentOnly\n    let text = \"StringOnly\";\n}\nfn elsewhere() {\n    let Elsewhere = 2;\n}\nfn farther() {\n    let Elsewhere = 3;\n}\n";
+const OTHER_SYMBOL_SOURCE: &str = "fn other() {\n    let RepoOnly = 4;\n}\n";
+const INDENT_SOURCE: &str = "fn indent() {\n\tlet first = 1;\n    if first > 0 {\n\t\tlet second = 2;\n    }\n \tlet mixed = 3;\n}\n";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -105,6 +113,9 @@ fn fixture() -> Fixture {
     write_str(&repo, "src/long.rs", LONG_SOURCE);
     write_str(&repo, "src/dirty.rs", DIRTY_SOURCE);
     write_bytes(&repo, "src/crlf.rs", CRLF_SOURCE);
+    write_str(&repo, "src/symbols.rs", SYMBOLS_SOURCE);
+    write_str(&repo, "src/other.rs", OTHER_SYMBOL_SOURCE);
+    write_str(&repo, "src/indent.rs", INDENT_SOURCE);
     write_bytes(&repo, "src/empty.rs", b"");
     git(&repo, &["init", "-q"]);
     let base = commit_all(&repo, "base");
@@ -223,6 +234,28 @@ fn claim(id: &str, file: &str, start: u32, end: u32, snippet: &str) -> Value {
         "end_line": end,
         "snippet": snippet,
     })
+}
+
+fn symbol_claim(id: &str, file: &str, start: u32, end: u32, symbols: &[&str]) -> Value {
+    json!({
+        "id": id,
+        "file": file,
+        "start_line": start,
+        "end_line": end,
+        "symbols": symbols,
+    })
+}
+
+fn run_claims_flags(repo: &Path, claims: &Path, rev: &str, flags: &[&str]) -> Output {
+    let mut command = Command::new(BIN);
+    hermetic_git(&mut command);
+    command
+        .current_dir(repo)
+        .arg("verify-citations")
+        .arg(claims)
+        .args(["--rev", rev, "--json"])
+        .args(flags);
+    command.output().expect("spawn nasca")
 }
 
 #[test]
@@ -1213,4 +1246,248 @@ fn opaque_ids_are_escaped_in_human_output_but_exact_in_json() {
         "opaque id must not spoof a result line: {text}"
     );
     assert!(text.contains("result: fail (exit 1)"), "{text}");
+}
+
+#[test]
+fn symbol_claims_report_every_outcome_and_validate_both_shapes() {
+    let fixture = fixture();
+    let mut both = claim("both", "src/symbols.rs", 2, 2, "    let InSpan = 1;");
+    both["symbols"] = json!(["InSpan"]);
+    let mut both_bad_snippet = claim("both-bad", "src/symbols.rs", 2, 2, "let InSpan = 1;");
+    both_bad_snippet["symbols"] = json!(["InSpan"]);
+    let mut old = symbol_claim("old-symbols", "src/old.rs", 1, 1, &["old"]);
+    old["rev"] = json!(fixture.base);
+    let claims = json!([
+        symbol_claim(
+            "valid-symbols",
+            "src/symbols.rs",
+            1,
+            5,
+            &["symbols", "InSpan"]
+        ),
+        symbol_claim(
+            "outcomes",
+            "src/symbols.rs",
+            1,
+            5,
+            &[
+                "InSpan",
+                "Elsewhere",
+                "RepoOnly",
+                "CommentOnly",
+                "StringOnly",
+                "Absent"
+            ]
+        ),
+        both,
+        both_bad_snippet,
+        old,
+        symbol_claim("old-at-head", "src/old.rs", 1, 1, &["old"]),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+
+    assert_eq!(results[0]["valid"], true);
+    assert_eq!(results[0]["span_lines"], 5);
+    assert_eq!(results[0]["symbols"][0]["outcome"], "in_span");
+    assert_eq!(results[1]["valid"], false);
+    assert_eq!(results[1]["reason"], "symbolMismatch");
+    let outcomes = results[1]["symbols"].as_array().expect("symbol outcomes");
+    assert_eq!(outcomes[0]["outcome"], "in_span");
+    assert_eq!(outcomes[1]["outcome"], "elsewhere_in_file");
+    assert_eq!(outcomes[1]["line"], 7, "nearest line must be reported");
+    assert_eq!(outcomes[2]["outcome"], "elsewhere_in_repo");
+    assert_eq!(outcomes[2]["file"], "src/other.rs");
+    assert_eq!(outcomes[2]["line"], 2);
+    assert_eq!(outcomes[3]["outcome"], "absent", "comments are not code");
+    assert_eq!(outcomes[4]["outcome"], "absent", "strings are not code");
+    assert_eq!(outcomes[5]["outcome"], "absent");
+
+    assert_eq!(results[2]["valid"], true, "both shapes are checked");
+    assert_eq!(results[3]["valid"], false);
+    assert_eq!(results[3]["reason"], "snippetMismatch");
+    assert_eq!(results[3]["symbols"][0]["outcome"], "in_span");
+    assert_eq!(results[4]["valid"], true, "older per-entry rev is honored");
+    assert_eq!(results[4]["commit"], fixture.base);
+    assert_eq!(results[5]["reason"], "fileMissing");
+    assert_eq!(report["summary"]["by_reason"]["symbolMismatch"], 1);
+}
+
+#[test]
+fn symbol_claim_shape_validation_rejects_missing_empty_and_non_identifiers() {
+    let fixture = fixture();
+    for raw in [
+        r#"[{"id":"none","file":"src/users.rs","start_line":2,"end_line":2}]"#,
+        r#"[{"id":"empty","file":"src/users.rs","start_line":2,"end_line":2,"symbols":[]}]"#,
+        r#"[{"id":"empty-name","file":"src/users.rs","start_line":2,"end_line":2,"symbols":[""]}]"#,
+        r#"[{"id":"not-ident","file":"src/users.rs","start_line":2,"end_line":2,"symbols":["two words"]}]"#,
+        r#"[{"id":"null","file":"src/users.rs","start_line":2,"end_line":2,"symbols":null}]"#,
+    ] {
+        let path = write_raw_claims(fixture._dir.path(), raw);
+        let output = run_claims(&fixture.repo, &path, Some("HEAD"), true);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty());
+        assert_eq!(parse_stderr(&output)["error"]["code"], "invalid_input");
+    }
+}
+
+#[test]
+fn max_span_is_configurable_only_for_verify_citations() {
+    let fixture = fixture();
+    let long_snippet = LONG_SOURCE.lines().take(17).collect::<Vec<_>>().join("\n");
+    let claims = json!([
+        claim("wide-snippet", "src/long.rs", 1, 17, &long_snippet),
+        symbol_claim("wide-symbols", "src/long.rs", 1, 17, &["line"]),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let default_output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&default_output, 1);
+    let default_report = parse_stdout(&default_output);
+    for result in default_report["results"].as_array().expect("results") {
+        assert_eq!(result["reason"], "spanTooWide");
+        assert_eq!(result["span_lines"], 17);
+    }
+
+    for flags in [&["--max-span", "16"][..], &["--max-span", "0"][..]] {
+        let output = run_claims_flags(&fixture.repo, &claims_path, "HEAD", flags);
+        assert_exit(&output, 0);
+        let report = parse_stdout(&output);
+        assert_eq!(report["summary"]["valid"], 2);
+        assert_eq!(report["results"][0]["span_lines"], 17);
+    }
+
+    for invalid in ["nope", "-1", "4294967296"] {
+        let output = run_claims_flags(
+            &fixture.repo,
+            &claims_path,
+            "HEAD",
+            &["--max-span", invalid],
+        );
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty());
+        assert_eq!(parse_stderr(&output)["error"]["code"], "usage_error");
+    }
+}
+
+#[test]
+fn submit_still_enforces_the_fixed_span_cap() {
+    let fixture = fixture();
+    let snippet = LONG_SOURCE.lines().take(17).collect::<Vec<_>>().join("\n");
+    let citation = Citation {
+        file: "src/long.rs".to_owned(),
+        start_line: 1,
+        end_line: 17,
+        snippet,
+    };
+    let mut app = App::init(&fixture.repo).expect("init workspace");
+    let input = SchemaTaskInput::new("Wide", SourceKind::LlmDraft, citation.clone());
+    let task = build_schema_task(&input, &[]).expect("build schema task");
+    app.store_mut()
+        .expect("store")
+        .enqueue_task(&task)
+        .expect("enqueue task");
+    let batch = app.next(Some(TaskKind::Schema), 1).expect("claim task");
+    let fragment = SchemaFragment {
+        task_id: "schema:Wide".to_owned(),
+        name: "Wide".to_owned(),
+        source_kind: SourceKind::LlmDraft,
+        citation,
+        description: None,
+        properties: BTreeMap::new(),
+    };
+    let fragment = DraftFragment::Schema(fragment);
+    let submitted = app
+        .submit(
+            &batch.claim_id,
+            &serde_json::to_string(&fragment).expect("serialize"),
+        )
+        .expect("submit");
+    assert_eq!(submitted.dropped, 1);
+    assert_eq!(submitted.drops[0].drop_reason.as_str(), "spanTooWide");
+}
+
+#[test]
+fn ignore_indent_is_opt_in_and_marks_only_loosened_matches() {
+    let fixture = fixture();
+    let claims = json!([
+        claim("single", "src/indent.rs", 2, 2, "let first = 1;"),
+        claim(
+            "multi",
+            "src/indent.rs",
+            3,
+            4,
+            "if first > 0 {\nlet second = 2;"
+        ),
+        claim("mixed", "src/indent.rs", 6, 6, "let mixed = 3;"),
+        claim("exact", "src/indent.rs", 2, 2, "\tlet first = 1;"),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let strict = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&strict, 1);
+    let strict_report = parse_stdout(&strict);
+    for result in &strict_report["results"].as_array().expect("results")[..3] {
+        assert_eq!(result["reason"], "snippetMismatch");
+        assert!(result.get("matched_with").is_none());
+    }
+    assert_eq!(strict_report["results"][3]["valid"], true);
+
+    let loose = run_claims_flags(&fixture.repo, &claims_path, "HEAD", &["--ignore-indent"]);
+    assert_exit(&loose, 0);
+    let loose_report = parse_stdout(&loose);
+    for result in &loose_report["results"].as_array().expect("results")[..3] {
+        assert_eq!(result["valid"], true);
+        assert_eq!(result["matched_with"], "ignore_indent");
+    }
+    assert_eq!(loose_report["results"][3]["valid"], true);
+    assert!(loose_report["results"][3].get("matched_with").is_none());
+
+    let reordered = json!([claim(
+        "reordered",
+        "src/indent.rs",
+        3,
+        4,
+        "let second = 2;\nif first > 0 {"
+    )]);
+    let reordered_path = write_claims(fixture._dir.path(), &reordered);
+    let output = run_claims_flags(&fixture.repo, &reordered_path, "HEAD", &["--ignore-indent"]);
+    assert_exit(&output, 1);
+    assert_eq!(
+        parse_stdout(&output)["results"][0]["reason"],
+        "snippetMismatch"
+    );
+}
+
+#[test]
+fn ignore_indent_applies_to_relocation() {
+    let fixture = fixture();
+    let claims = json!([claim(
+        "dedented-moved",
+        "src/moved.rs",
+        2,
+        2,
+        "let marker = 1;"
+    )]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let strict = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&strict, 1);
+    assert!(
+        parse_stdout(&strict)["results"][0]
+            .get("relocation")
+            .is_none()
+    );
+
+    let loose = run_claims_flags(&fixture.repo, &claims_path, "HEAD", &["--ignore-indent"]);
+    assert_exit(&loose, 1);
+    let report = parse_stdout(&loose);
+    assert_eq!(report["results"][0]["reason"], "snippetMismatch");
+    assert_eq!(
+        report["results"][0]["relocation"]["suggested"],
+        json!({"start_line": 5, "end_line": 5})
+    );
 }
