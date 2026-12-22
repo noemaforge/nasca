@@ -65,6 +65,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Brief.lean"
+read_against = "73b79766964c"
 read_digest = "v1:sha256:3b75320d8e02726d31cc572c55c376f036b4f93100d9468db231473dd4fef1fe"
 rust = [
   "src/core/brief.rs",
