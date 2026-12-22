@@ -463,6 +463,8 @@ nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openap
 nasca changes --profile port --from origin/main --to HEAD --spec openapi.yaml
 nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openapi.yaml \
               --allow-added --allow-missing
+nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openapi.yaml \
+              --sarif port-gate.sarif --json
 ```
 
 **Where each contract comes from:**
@@ -506,6 +508,7 @@ silent. The real workspace is never mutated.
 | `--skip-evidence` | off | Port profile: downgrade missing `evidence.json` on either side from failure to a loud warning. Requires `--profile port`. |
 | `--accept-fingerprint-skew X:Y` | none | Port profile: accept one exact directional version pair (`FROM:TO`, for example `1:2`) and warn + diff best-effort; any other pair still fails. Requires `--profile port`. |
 | `--briefs DIR` | none | Port profile: read `DIR/manifest.json` and compare only its operation list and their transitive schema closure. Requires `--profile port`; missing/invalid manifests fail with `invalid_briefs`. |
+| `--sarif [PATH]` | none | Port profile: export every report record as SARIF 2.1.0. `PATH` defaults to `-` (stdout), suppressing the ordinary report; a file path keeps the ordinary JSON/Markdown report on stdout. Requires `--profile port`; standard-profile use is a usage error (exit `2`). |
 
 **Standard classification.** Every change is `breaking`, `review`, or
 `non_breaking`. Examples from the built-in engine:
@@ -577,6 +580,21 @@ too. `port_gate` records `briefs`, `scope_operations`, and
 versions, contain a non-empty unique sorted operation list, and agree with the
 original side's fingerprint version. This lets a staged port pass without
 weakening checks on the operations already ported.
+
+**Port SARIF (#141).** `--profile port --sarif [PATH]` exports one result for
+every record in `changes`, including missing-evidence, fingerprint-skew, and
+informational out-of-scope records. The CLI report is unpaged and uncapped, so
+the SARIF export is too. Rule ids are
+`nasca/port/{drift,added,missing,evidence-missing,fingerprint-skew,out-of-scope}`.
+Unrelaxed failures are `error`, explicitly relaxed records are `warning`, and
+`OUT-OF-SCOPE` is `note`. The location is the port spec (`spec-b` in plain mode,
+or the `to` spec in git mode) with no fabricated line region. The message names
+the pointer and the original side's `file:line` citation when one was joined.
+If no checkout-relative spec location can be formed, the location is omitted
+and the message still names the spec, pointer, and grade. Stable
+`nascaFinding/v1` partial fingerprints include the rule, pointer, original
+citation, and a delta-specific identity. `--sarif -` owns stdout and cannot be
+combined with `--json`; use a file path when both JSON and SARIF are needed.
 
 A faithful port passes with zero flags. A schema rename is never collapsed:
 it is a missing schema plus an added schema (`schema_removed` +
@@ -2716,6 +2734,8 @@ nasca verify --policy nasca.toml --sarif verify.sarif   # stale + policy
 nasca verify --spec openapi.yaml --evidence evidence.json --strict --sarif portable.sarif
 nasca check --sarif check.sarif          # hygiene findings
 nasca policy check --sarif policy.sarif  # policy violations
+nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openapi.yaml \
+              --sarif port.sarif --json
 ```
 
 When `PATH` is a file the ordinary report is still printed on stdout
@@ -2731,6 +2751,7 @@ baseline as it was before the run: the baseline is written after the export.
 | `verify --spec ... --sarif` | `nasca/stale/*` for each standalone stale claim, `nasca/stale/observed-reset`, `nasca/standalone/{missing-evidence,orphan-evidence,evidence-error,provenance-mismatch}` |
 | `check --sarif` | `nasca/hygiene/*` |
 | `policy check --sarif` | `nasca/policy/*` |
+| `changes --profile port --sarif` | `nasca/port/{drift,added,missing,evidence-missing,fingerprint-skew,out-of-scope}`, one result per unpaged port record; locations point to the port spec and messages retain original citations |
 
 The document is:
 
@@ -2793,13 +2814,16 @@ exclusions, and non-strict stale citations; `note` for observed resets and
 done tasks, drops whose pointer is kept again, `removed_since` retirement
 audit rows, and closed (done/excluded) requeues are skipped. A provenance
 mismatch in portable verification is a warning (`error` under `--strict`).
-Every rule id is stable
+Port-gate failures are errors unless explicitly relaxed (then warnings), and
+out-of-scope records are notes. Every rule id is stable
 (`nasca/<family>/<kind>`), every result carries
 `partialFingerprints.nascaFinding/v1` (SHA-256 of
 `ruleId|taskId|targetKey|pointer|file|startLine|endLine|identity`), and locations are
-emitted only for real citations, as repo-relative `artifactLocation.uri`
-under `uriBaseId: "%SRCROOT%"` with 1-based `startLine`/`endLine`. Findings
-without a citation name their pointer or target in the message instead; a
+emitted for real citations as repo-relative `artifactLocation.uri` under
+`uriBaseId: "%SRCROOT%"` with 1-based `startLine`/`endLine`. Port results are
+the deliberate exception: they locate the port spec and omit `region`, because
+an RFC 6901 pointer does not establish a source line. Findings without a usable
+location name their pointer or target in the message instead; a
 citation file that is absolute or contains `.`/`..` components is rejected
 (portable sidecar validation) and never becomes an artifact location.
 Rules are sorted by id and results by `(ruleId, file, line, pointer, taskId,
@@ -2807,8 +2831,11 @@ message)`, so repeated runs are byte-identical.
 
 GitHub code scanning consumes the file through
 `github/codeql-action/upload-sarif`; the action's `sarif: true` input writes it
-and exposes `sarif-file` (see [the GitHub Action section of the
-README](https://github.com/noemaforge/nasca#github-action)).
+and exposes `sarif-file`. With `port-gate: true`, the Action also exposes
+`exit-code-class` (`pass`, `drift`, `missing-evidence`, `fingerprint-skew`,
+`usage`, or `error`) and preserves the CLI's 3/4/5 gate exit codes. See the
+[porting CI walkthrough](./porting.mdx#4-run-the-gate-in-ci) and
+[the GitHub Action section of the README](https://github.com/noemaforge/nasca#github-action).
 
 ## MCP server
 

@@ -75,3 +75,90 @@ That unscoped check compares all three operations and passes with zero flags.
 The integration tests mutate the FastAPI side to remove a field, add an
 endpoint, and change the UUID format; each fails with its corresponding
 `PORT-MISSING`, `PORT-ADDED`, or `PORT-DRIFT` record.
+
+## 4. Run the gate in CI
+
+The CLI is strict by default: do not add relaxation flags just to make a port
+green. Fix `PORT-DRIFT` first. Use `--allow-added` or `--allow-missing` only for
+an intentional migration policy, `--skip-evidence` only for trusted
+hand-written contracts, and `--accept-fingerprint-skew FROM:TO` only for the
+exact version pair you have reviewed. A brief bundle is the safer way to stage
+a partial port because its manifest limits the comparison to operations already
+ported.
+
+The completed report is printed even when the gate fails. Its process exit code
+is machine-stable:
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | The gate passed. |
+| `1` | Runtime or I/O error; no conformance verdict was completed. |
+| `2` | CLI usage or argument-validation error. |
+| `3` | Structural drift: a changed delta, or an added/missing delta not explicitly allowed. |
+| `4` | Missing `evidence.json` without `--skip-evidence`. |
+| `5` | Fingerprint version skew without a matching acceptance pair. |
+
+When several failure classes occur together, priority is **skew (`5`) > missing
+evidence (`4`) > structural drift (`3`)**. This makes the class deterministic;
+the JSON and SARIF reports still contain every record.
+
+### GitHub Action
+
+Set `port-gate: true` on the existing Action. It runs `changes --profile port`
+and overrides `command`:
+
+```yaml
+- uses: noemaforge/nasca@v1
+  id: port
+  with:
+    port-gate: true
+    spec-a: original/openapi.yaml
+    spec-b: port/openapi.yaml
+    # Optional staged scope; this does not replace the two specs:
+    # briefs: port-briefs
+    sarif: true
+
+- if: always() && steps.port.outputs.sarif-file != ''
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ${{ steps.port.outputs.sarif-file }}
+    category: nasca-port-conformance
+```
+
+`spec-a` and `spec-b` are required together for plain-files mode. For a
+committed-spec git comparison, omit them and provide `from`, plus optional `to`
+and `spec`. The two forms are mutually exclusive. `briefs` is optional in either
+form and only supplies scope; it is not a substitute for the contracts being
+compared. Relative spec and brief paths are resolved from the caller before
+`working-directory` is applied.
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `port-gate` | `false` | Enable the strict port profile. |
+| `spec-a`, `spec-b` | empty | Original and port OpenAPI documents in plain-files mode. |
+| `briefs` | empty | Manifest directory that scopes a staged port. |
+| `allow-added` | `false` | Permit `PORT-ADDED` records. |
+| `allow-missing` | `false` | Permit `PORT-MISSING` records. |
+| `skip-evidence` | `false` | Downgrade missing evidence to a warning. |
+| `accept-fingerprint-skew` | empty | Accept one exact directional `FROM:TO` version pair. |
+| `sarif` | `false` | Write a SARIF 2.1.0 document and expose `sarif-file`. |
+| `json` | `true` | Capture the stable JSON drift report; set `false` for Markdown. |
+
+The usual `report`, `findings`, `sarif-file`, and `exit-code` outputs are
+available. `exit-code-class` is easier to branch on and maps codes as follows:
+`0 → pass`, `3 → drift`, `4 → missing-evidence`, `5 → fingerprint-skew`,
+`2 → usage`, and `1` or any other code `→ error`. For example,
+`steps.port.outputs.exit-code-class == 'drift'` identifies structural drift
+without parsing human output. The job summary includes the gate counts and one
+row per record, and GitHub annotations name the grade, pointer, and original
+citation when available.
+
+SARIF uses `nasca/port/{drift,added,missing,evidence-missing,fingerprint-skew}`
+for gate records and `nasca/port/out-of-scope` for informational brief-scope
+records. There is one result per CLI record; the CLI has no report cap or
+paging, so SARIF is not capped either. Results locate the port spec without
+inventing a line number, while the message carries the affected pointer and the
+original's `file:line` citation when present. Allowed records are warnings,
+out-of-scope records are notes, and unrelaxed failures are errors. See
+[`examples/action/port-gate.yml`](https://github.com/noemaforge/nasca/blob/main/examples/action/port-gate.yml)
+for a complete upload workflow.

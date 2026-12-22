@@ -51,6 +51,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing/skip behavior, real adapter discovery, and cycle-marked brief export.
   The new `docs/porting.mdx` walkthrough links source, briefs, self-test, and
   the staged gate.
+- Port-gate CI ergonomics (issue #141): `changes --profile port --sarif [PATH]`
+  exports one schema-valid SARIF result per unpaged record with stable
+  `nasca/port/*` rules, relaxation-aware levels, port-spec locations, original
+  citations, and stable fingerprints; plain-mode JSON now has committed clean
+  and drift snapshots. The composite Action adds `port-gate`, `spec-a`,
+  `spec-b`, `briefs`, allow/skip/skew inputs, SARIF upload support, port summary
+  tables and annotations, and the stable `exit-code-class` output (`pass`,
+  `drift`, `missing-evidence`, `fingerprint-skew`, `usage`, or `error`). The
+  Action self-test and CI workflow exercise clean green and mutated red gates.
 - `nasca verify-citations CLAIMS [--rev REF]` (issue #165): verify a JSON array
   of citations against committed git blobs without a spec, adapter, or
   `.nasca/` workspace. Paths are confined to repo-root-relative git tree

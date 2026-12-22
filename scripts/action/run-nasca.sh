@@ -11,6 +11,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 fail() {
   printf '::error::%s\n' "$*" >&2
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    printf 'exit-code=2\nexit-code-class=usage\n' >>"$GITHUB_OUTPUT"
+  fi
   exit 2
 }
 
@@ -41,6 +44,11 @@ if ! command -v "$nasca_bin" >/dev/null 2>&1 && [ ! -x "$nasca_bin" ]; then
 fi
 
 cmd="${INPUT_COMMAND:-verify}"
+port_gate=false
+is_true "${INPUT_PORT_GATE:-false}" && port_gate=true
+if $port_gate; then
+  cmd=changes
+fi
 
 # Every relative path input is resolved against the caller's directory, before
 # `working-directory` changes it. The repo, spec, evidence, policy, baseline,
@@ -69,6 +77,9 @@ repo="$(absolute_path "${INPUT_REPO:-.}")"
 workdir="$(absolute_path "${INPUT_WORKING_DIRECTORY:-$repo}")"
 spec="$(absolute_path "${INPUT_SPEC:-}")"
 evidence="$(absolute_path "${INPUT_EVIDENCE:-}")"
+spec_a="$(absolute_path "${INPUT_SPEC_A:-}")"
+spec_b="$(absolute_path "${INPUT_SPEC_B:-}")"
+briefs="$(absolute_path "${INPUT_BRIEFS:-}")"
 config="$(absolute_path "${INPUT_CONFIG:-}")"
 baseline="$(absolute_path "${INPUT_BASELINE:-}")"
 policy_input="$(absolute_path "${INPUT_POLICY:-}")"
@@ -141,18 +152,48 @@ case "$cmd" in
     $confirm_remote && args+=(--confirm-remote)
     ;;
   changes)
-    [ -n "${INPUT_FROM:-}" ] || fail "changes: the 'from' input is required"
-    args+=(--from "$INPUT_FROM")
-    [ -n "${INPUT_TO:-}" ] && args+=(--to "$INPUT_TO")
-    if [ -n "$spec" ]; then
-      # `nasca changes --spec` requires a path relative to the repository root.
-      repo_canon="$(cd "$repo" && pwd)"
-      case "$spec" in
-        "$repo_canon"/*) args+=(--spec "${spec#"$repo_canon"/}") ;;
-        *) fail "changes: spec must be inside the repository root ($repo_canon)" ;;
-      esac
+    if $port_gate; then
+      args+=(--profile port)
+      if [ -n "$spec_a" ] || [ -n "$spec_b" ]; then
+        [ -n "$spec_a" ] && [ -n "$spec_b" ] ||
+          fail "port-gate: 'spec-a' and 'spec-b' are required together"
+        [ -z "${INPUT_FROM:-}" ] && [ -z "${INPUT_TO:-}" ] && [ -z "$spec" ] ||
+          fail "port-gate: spec-a/spec-b are mutually exclusive with from/to/spec"
+        args+=(--spec-a "$spec_a" --spec-b "$spec_b")
+      else
+        [ -n "${INPUT_FROM:-}" ] ||
+          fail "port-gate: provide spec-a + spec-b, or use git mode with 'from' (briefs only scopes the comparison)"
+        args+=(--from "$INPUT_FROM")
+        [ -n "${INPUT_TO:-}" ] && args+=(--to "$INPUT_TO")
+        if [ -n "$spec" ]; then
+          # `nasca changes --spec` requires a path relative to the repository root.
+          repo_canon="$(cd "$repo" && pwd)"
+          case "$spec" in
+            "$repo_canon"/*) args+=(--spec "${spec#"$repo_canon"/}") ;;
+            *) fail "port-gate: spec must be inside the repository root ($repo_canon)" ;;
+          esac
+        fi
+      fi
+      [ -n "$briefs" ] && args+=(--briefs "$briefs")
+      is_true "${INPUT_ALLOW_ADDED:-false}" && args+=(--allow-added)
+      is_true "${INPUT_ALLOW_MISSING:-false}" && args+=(--allow-missing)
+      is_true "${INPUT_SKIP_EVIDENCE:-false}" && args+=(--skip-evidence)
+      [ -n "${INPUT_ACCEPT_FINGERPRINT_SKEW:-}" ] &&
+        args+=(--accept-fingerprint-skew "$INPUT_ACCEPT_FINGERPRINT_SKEW")
+    else
+      [ -n "${INPUT_FROM:-}" ] || fail "changes: the 'from' input is required"
+      args+=(--from "$INPUT_FROM")
+      [ -n "${INPUT_TO:-}" ] && args+=(--to "$INPUT_TO")
+      if [ -n "$spec" ]; then
+        # `nasca changes --spec` requires a path relative to the repository root.
+        repo_canon="$(cd "$repo" && pwd)"
+        case "$spec" in
+          "$repo_canon"/*) args+=(--spec "${spec#"$repo_canon"/}") ;;
+          *) fail "changes: spec must be inside the repository root ($repo_canon)" ;;
+        esac
+      fi
+      [ -n "$vimanam" ] && args+=(--vimanam "$vimanam")
     fi
-    [ -n "$vimanam" ] && args+=(--vimanam "$vimanam")
     ;;
   explain)
     [ -n "${INPUT_TARGET:-}" ] || fail "explain: the 'target' input is required"
@@ -174,13 +215,16 @@ esac
 
 # SARIF is supported where findings exist: verify (stale/policy), report
 # (drops, type/semantic/path/hygiene/completeness/stale/policy), check
-# (hygiene), and policy check (violations). The file is written to the
-# output directory so upload-sarif can consume it through `sarif-file`.
+# (hygiene), policy check (violations), and the port gate (port records). The
+# file is written to the output directory for upload-sarif via `sarif-file`.
 sarif_file=""
 if $sarif; then
   case "$cmd" in
     verify | report | check | policy) ;;
-    *) fail "sarif: not supported for command '$cmd' (expected verify, report, check or policy)" ;;
+    changes)
+      $port_gate || fail "sarif: changes requires port-gate: true"
+      ;;
+    *) fail "sarif: not supported for command '$cmd' (expected verify, report, check, policy or port-gate)" ;;
   esac
   sarif_file="${outdir}/nasca-${cmd}.sarif"
   args+=(--sarif "$sarif_file")
@@ -242,6 +286,9 @@ version="$("$nasca_bin" --version 2>/dev/null || true)"
 
 fail_on_breaking=false
 is_true "${INPUT_FAIL_ON_BREAKING:-false}" && fail_on_breaking=true
+# The port gate already fails with its stable 3/4/5 classes; never collapse
+# those to the standard profile's optional breaking-change exit 1.
+if $port_gate; then fail_on_breaking=false; fi
 rm -f "${outdir}/.action-fail"
 
 if command -v python3 >/dev/null 2>&1; then
@@ -252,6 +299,7 @@ if command -v python3 >/dev/null 2>&1; then
     NASCA_EMIT_JSON="$emit_json" \
     NASCA_OUTDIR="$outdir" \
     NASCA_FAIL_ON_BREAKING="$fail_on_breaking" \
+    NASCA_PORT_GATE="$port_gate" \
     NASCA_VERSION="$version" \
     NASCA_SARIF="$sarif_file" \
     python3 "${script_dir}/summarize.py" || true
@@ -263,6 +311,19 @@ if command -v python3 >/dev/null 2>&1; then
   fi
 else
   printf '::warning::python3 not found; skipping the Nasca job summary\n'
+  if $port_gate; then
+    # Keep the machine outputs useful without Python. JSON records and Markdown
+    # grade lines both have one entry per record, so either can supply the count.
+    if $emit_json; then
+      findings="$(grep -o '"grade"[[:space:]]*:' "$out_file" | wc -l | tr -d ' ' || true)"
+    else
+      findings="$(grep -c '^- \*\*\(PORT-DRIFT\|PORT-ADDED\|PORT-MISSING\|EVIDENCE-MISSING\|FINGERPRINT-SKEW\|OUT-OF-SCOPE\)\*\*' "$out_file" || true)"
+    fi
+    append_output "findings" "${findings:-0}"
+    case "$code" in
+      3 | 4 | 5) printf '::error::nasca port gate failed with exit %s; see %s\n' "$code" "$out_file" ;;
+    esac
+  fi
 fi
 
 # Shell fallback for the breaking-change gate: works without python3 and for
@@ -282,7 +343,16 @@ if $fail_on_breaking && [ "$cmd" = "changes" ] && [ "$code" -eq 0 ]; then
   fi
 fi
 
+case "$code" in
+  0) exit_code_class=pass ;;
+  3) exit_code_class=drift ;;
+  4) exit_code_class=missing-evidence ;;
+  5) exit_code_class=fingerprint-skew ;;
+  2) exit_code_class=usage ;;
+  *) exit_code_class=error ;;
+esac
 append_output "exit-code" "$code"
+append_output "exit-code-class" "$exit_code_class"
 append_output "command" "$cmd"
 append_output "nasca-version" "$version"
 append_output "report" "$out_file"

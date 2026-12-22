@@ -163,6 +163,55 @@ jobs:
           echo "::error::the Nasca action did not fail on a policy violation"
           exit 1
 
+      - name: Prepare clean and mutated port conformance fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/port-gate"
+          cp -R examples/port-conformance/axum "$RUNNER_TEMP/port-gate/original"
+          cp -R examples/port-conformance/fastapi "$RUNNER_TEMP/port-gate/port"
+          cp -R examples/port-conformance/fastapi "$RUNNER_TEMP/port-gate/drift"
+          python3 - "$RUNNER_TEMP/port-gate/drift/openapi.yaml" <<'PY'
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          assert 'format: "uuid"' in text
+          open(path, "w", encoding="utf-8").write(text.replace('format: "uuid"', 'format: "int64"', 1))
+          PY
+
+      - name: "Port gate passes on the faithful pair (uses: ./)"
+        id: port-clean
+        uses: ./
+        with:
+          nasca: target/debug/nasca
+          port-gate: true
+          spec-a: ${{ runner.temp }}/port-gate/original/openapi.yaml
+          spec-b: ${{ runner.temp }}/port-gate/port/openapi.yaml
+          sarif: true
+
+      - name: "Port gate fails red as drift on a mutated port (uses: ./)"
+        id: port-drift
+        continue-on-error: true
+        uses: ./
+        with:
+          nasca: target/debug/nasca
+          port-gate: true
+          spec-a: ${{ runner.temp }}/port-gate/original/openapi.yaml
+          spec-b: ${{ runner.temp }}/port-gate/drift/openapi.yaml
+          sarif: true
+
+      - name: Assert clean and drift port-gate outcomes and classes
+        env:
+          CLEAN_OUTCOME: ${{ steps.port-clean.outcome }}
+          DRIFT_OUTCOME: ${{ steps.port-drift.outcome }}
+          DRIFT_CODE: ${{ steps.port-drift.outputs.exit-code }}
+          DRIFT_CLASS: ${{ steps.port-drift.outputs.exit-code-class }}
+          DRIFT_SARIF: ${{ steps.port-drift.outputs.sarif-file }}
+        run: |
+          [ "$CLEAN_OUTCOME" = success ] || { echo "::error::clean port gate did not pass"; exit 1; }
+          [ "$DRIFT_OUTCOME" = failure ] || { echo "::error::mutated port gate did not fail"; exit 1; }
+          [ "$DRIFT_CODE" = 3 ] || { echo "::error::expected drift exit 3, got $DRIFT_CODE"; exit 1; }
+          [ "$DRIFT_CLASS" = drift ] || { echo "::error::expected drift class, got $DRIFT_CLASS"; exit 1; }
+          [ -s "$DRIFT_SARIF" ] || { echo "::error::drift SARIF was not written"; exit 1; }
+
   msrv:
     name: Build and test (MSRV 1.96)
     runs-on: ubuntu-latest

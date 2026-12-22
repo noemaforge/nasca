@@ -247,6 +247,152 @@ end_case
 expect_file "$case_repo/relative-out/nasca-report.json"
 expect_absent "$case_repo/src/relative-out"
 
+# 8d. Port gate: the faithful pair passes, exposes its class, and writes SARIF.
+#     Relative inputs resolve from the caller even with a subdirectory workdir.
+begin_case port-gate-clean 0
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_WORKING_DIRECTORY=src INPUT_SARIF=true
+end_case
+expect_in "$case_dir/outputs" "command=changes"
+expect_in "$case_dir/outputs" "exit-code-class=pass"
+expect_in "$case_dir/outputs" "findings=0"
+expect_in "$case_dir/summary" "| Port gate | passed |"
+port_sarif="$(sed -n 's/^sarif-file=//p' "$case_dir/outputs" | tail -n1)"
+expect_file "$port_sarif"
+if ! python3 - "$port_sarif" <<'CLEAN_SARIF_PY'
+import json
+import sys
+sarif = json.load(open(sys.argv[1], encoding="utf-8"))
+assert sarif["version"] == "2.1.0"
+assert sarif["runs"][0]["results"] == []
+CLEAN_SARIF_PY
+then
+  failures=$((failures + 1))
+  echo "FAIL $case_name: clean port SARIF assertions failed" >&2
+fi
+
+# 8e. A relative briefs path also resolves from the caller and scopes the gate.
+begin_case port-gate-briefs 0
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+mkdir -p "$case_repo/briefs"
+cat >"$case_repo/briefs/manifest.json" <<'BRIEF_MANIFEST'
+{"brief_version":1,"fingerprint_version":1,"nasca_version":"test","commit":"fixture","spec_sha256":"0000000000000000000000000000000000000000000000000000000000000000","operations":[{"method":"GET","path":"/nodes/{id}","operation_id":"getNode","slug":"get-node","pointer":"/paths/GET ~1nodes~1{id}"}]}
+BRIEF_MANIFEST
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_BRIEFS=briefs INPUT_WORKING_DIRECTORY=src INPUT_SARIF=true
+end_case
+expect_in "$case_dir/outputs" "exit-code-class=pass"
+expect_in "$case_dir/outputs" "findings=2"
+expect_in "$case_dir/summary" "| Brief scope |"
+expect_in "$case_dir/stdout" "::notice::nasca: OUT-OF-SCOPE"
+port_sarif="$(sed -n 's/^sarif-file=//p' "$case_dir/outputs" | tail -n1)"
+if ! python3 - "$port_sarif" <<'BRIEF_SARIF_PY'
+import json
+import sys
+sarif = json.load(open(sys.argv[1], encoding="utf-8"))
+results = sarif["runs"][0]["results"]
+assert len(results) == 2
+assert {result["ruleId"] for result in results} == {"nasca/port/out-of-scope"}
+assert {result["level"] for result in results} == {"note"}
+BRIEF_SARIF_PY
+then
+  failures=$((failures + 1))
+  echo "FAIL $case_name: brief-scope SARIF assertions failed" >&2
+fi
+
+# 8f. A mutated port fails red as drift, preserves exit 3, annotates the record,
+#     and emits a valid SARIF result at the port spec with the original citation.
+begin_case port-gate-drift 3
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+python3 - "$case_repo/port/openapi.yaml" <<'DRIFT_PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+assert 'format: "uuid"' in text
+open(path, "w", encoding="utf-8").write(text.replace('format: "uuid"', 'format: "int64"', 1))
+DRIFT_PY
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_SARIF=true
+end_case
+expect_in "$case_dir/outputs" "exit-code=3"
+expect_in "$case_dir/outputs" "exit-code-class=drift"
+expect_in "$case_dir/outputs" "findings=1"
+expect_in "$case_dir/stdout" "::error::nasca: PORT-DRIFT schema_format_changed"
+expect_in "$case_dir/summary" "| PORT-DRIFT | schema_format_changed |"
+port_sarif="$(sed -n 's/^sarif-file=//p' "$case_dir/outputs" | tail -n1)"
+expect_file "$port_sarif"
+if ! python3 - "$port_sarif" "$case_dir/reports/nasca-changes.json" <<'DRIFT_SARIF_PY'
+import json
+import sys
+sarif = json.load(open(sys.argv[1], encoding="utf-8"))
+report = json.load(open(sys.argv[2], encoding="utf-8"))
+run = sarif["runs"][0]
+assert len(run["results"]) == len(report["changes"]) == 1
+result = run["results"][0]
+assert result["ruleId"] == "nasca/port/drift"
+assert result["level"] == "error"
+assert result["partialFingerprints"]["nascaFinding/v1"]
+assert "original citation: src/main.rs:" in result["message"]["text"]
+location = result["locations"][0]["physicalLocation"]
+assert location["artifactLocation"]["uri"] == "port/openapi.yaml", location
+assert "region" not in location
+DRIFT_SARIF_PY
+then
+  failures=$((failures + 1))
+  echo "FAIL $case_name: port SARIF assertions failed" >&2
+fi
+
+# 8f. Missing evidence has its own stable failure class and exit code.
+begin_case port-gate-missing-evidence 4
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+rm "$case_repo/port/evidence.json"
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml
+end_case
+expect_in "$case_dir/outputs" "exit-code=4"
+expect_in "$case_dir/outputs" "exit-code-class=missing-evidence"
+expect_in "$case_dir/stdout" "::error::nasca: EVIDENCE-MISSING"
+
+# 8g. Markdown-only port runs still produce a record table and stable class.
+begin_case port-gate-markdown 3
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+replace_text "$case_repo/port/openapi.yaml" 'format: "uuid"' 'format: "int64"'
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_JSON=false
+end_case
+expect_in "$case_dir/outputs" "exit-code-class=drift"
+expect_in "$case_dir/summary" "| Profile | port |"
+expect_in "$case_dir/summary" "| PORT-DRIFT | schema_format_changed |"
+
+# 8h. Without python3, the shell fallback still preserves class and findings.
+begin_case port-gate-no-python 3
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+replace_text "$case_repo/port/openapi.yaml" 'format: "uuid"' 'format: "int64"'
+mkdir -p "$case_dir/bin"
+for tool in bash dirname basename mkdir tee cat head grep wc tr rm; do
+  ln -s "$(command -v "$tool")" "$case_dir/bin/$tool"
+done
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_JSON=false PATH="$case_dir/bin"
+end_case
+expect_in "$case_dir/outputs" "exit-code-class=drift"
+expect_in "$case_dir/outputs" "findings=3"
+expect_in "$case_dir/stdout" "python3 not found"
+expect_in "$case_dir/stdout" "::error::nasca port gate failed with exit 3"
+
+# 8i. Port input validation is a usage error and also has a machine class.
+begin_case port-gate-usage 2
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml
+end_case
+expect_in "$case_dir/stderr" "required together"
+expect_in "$case_dir/outputs" "exit-code-class=usage"
+
 # 9. json: false + fail-on-breaking: the gate reads the markdown summary.
 begin_case changes-breaking-text 1
 prepare_git_fixture

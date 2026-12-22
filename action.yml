@@ -1,5 +1,5 @@
 name: "Nasca"
-description: "Verify OpenAPI contracts with citation-backed evidence: installs a Nasca release and runs verify, policy, changes, check, probe, explain, report, refresh or doctor in CI. Never calls a model."
+description: "Verify OpenAPI contracts with citation-backed evidence: installs a Nasca release and runs verify, policy, standard changes or a strict port gate, check, probe, explain, report, refresh or doctor in CI. Never calls a model."
 author: "NoemaForge"
 branding:
   icon: "check-circle"
@@ -24,6 +24,38 @@ inputs:
     default: ""
   evidence:
     description: "Evidence sidecar for portable verify (default: evidence.json next to the spec)"
+    required: false
+    default: ""
+  port-gate:
+    description: "Run `changes --profile port` as a strict conformance gate; overrides `command`. Requires spec-a + spec-b, or git mode with `from`."
+    required: false
+    default: "false"
+  spec-a:
+    description: "Original standalone OpenAPI spec for port-gate plain-files mode (requires spec-b)"
+    required: false
+    default: ""
+  spec-b:
+    description: "Port standalone OpenAPI spec for port-gate plain-files mode (requires spec-a)"
+    required: false
+    default: ""
+  briefs:
+    description: "Port brief bundle directory; its manifest scopes the port gate to staged operations"
+    required: false
+    default: ""
+  allow-added:
+    description: "Port gate: permit PORT-ADDED records instead of failing on them"
+    required: false
+    default: "false"
+  allow-missing:
+    description: "Port gate: permit PORT-MISSING records instead of failing on them"
+    required: false
+    default: "false"
+  skip-evidence:
+    description: "Port gate: downgrade a missing evidence.json sidecar to a warning"
+    required: false
+    default: "false"
+  accept-fingerprint-skew:
+    description: "Port gate: accept one exact directional fingerprint version pair, FROM:TO (for example 1:2)"
     required: false
     default: ""
   config:
@@ -67,7 +99,7 @@ inputs:
     required: false
     default: "true"
   sarif:
-    description: "Write SARIF 2.1.0 findings for verify/report/check/policy and expose `sarif-file` (for github/codeql-action/upload-sarif)"
+    description: "Write SARIF 2.1.0 findings for verify/report/check/policy or port-gate and expose `sarif-file` (for github/codeql-action/upload-sarif)"
     required: false
     default: "false"
   strict:
@@ -119,6 +151,9 @@ outputs:
   exit-code:
     description: "Exit code of the nasca command (1 when fail-on-breaking trips)"
     value: ${{ steps.run.outputs.exit-code }}
+  exit-code-class:
+    description: "Stable failure class: pass, drift, missing-evidence, fingerprint-skew, usage, or error"
+    value: ${{ steps.run.outputs.exit-code-class }}
   command:
     description: "Resolved nasca command"
     value: ${{ steps.run.outputs.command }}
@@ -175,6 +210,14 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_SPEC: ${{ inputs.spec }}
         INPUT_EVIDENCE: ${{ inputs.evidence }}
+        INPUT_PORT_GATE: ${{ inputs.port-gate }}
+        INPUT_SPEC_A: ${{ inputs.spec-a }}
+        INPUT_SPEC_B: ${{ inputs.spec-b }}
+        INPUT_BRIEFS: ${{ inputs.briefs }}
+        INPUT_ALLOW_ADDED: ${{ inputs.allow-added }}
+        INPUT_ALLOW_MISSING: ${{ inputs.allow-missing }}
+        INPUT_SKIP_EVIDENCE: ${{ inputs.skip-evidence }}
+        INPUT_ACCEPT_FINGERPRINT_SKEW: ${{ inputs.accept-fingerprint-skew }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_POLICY: ${{ inputs.policy }}
         INPUT_BASELINE: ${{ inputs.baseline }}

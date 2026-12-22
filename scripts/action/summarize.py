@@ -63,6 +63,35 @@ def escape_table(value):
 CHANGES_MARKDOWN_SUMMARY = re.compile(
     r"\*\*Summary:\*\*\s*(\d+)\s*breaking\s*·\s*(\d+)\s*non-breaking\s*·\s*(\d+)\s*review"
 )
+PORT_MARKDOWN_SUMMARY = re.compile(
+    r"\*\*Port gate:\*\*\s*(pass|fail)\s*\(exit\s*(\d+)\)\s*·\s*added\s*(\d+)"
+    r"\s*·\s*missing\s*(\d+)\s*·\s*changed\s*(\d+)"
+)
+PORT_MARKDOWN_RECORD = re.compile(
+    r"^-\s*\*\*(PORT-DRIFT|PORT-ADDED|PORT-MISSING|EVIDENCE-MISSING|"
+    r"FINGERPRINT-SKEW|OUT-OF-SCOPE)\*\*\s+(\S+)\s+at\s+`([^`]+)`",
+    re.MULTILINE,
+)
+
+
+def exit_code_class(code):
+    return {
+        0: "pass",
+        3: "drift",
+        4: "missing-evidence",
+        5: "fingerprint-skew",
+        2: "usage",
+    }.get(code, "error")
+
+
+def original_citation(item):
+    citation = get(item, "evidence_before", "citation", default={}) or {}
+    file = citation.get("file")
+    if not file:
+        return "none recorded"
+    start = as_int(citation.get("start_line"))
+    end = as_int(citation.get("end_line"))
+    return f"{file}:{start}" if start == end else f"{file}:{start}-{end}"
 
 
 def stale_message(item):
@@ -78,6 +107,7 @@ def main():
     json_path = os.environ.get("NASCA_JSON", "")
     emit_json = os.environ.get("NASCA_EMIT_JSON", "true") == "true"
     fail_on_breaking = os.environ.get("NASCA_FAIL_ON_BREAKING", "false") == "true"
+    port_gate = os.environ.get("NASCA_PORT_GATE", "false") == "true"
     version = os.environ.get("NASCA_VERSION", "")
     outdir = os.environ.get("NASCA_OUTDIR", "")
     sarif = os.environ.get("NASCA_SARIF", "")
@@ -100,8 +130,16 @@ def main():
         except (OSError, ValueError):
             data = None
 
-    outputs = {"policy-passed": "", "violations": "", "findings": "", "spec": "", "evidence": ""}
+    outputs = {
+        "policy-passed": "",
+        "violations": "",
+        "findings": "",
+        "spec": "",
+        "evidence": "",
+        "exit-code-class": exit_code_class(code),
+    }
     rows = []
+    record_rows = []
     annotations = []
     fail_reason = ""
 
@@ -268,6 +306,46 @@ def main():
             ]
         )
 
+    elif isinstance(data, dict) and cmd == "changes" and data.get("profile") == "port":
+        gate = data.get("port_gate") or {}
+        changes = data.get("changes") or []
+        outputs["findings"] = str(len(changes))
+        rows.extend(
+            [
+                ("Profile", "port"),
+                ("Port gate", "passed" if gate.get("passed") else "failed"),
+                ("Exit class", exit_code_class(code)),
+                ("Added", str(as_int(gate.get("added")))),
+                ("Missing", str(as_int(gate.get("missing")))),
+                ("Changed", str(as_int(gate.get("changed")))),
+                ("Evidence missing", "yes" if gate.get("evidence_missing") else "no"),
+                ("Fingerprint skew", "yes" if gate.get("fingerprint_skew") else "no"),
+            ]
+        )
+        if gate.get("briefs"):
+            rows.append(("Brief scope", str(gate["briefs"])))
+            rows.append(("Scoped operations", str(as_int(gate.get("scope_operations")))))
+        for item in changes:
+            grade = str(item.get("grade") or "PORT-DRIFT")
+            kind = str(item.get("kind") or "change")
+            pointer = str(item.get("pointer") or "?")
+            citation = original_citation(item)
+            before = str(item.get("before") or "")
+            after = str(item.get("after") or "")
+            values = " → ".join(value for value in (before, after) if value)
+            record_rows.append((grade, kind, pointer, values, citation))
+            allowed = (
+                (grade == "PORT-ADDED" and gate.get("allowed_added"))
+                or (grade == "PORT-MISSING" and gate.get("allowed_missing"))
+                or (grade == "EVIDENCE-MISSING" and gate.get("skip_evidence"))
+                or (grade == "FINGERPRINT-SKEW" and gate.get("accepted_skew"))
+            )
+            level = "notice" if grade == "OUT-OF-SCOPE" else ("warning" if allowed or code == 0 else "error")
+            detail = f"; {item.get('detail')}" if item.get("detail") else ""
+            annotations.append(
+                (level, f"{grade} {kind} at {pointer}; original citation: {citation}{detail}")
+            )
+
     elif isinstance(data, dict) and cmd == "changes":
         summary = data.get("summary") or {}
         breaking = as_int(summary.get("breaking"))
@@ -309,8 +387,28 @@ def main():
                 text = handle.read()
         except OSError:
             text = ""
+        port_match = PORT_MARKDOWN_SUMMARY.search(text) if port_gate else None
         match = CHANGES_MARKDOWN_SUMMARY.search(text)
-        if match:
+        if port_match:
+            added, missing, changed = (as_int(port_match.group(i)) for i in (3, 4, 5))
+            records = list(PORT_MARKDOWN_RECORD.finditer(text))
+            outputs["findings"] = str(len(records))
+            rows.extend(
+                [
+                    ("Profile", "port"),
+                    ("Port gate", port_match.group(1)),
+                    ("Exit class", exit_code_class(code)),
+                    ("Added", str(added)),
+                    ("Missing", str(missing)),
+                    ("Changed", str(changed)),
+                ]
+            )
+            for record in records:
+                grade, kind, pointer = record.groups()
+                record_rows.append((grade, kind, pointer, "", "see report"))
+                level = "notice" if grade == "OUT-OF-SCOPE" else ("warning" if code == 0 else "error")
+                annotations.append((level, f"{grade} {kind} at {pointer}"))
+        elif match:
             breaking, non_breaking, review = (as_int(match.group(i)) for i in (1, 2, 3))
             outputs["findings"] = str(breaking + non_breaking + review)
             rows.extend(
@@ -409,7 +507,9 @@ def main():
 
     if sarif and os.path.isfile(sarif):
         rows.append(("SARIF", sarif))
-    rows.append(("Exit code", str(1 if fail_reason else code)))
+    effective_code = 1 if fail_reason else code
+    outputs["exit-code-class"] = exit_code_class(effective_code)
+    rows.append(("Exit code", str(effective_code)))
 
     # Console view (the JSON itself is kept in the report file).
     print(f"nasca {cmd}: exit {code}")
@@ -451,6 +551,20 @@ def main():
             lines.extend(["| Metric | Value |", "| --- | --- |"])
             lines.extend(
                 f"| {escape_table(label)} | {escape_table(value)} |" for label, value in rows
+            )
+            lines.append("")
+        if record_rows:
+            lines.extend(
+                [
+                    "| Grade | Record | Pointer | Before → after | Original citation |",
+                    "| --- | --- | --- | --- | --- |",
+                ]
+            )
+            lines.extend(
+                "| "
+                + " | ".join(escape_table(value) for value in record)
+                + " |"
+                for record in record_rows
             )
             lines.append("")
         if json_path and os.path.isfile(json_path):

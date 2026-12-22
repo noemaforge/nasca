@@ -1,0 +1,38 @@
+# Strictly gate a cross-language port and publish drift to GitHub code scanning.
+# Copy into the consuming repo at .github/workflows/nasca-port-gate.yml.
+name: Nasca port conformance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  port-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Strict by default: added, missing, or changed structure fails the job.
+      # For a staged port, set `briefs: port-briefs` to use its manifest scope.
+      - uses: noemaforge/nasca@v1
+        id: port
+        with:
+          port-gate: true
+          spec-a: original/openapi.yaml
+          spec-b: port/openapi.yaml
+          # briefs: port-briefs
+          sarif: true
+
+      # Upload even when the gate fails so reviewers see the drift records.
+      - if: always() && steps.port.outputs.sarif-file != ''
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          sarif_file: ${{ steps.port.outputs.sarif-file }}
+          category: nasca-port-conformance

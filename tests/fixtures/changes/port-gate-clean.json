@@ -1,0 +1,64 @@
+{
+  "from": {
+    "reference": "original/openapi.yaml",
+    "commit": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555"
+  },
+  "to": {
+    "reference": "port/openapi.yaml",
+    "commit": "0ca01a8e56ce2e443f6eb9dfb1907fc7af7e9e06cc2eec225a27da29d68144cd"
+  },
+  "mode": "plain",
+  "profile": "port",
+  "engine": "nasca",
+  "summary": {
+    "breaking": 0,
+    "non_breaking": 0,
+    "review": 0,
+    "operations_added": 0,
+    "operations_removed": 0,
+    "operations_changed": 0
+  },
+  "sides": {
+    "from": {
+      "source": "plain",
+      "spec_path": "original/openapi.yaml",
+      "evidence_path": "original/evidence.json",
+      "spec_sha256": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555",
+      "evidence_sha256": "5a313c9feb32b536106eeaeff4ecc662027edbd27806ccce0bcbc4b2ed4f207a",
+      "paths": 2,
+      "operations": 3,
+      "schemas": 3,
+      "evidence_elements": 23,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    },
+    "to": {
+      "source": "plain",
+      "spec_path": "port/openapi.yaml",
+      "evidence_path": "port/evidence.json",
+      "spec_sha256": "0ca01a8e56ce2e443f6eb9dfb1907fc7af7e9e06cc2eec225a27da29d68144cd",
+      "evidence_sha256": "a61e46c5bd72ce8064a5f29488e9e593a089dbe080660d3b95731c05fefa60f2",
+      "paths": 2,
+      "operations": 3,
+      "schemas": 3,
+      "evidence_elements": 23,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    }
+  },
+  "changes": [],
+  "port_gate": {
+    "passed": true,
+    "exit_code": 0,
+    "added": 0,
+    "missing": 0,
+    "changed": 0,
+    "allowed_added": false,
+    "allowed_missing": false,
+    "evidence_missing": false,
+    "skip_evidence": false,
+    "fingerprint_skew": false,
+    "from_fingerprint": 1,
+    "to_fingerprint": 1
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "from": {
+    "reference": "original/openapi.yaml",
+    "commit": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555"
+  },
+  "to": {
+    "reference": "port/openapi.yaml",
+    "commit": "5b94efae2a9a7a3bfbc0997786a204b1e02729fbd2cde2c555f19afb7798f074"
+  },
+  "mode": "plain",
+  "profile": "port",
+  "engine": "nasca",
+  "summary": {
+    "breaking": 1,
+    "non_breaking": 0,
+    "review": 0,
+    "operations_added": 0,
+    "operations_removed": 0,
+    "operations_changed": 0
+  },
+  "sides": {
+    "from": {
+      "source": "plain",
+      "spec_path": "original/openapi.yaml",
+      "evidence_path": "original/evidence.json",
+      "spec_sha256": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555",
+      "evidence_sha256": "5a313c9feb32b536106eeaeff4ecc662027edbd27806ccce0bcbc4b2ed4f207a",
+      "paths": 2,
+      "operations": 3,
+      "schemas": 3,
+      "evidence_elements": 23,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    },
+    "to": {
+      "source": "plain",
+      "spec_path": "port/openapi.yaml",
+      "evidence_path": "port/evidence.json",
+      "spec_sha256": "5b94efae2a9a7a3bfbc0997786a204b1e02729fbd2cde2c555f19afb7798f074",
+      "evidence_sha256": "a61e46c5bd72ce8064a5f29488e9e593a089dbe080660d3b95731c05fefa60f2",
+      "paths": 2,
+      "operations": 3,
+      "schemas": 3,
+      "evidence_elements": 23,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    }
+  },
+  "changes": [
+    {
+      "kind": "schema_format_changed",
+      "severity": "breaking",
+      "pointer": "/components/schemas/Node/properties/id/format",
+      "before": "uuid",
+      "after": "int64",
+      "evidence_before": {
+        "pointer": "/components/schemas/Node/properties/id",
+        "evidence": "static",
+        "citation": {
+          "file": "src/main.rs",
+          "start_line": 7,
+          "end_line": 7
+        }
+      },
+      "evidence_after": {
+        "pointer": "/components/schemas/Node/properties/id",
+        "evidence": "static",
+        "citation": {
+          "file": "main.py",
+          "start_line": 9,
+          "end_line": 9
+        }
+      },
+      "affected_operations": [
+        "GET /nodes",
+        "GET /nodes/{id}",
+        "POST /nodes"
+      ],
+      "grade": "PORT-DRIFT"
+    }
+  ],
+  "port_gate": {
+    "passed": false,
+    "exit_code": 3,
+    "added": 0,
+    "missing": 0,
+    "changed": 1,
+    "allowed_added": false,
+    "allowed_missing": false,
+    "evidence_missing": false,
+    "skip_evidence": false,
+    "fingerprint_skew": false,
+    "from_fingerprint": 1,
+    "to_fingerprint": 1,
+    "failure_class": "structural_drift"
+  }
+}

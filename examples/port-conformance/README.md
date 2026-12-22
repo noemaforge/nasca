@@ -20,6 +20,11 @@ nasca changes --profile port \
   --spec-b examples/port-conformance/fastapi/openapi.yaml
 ```
 
+Add `--json` for the stable drift report or `--sarif port-gate.sarif` for code
+scanning. The composite Action exposes the same gate with `port-gate: true`;
+see `examples/action/port-gate.yml`. A clean pair exits `0`; structural drift,
+missing evidence, and fingerprint skew exit `3`, `4`, and `5` respectively.
+
 `tests/issue143.rs` proves the clean pair passes, checks removed-field,
 added-operation, and format mutations, verifies missing-evidence behavior,
 runs discovery through both adapters, and exports a cycle-marked brief from

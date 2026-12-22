@@ -8,7 +8,7 @@
 //! - `nasca init [REPO] [--repin]`
 //! - `nasca discover [REPO] [--include GLOB]... [--include-tests]`
 //! - `nasca refresh [--since REF] ...`
-//! - `nasca changes --from REF [--to REF] [--spec PATH] [--vimanam PATH] [--profile standard|port]` or `nasca changes --spec-a PATH --spec-b PATH [--evidence-a PATH] [--evidence-b PATH]`
+//! - `nasca changes --from REF [--to REF] [--spec PATH] [--vimanam PATH] [--profile standard|port]` or `nasca changes --spec-a PATH --spec-b PATH [--evidence-a PATH] [--evidence-b PATH]`; the port profile also takes `[--sarif [PATH]]`
 //! - `nasca next [--kind schema|route|requeue] [--batch N] [--lease-secs N]`
 //! - `nasca submit <FILE|-> --claim-id ID`
 //! - `nasca renew --claim-id ID [--lease-secs N]`
@@ -404,6 +404,16 @@ pub struct ChangesArgs {
     /// Port brief bundle whose manifest operation list scopes the gate.
     #[arg(long = "briefs", value_name = "DIR")]
     pub briefs: Option<PathBuf>,
+
+    /// Write port-gate records as SARIF 2.1.0 to PATH (`-` = stdout, which
+    /// suppresses the ordinary report). Requires --profile port.
+    #[arg(
+        long = "sarif",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "-"
+    )]
+    pub sarif: Option<PathBuf>,
 }
 
 /// Arguments for `nasca port`.
@@ -1198,6 +1208,15 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     2,
                 ));
             }
+            if profile == crate::changes::ChangeProfile::Standard && args.sarif.is_some() {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "changes --sarif requires --profile port; standard-profile findings have no SARIF mapping",
+                    2,
+                ));
+            }
+            validate_sarif_stdout(args.sarif.as_deref(), json)?;
+            let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
             let from = args.from.unwrap_or_default();
             let to = args
                 .to
@@ -1230,10 +1249,20 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
             let report = crate::changes::run(&repo, &options)
                 .map_err(|err| CliError::new(err.code(), err.to_string()))?;
-            if json {
-                print_json(&report)?;
-            } else {
-                write_stdout(&report.render_markdown())?;
+            if let Some(path) = &args.sarif {
+                write_sarif(
+                    &SarifFinding::all_from_port_at(&report, &repo),
+                    &repo,
+                    path,
+                    json,
+                )?;
+            }
+            if !sarif_stdout {
+                if json {
+                    print_json(&report)?;
+                } else {
+                    write_stdout(&report.render_markdown())?;
+                }
             }
             return Ok(report.exit_code());
         }

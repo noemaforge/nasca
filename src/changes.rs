@@ -91,6 +91,20 @@ pub const PORT_EXIT_EVIDENCE_MISSING: i32 = 4;
 /// accepted by `--accept-fingerprint-skew X:Y`.
 pub const PORT_EXIT_SKEW: i32 = 5;
 
+/// Stable CI label for a Nasca process exit code. The port gate uses the three
+/// distinct failure classes; usage and runtime errors retain their own labels.
+#[must_use]
+pub const fn exit_code_class(exit_code: i32) -> &'static str {
+    match exit_code {
+        0 => "pass",
+        PORT_EXIT_DRIFT => "drift",
+        PORT_EXIT_EVIDENCE_MISSING => "missing-evidence",
+        PORT_EXIT_SKEW => "fingerprint-skew",
+        2 => "usage",
+        _ => "error",
+    }
+}
+
 /// Scratch directory (relative to the repository root) for throwaway
 /// worktrees.
 const SCRATCH_DIR: &str = ".scratch";

@@ -21,13 +21,16 @@
 //! | Hygiene finding | `nasca/hygiene/<kind>` | warning |
 //! | Route exclusion / unresolved mount | `nasca/exclusion/<reason>` | warning |
 //! | Completeness `unknown`/`absent` | `nasca/completeness/<status>` | warning / note |
+//! | Port-gate record | `nasca/port/<grade>` | error, warning when relaxed, or note for out-of-scope |
 //!
 //! Results carry `partialFingerprints.nascaFinding/v1`, a SHA-256 over the
 //! canonical identity `ruleId|taskId|targetKey|pointer|file|startLine|endLine|identity`
 //! (see [`SarifFinding::fingerprint`]), so a finding keeps its identity across
-//! runs while distinct findings never share one. Locations are emitted only
-//! from real citations, with repo-relative URIs under `%SRCROOT%`; findings
-//! without a citation name their pointer or target in the message instead.
+//! runs while distinct findings never share one. Locations normally come from
+//! real citations, with repo-relative URIs under `%SRCROOT%`; port-gate results
+//! instead locate the port spec without a line region and retain the original
+//! citation in their message. Findings without a usable location name their
+//! pointer or target in the message instead.
 //!
 //! # Dependency choice
 //!
@@ -38,11 +41,13 @@
 //! dev-dependency) instead of trusted from a crate.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::app::{ObservedReset, StaleCitation};
+use crate::changes::{Change, ChangeReport, PortGrade};
 use crate::completeness::CompletenessRow;
 use crate::core::fragment::Citation;
 use crate::io::sha256::sha256_hex;
@@ -69,6 +74,7 @@ const HELP_CITATIONS: &str = "https://vimanam.dev/nasca/evidence-and-citations/"
 const HELP_TRUST_MODEL: &str = "https://vimanam.dev/nasca/trust-model/";
 const HELP_ADAPTERS: &str = "https://vimanam.dev/nasca/adapters/";
 const HELP_CLI: &str = "https://vimanam.dev/nasca/cli-and-mcp/";
+const HELP_PORTING: &str = "https://vimanam.dev/nasca/porting/";
 
 /// SARIF result severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -160,6 +166,9 @@ pub struct SarifFinding {
     pub message: String,
     /// Real source citation, when the finding has one.
     pub citation: Option<Citation>,
+    /// Artifact to locate instead of the citation. Port-gate findings use the
+    /// newer spec here and retain the original source citation in the message.
+    pub artifact: Option<String>,
     /// Canonical RFC 6901 pointer of the affected element, when known.
     pub pointer: Option<String>,
     /// Owning canonical task id (`schema:...`, `route:...`, `requeue:...`).
@@ -187,6 +196,7 @@ impl SarifFinding {
             level,
             message: message.into(),
             citation: None,
+            artifact: None,
             pointer: None,
             task_id: None,
             target_key: None,
@@ -201,6 +211,15 @@ impl SarifFinding {
     #[must_use]
     pub fn with_citation(mut self, citation: Option<&Citation>) -> Self {
         self.citation = citation.cloned();
+        self
+    }
+
+    /// Locate the finding in an artifact rather than at its source citation.
+    /// The path must be repo-relative; absolute paths outside the current
+    /// working directory are left out of `locations` and named in the message.
+    #[must_use]
+    pub fn with_artifact(mut self, artifact: impl Into<String>) -> Self {
+        self.artifact = Some(artifact.into());
         self
     }
 
@@ -274,9 +293,10 @@ impl SarifFinding {
                 text: self.message.clone(),
             },
             locations: self
-                .citation
-                .as_ref()
-                .and_then(physical_location)
+                .artifact
+                .as_deref()
+                .and_then(artifact_location)
+                .or_else(|| self.citation.as_ref().and_then(physical_location))
                 .into_iter()
                 .collect(),
             partial_fingerprints: BTreeMap::from([(FINGERPRINT_KEY.to_owned(), fingerprint)]),
@@ -692,6 +712,160 @@ impl SarifFinding {
         .with_property("strict", json!(strict))
     }
 
+    /// One port-gate record. The newer spec is the SARIF artifact; the
+    /// original side's evidence citation remains in the message and stable
+    /// fingerprint, but is not used as the result's physical location.
+    #[must_use]
+    pub fn from_port_change(
+        change: &Change,
+        port_spec: Option<&str>,
+        level: SarifLevel,
+        allowed: bool,
+    ) -> Option<Self> {
+        let grade = change.grade?;
+        let mut message = format!("{} {} at {}", grade.as_str(), change.kind, change.pointer);
+        if let Some(before) = &change.before {
+            message.push_str(&format!("; before: {before}"));
+        }
+        if let Some(after) = &change.after {
+            message.push_str(&format!("; after: {after}"));
+        }
+        if let Some(detail) = &change.detail {
+            message.push_str(&format!("; {detail}"));
+        }
+        let citation = change.evidence_before.as_ref().and_then(|evidence| {
+            evidence.citation.as_ref().map(|citation| Citation {
+                file: citation.file.clone(),
+                start_line: citation.start_line,
+                end_line: citation.end_line,
+                snippet: String::new(),
+            })
+        });
+        if let Some(citation) = change
+            .evidence_before
+            .as_ref()
+            .and_then(|evidence| evidence.citation.as_ref())
+        {
+            message.push_str(&format!("; original citation: {citation}"));
+        } else {
+            message.push_str("; original citation: none recorded");
+        }
+        if let Some(path) = port_spec {
+            message.push_str(&format!("; port spec: {path}"));
+        }
+
+        // Delta values distinguish records that share a kind and pointer. For
+        // missing evidence, use only the side label so an absolute temporary
+        // sidecar path cannot destabilize the fingerprint.
+        let identity = if grade == PortGrade::EvidenceMissing {
+            format!(
+                "{}|{}",
+                change.kind,
+                change
+                    .before
+                    .as_deref()
+                    .and_then(|value| value.split(':').next())
+                    .unwrap_or("unknown")
+            )
+        } else {
+            format!(
+                "{}|{}|{}",
+                change.kind,
+                change.before.as_deref().unwrap_or(""),
+                change.after.as_deref().unwrap_or("")
+            )
+        };
+        let mut finding = Self::new(port_rule_id(grade), level, message)
+            .with_pointer(change.pointer.clone())
+            .with_citation(citation.as_ref())
+            .with_property("profile", json!("port"))
+            .with_property("grade", json!(grade.as_str()))
+            .with_property("changeKind", json!(change.kind))
+            .with_property("allowed", json!(allowed));
+        finding.identity = Some(identity);
+        finding.verdict = Some(grade.as_str().to_owned());
+        if let Some(evidence) = &change.evidence_before {
+            finding.evidence = Some(evidence.evidence.clone());
+        }
+        if let (Some(method), Some(path)) = (&change.method, &change.path) {
+            finding.target_key = Some(format!("{method} {path}"));
+            finding = finding
+                .with_property("method", json!(method))
+                .with_property("path", json!(path));
+        }
+        if let Some(path) = port_spec {
+            finding = finding
+                .with_artifact(path)
+                .with_property("portSpec", json!(path));
+        }
+        Some(finding)
+    }
+
+    /// Every record of a port-gate report, in the same unpaged set as the CLI
+    /// JSON and Markdown reports. Relaxed records become warnings and
+    /// `OUT-OF-SCOPE` records are notes; unrelaxed gate failures are errors.
+    #[must_use]
+    pub fn all_from_port(report: &ChangeReport) -> Vec<Self> {
+        Self::all_from_port_at(report, Path::new("."))
+    }
+
+    /// Port findings with absolute spec paths relativized to `artifact_root`
+    /// when possible. This lets the Action change working directory without
+    /// losing the checkout-relative code-scanning location.
+    #[must_use]
+    pub fn all_from_port_at(report: &ChangeReport, artifact_root: &Path) -> Vec<Self> {
+        let Some(gate) = &report.port_gate else {
+            return Vec::new();
+        };
+        let port_spec = report
+            .sides
+            .to
+            .spec_path
+            .as_deref()
+            .or(report.spec_path.as_deref())
+            .map(|path| port_artifact_path(path, artifact_root));
+        report
+            .changes
+            .iter()
+            .filter_map(|change| {
+                let grade = change.grade?;
+                let (level, allowed) = match grade {
+                    PortGrade::PortDrift => (SarifLevel::Error, false),
+                    PortGrade::PortAdded => {
+                        if gate.allowed_added {
+                            (SarifLevel::Warning, true)
+                        } else {
+                            (SarifLevel::Error, false)
+                        }
+                    }
+                    PortGrade::PortMissing => {
+                        if gate.allowed_missing {
+                            (SarifLevel::Warning, true)
+                        } else {
+                            (SarifLevel::Error, false)
+                        }
+                    }
+                    PortGrade::EvidenceMissing => {
+                        if gate.skip_evidence {
+                            (SarifLevel::Warning, true)
+                        } else {
+                            (SarifLevel::Error, false)
+                        }
+                    }
+                    PortGrade::FingerprintSkew => {
+                        if gate.accepted_skew.is_some() {
+                            (SarifLevel::Warning, true)
+                        } else {
+                            (SarifLevel::Error, false)
+                        }
+                    }
+                    PortGrade::OutOfScope => (SarifLevel::Note, true),
+                };
+                Self::from_port_change(change, port_spec.as_deref(), level, allowed)
+            })
+            .collect()
+    }
+
     /// Every finding of a portable verification report.
     #[must_use]
     pub fn all_from_standalone(report: &StandaloneReport) -> Vec<Self> {
@@ -911,8 +1085,10 @@ pub struct PhysicalLocation {
     /// Repo-relative artifact.
     #[serde(rename = "artifactLocation")]
     pub artifact_location: ArtifactLocation,
-    /// Cited line range.
-    pub region: Region,
+    /// Cited line range. Port-spec artifact locations omit it because a
+    /// structural pointer does not prove a YAML/JSON line number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
 }
 
 /// A SARIF artifact location.
@@ -936,6 +1112,54 @@ pub struct Region {
     pub end_line: u32,
 }
 
+fn port_artifact_path(path: &str, artifact_root: &Path) -> String {
+    let path_ref = Path::new(path);
+    if !path_ref.is_absolute() {
+        return path.to_owned();
+    }
+    let root = if artifact_root.is_absolute() {
+        artifact_root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(artifact_root))
+            .unwrap_or_else(|_| artifact_root.to_path_buf())
+    };
+    path_ref
+        .strip_prefix(root)
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn artifact_location(path: &str) -> Option<SarifLocation> {
+    let normalized = path.replace('\\', "/");
+    let relative = if Path::new(&normalized).is_absolute() {
+        let cwd = std::env::current_dir().ok()?;
+        Path::new(&normalized)
+            .strip_prefix(cwd)
+            .ok()?
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        normalized.trim_start_matches("./").to_owned()
+    };
+    if !is_relative_citation_path(&relative) {
+        return None;
+    }
+    let uri = encode_uri_path(&relative);
+    if uri.is_empty() {
+        return None;
+    }
+    Some(SarifLocation {
+        physical_location: PhysicalLocation {
+            artifact_location: ArtifactLocation {
+                uri,
+                uri_base_id: SRCROOT,
+            },
+            region: None,
+        },
+    })
+}
+
 fn physical_location(citation: &Citation) -> Option<SarifLocation> {
     if !is_relative_citation_path(&citation.file) {
         return None;
@@ -952,10 +1176,10 @@ fn physical_location(citation: &Citation) -> Option<SarifLocation> {
                 uri,
                 uri_base_id: SRCROOT,
             },
-            region: Region {
+            region: Some(Region {
                 start_line,
                 end_line,
-            },
+            }),
         },
     })
 }
@@ -1056,6 +1280,17 @@ fn exclusion_rule_id(reason: &str) -> String {
     format!("nasca/exclusion/{}", kebab(reason))
 }
 
+fn port_rule_id(grade: PortGrade) -> &'static str {
+    match grade {
+        PortGrade::PortDrift => "nasca/port/drift",
+        PortGrade::PortAdded => "nasca/port/added",
+        PortGrade::PortMissing => "nasca/port/missing",
+        PortGrade::EvidenceMissing => "nasca/port/evidence-missing",
+        PortGrade::FingerprintSkew => "nasca/port/fingerprint-skew",
+        PortGrade::OutOfScope => "nasca/port/out-of-scope",
+    }
+}
+
 fn rule_for(id: &str) -> SarifRule {
     if let Some(kind) = id.strip_prefix("nasca/drop/") {
         drop_rule(kind)
@@ -1073,6 +1308,8 @@ fn rule_for(id: &str) -> SarifRule {
         exclusion_rule(reason)
     } else if let Some(status) = id.strip_prefix("nasca/completeness/") {
         completeness_rule(status)
+    } else if let Some(kind) = id.strip_prefix("nasca/port/") {
+        port_rule(kind)
     } else if let Some(kind) = id.strip_prefix("nasca/standalone/") {
         standalone_rule(kind)
     } else if id == "nasca/type-mismatch" {
@@ -1307,6 +1544,53 @@ fn completeness_rule(status: &str) -> SarifRule {
     }
 }
 
+fn port_rule(kind: &str) -> SarifRule {
+    let (short, full, level) = match kind {
+        "drift" => (
+            "Port structural fingerprint drift",
+            "A structural field differs between the original and port fingerprints. Changed fields always fail the port gate (issue #139).",
+            SarifLevel::Error,
+        ),
+        "added" => (
+            "Port adds a structural element",
+            "The port fingerprint contains a structural element absent from the original. This fails unless --allow-added explicitly relaxes it (issue #139).",
+            SarifLevel::Error,
+        ),
+        "missing" => (
+            "Port misses a structural element",
+            "The original fingerprint contains a structural element absent from the port. This fails unless --allow-missing explicitly relaxes it (issue #139).",
+            SarifLevel::Error,
+        ),
+        "evidence-missing" => (
+            "Port gate evidence sidecar is missing",
+            "An original or port evidence.json sidecar is missing. This fails unless --skip-evidence explicitly downgrades it to a warning (issue #139).",
+            SarifLevel::Error,
+        ),
+        "fingerprint-skew" => (
+            "Port fingerprint versions differ",
+            "The original and port use different structural fingerprint versions. This fails unless the exact directional pair is accepted with --accept-fingerprint-skew (issue #139).",
+            SarifLevel::Error,
+        ),
+        "out-of-scope" => (
+            "Operation is outside the port brief scope",
+            "The port brief manifest excludes this operation from the staged conformance gate. Informational only; it never fails the gate (issue #140).",
+            SarifLevel::Note,
+        ),
+        _ => (
+            "Port conformance finding",
+            "A record from the structural fingerprint port conformance gate.",
+            SarifLevel::Warning,
+        ),
+    };
+    SarifRule::new(
+        format!("nasca/port/{kind}"),
+        short,
+        full,
+        level,
+        HELP_PORTING,
+    )
+}
+
 fn standalone_rule(kind: &str) -> SarifRule {
     let (short, full, level) = match kind {
         "missing-evidence" => (
@@ -1396,6 +1680,39 @@ mod tests {
     }
 
     #[test]
+    fn every_port_grade_has_a_stable_rule_and_default_level() {
+        let expected = [
+            (PortGrade::PortDrift, "nasca/port/drift", SarifLevel::Error),
+            (PortGrade::PortAdded, "nasca/port/added", SarifLevel::Error),
+            (
+                PortGrade::PortMissing,
+                "nasca/port/missing",
+                SarifLevel::Error,
+            ),
+            (
+                PortGrade::EvidenceMissing,
+                "nasca/port/evidence-missing",
+                SarifLevel::Error,
+            ),
+            (
+                PortGrade::FingerprintSkew,
+                "nasca/port/fingerprint-skew",
+                SarifLevel::Error,
+            ),
+            (
+                PortGrade::OutOfScope,
+                "nasca/port/out-of-scope",
+                SarifLevel::Note,
+            ),
+        ];
+        for (grade, rule, level) in expected {
+            assert_eq!(port_rule_id(grade), rule);
+            assert_eq!(rule_for(rule).default_level, level);
+            assert_eq!(rule_for(rule).help_uri, HELP_PORTING);
+        }
+    }
+
+    #[test]
     fn citation_location_is_repo_relative_one_based_and_clamped() {
         let finding = drop_finding(DropReason::SnippetMismatch);
         let result = finding.to_result(0, finding.fingerprint());
@@ -1403,8 +1720,8 @@ mod tests {
         let location = &result.locations[0].physical_location;
         assert_eq!(location.artifact_location.uri, "src/models.rs");
         assert_eq!(location.artifact_location.uri_base_id, "%SRCROOT%");
-        assert_eq!(location.region.start_line, 7);
-        assert_eq!(location.region.end_line, 7);
+        assert_eq!(location.region.as_ref().unwrap().start_line, 7);
+        assert_eq!(location.region.as_ref().unwrap().end_line, 7);
 
         let clamped = Citation {
             file: "src/a b.rs".to_owned(),
@@ -1416,8 +1733,8 @@ mod tests {
             SarifFinding::from_drop("t", "operation", "/p", "fileMissing", Some(&clamped));
         let result = finding.to_result(0, finding.fingerprint());
         let location = &result.locations[0].physical_location;
-        assert_eq!(location.region.start_line, 1);
-        assert_eq!(location.region.end_line, 1);
+        assert_eq!(location.region.as_ref().unwrap().start_line, 1);
+        assert_eq!(location.region.as_ref().unwrap().end_line, 1);
         assert_eq!(location.artifact_location.uri, "src/a%20b.rs");
     }
 
@@ -1499,7 +1816,7 @@ mod tests {
                 (
                     result.rule_id.as_str(),
                     location.artifact_location.uri.as_str(),
-                    location.region.start_line,
+                    location.region.as_ref().unwrap().start_line,
                     result.properties["pointer"].as_str().unwrap_or(""),
                 )
             })
