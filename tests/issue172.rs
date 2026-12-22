@@ -1,4 +1,10 @@
 //! Regression tests for issue #172: batch repository-wide symbol scans.
+//!
+//! The git-wrapper process-count tests are `#[cfg(unix)]` because they rely on
+//! an executable shell wrapper, so they run on Unix (Linux/macOS CI) and have
+//! no Windows wrapper equivalent. Batch protocol unit tests in
+//! `src/verify_citations.rs` and the result/nearest-line test here remain
+//! platform-independent.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -318,6 +324,7 @@ fn per_entry_revisions_scan_each_commit_once_with_one_batch_child() {
         "fn head() {\n    let HeadOnly = 1;\n}\n",
     );
     let head = commit_all(&fixture.repo, "head");
+    let base_short = &base[..7];
     let mut base_claim = symbol_claim(
         "at-base",
         "src/main.rs",
@@ -325,7 +332,15 @@ fn per_entry_revisions_scan_each_commit_once_with_one_batch_child() {
         2,
         &["BaseOnly", "AbsentEverywhere"],
     );
-    base_claim["rev"] = json!(base);
+    base_claim["rev"] = json!(base_short);
+    let mut base_full_claim = symbol_claim(
+        "at-base-full-sha",
+        "src/main.rs",
+        1,
+        2,
+        &["BaseOnly", "AbsentEverywhere"],
+    );
+    base_full_claim["rev"] = json!(base.as_str());
     let mut head_claim = symbol_claim(
         "at-head",
         "src/main.rs",
@@ -334,15 +349,24 @@ fn per_entry_revisions_scan_each_commit_once_with_one_batch_child() {
         &["HeadOnly", "AbsentEverywhere"],
     );
     head_claim["rev"] = json!(head);
-    let claims = write_claims(fixture._dir.path(), &json!([base_claim, head_claim]));
+    let claims = write_claims(
+        fixture._dir.path(),
+        &json!([base_claim, head_claim, base_full_claim]),
+    );
     let (bin, log) = logged_git(&fixture);
     let output = run_logged(&fixture, &claims, None, &bin, &log);
     assert_exit(&output, 1);
     let report = report(&output);
+    assert_eq!(report["results"][0]["rev"], base_short);
+    assert_eq!(report["results"][0]["commit"], base);
     assert_eq!(report["results"][0]["symbols"][0]["file"], "src/base.rs");
     assert_eq!(report["results"][0]["symbols"][1]["outcome"], "absent");
     assert_eq!(report["results"][1]["symbols"][0]["file"], "src/head.rs");
     assert_eq!(report["results"][1]["symbols"][1]["outcome"], "absent");
+    assert_eq!(report["results"][2]["rev"], base);
+    assert_eq!(report["results"][2]["commit"], base);
+    assert_eq!(report["results"][2]["symbols"][0]["file"], "src/base.rs");
+    assert_eq!(report["results"][2]["symbols"][1]["outcome"], "absent");
     assert_eq!(invocation_count(&log, "cat-file --batch"), 1);
     assert_eq!(invocation_count(&log, "ls-tree -r -l"), 2);
 }

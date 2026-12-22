@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blobs through a persistent `git cat-file --batch` process (issue #172).
   Process count no longer grows with repository file count, repeated absent
   symbols do not rescan a commit, and symbol outcomes and deterministic
-  file/line results are unchanged.
+  file/line results are unchanged. Process-count wrapper tests run on Unix
+  (Linux/macOS CI); batch protocol and result tests remain platform-independent.
 
 ## [0.6.0] - 2026-12-22
 

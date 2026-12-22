@@ -1110,6 +1110,12 @@ fn resolve_pending_symbols(
     if pending.is_empty() {
         return Ok(());
     }
+    let expected_updates: usize = pending
+        .values()
+        .flat_map(|symbols| symbols.values())
+        .map(|pending| pending.positions.len())
+        .sum();
+    let mut overwritten_positions = 0usize;
     let mut batch = BatchBlobReader::spawn(repo_root)?;
     for (commit, symbols) in pending {
         let found =
@@ -1136,9 +1142,14 @@ fn resolve_pending_symbols(
                         line: None,
                     },
                 };
+                overwritten_positions += 1;
             }
         }
     }
+    debug_assert_eq!(
+        overwritten_positions, expected_updates,
+        "every pending symbol placeholder must be resolved"
+    );
     Ok(())
 }
 
@@ -1635,11 +1646,15 @@ mod tests {
 
     #[test]
     fn batch_reader_preserves_exact_blob_bytes() {
-        let mut response = io::Cursor::new(b"abc blob 5\na\0\xffb\n\n".to_vec());
+        let mut response = io::Cursor::new(b"abc blob 5\na\0\xffb\n\nempty blob 0\n\n".to_vec());
         let content = read_batch_blob(&mut response, "abc", 5)
             .expect("valid batch response")
             .expect("blob within limit");
         assert_eq!(content, b"a\0\xffb\n");
+        let empty = read_batch_blob(&mut response, "empty", 5)
+            .expect("valid empty batch response")
+            .expect("empty blob within limit");
+        assert!(empty.is_empty());
     }
 
     #[test]
