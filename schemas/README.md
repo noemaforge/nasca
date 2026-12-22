@@ -9,9 +9,15 @@ versioned structural fingerprint document (`"fingerprint": 1`) produced by
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json>
 - The document ignores prose fields (`summary`, `description`,
-  `example`/`examples`, `externalDocs`, `tags`) and compares structural fields
-  (paths, methods, operation ids, parameters, statuses, headers, content types,
-  security requirements, schema keywords, and `$ref` targets).
+  `example`/`examples`, `externalDocs`, `tags`, `title`) and compares
+  structural fields (paths, methods, operation ids, parameters, statuses,
+  case-insensitive headers, normalized content types, security requirements,
+  schema keywords, and `$ref` targets).
+- Schema shapes model `const`, `oneOf`/`anyOf`/`allOf`/`not`,
+  `patternProperties`, `prefixItems`, `discriminator`, and `xml`; unknown
+  keywords are retained under `x-fingerprint-unsupported`; path-item `$ref`s
+  are recorded in `path_item_refs`; and depth-capped subtrees keep a
+  `x-fingerprint-truncated-sha256` digest so hidden drift cannot compare equal.
 - Ordering is deterministic (BTree maps and sorted arrays), so identical
   contracts serialize byte-identically.
 - The schema is shipped in the crate (`schemas/` is not excluded by

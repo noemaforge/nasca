@@ -1,7 +1,8 @@
 /-
 # Oracle vectors for `Brief.lean`
 
-Cyclic and acyclic reference closure, checklist identity, and manifest scope.
+Cyclic and acyclic reference closure, cycle/backedge detection, checklist
+identity, and manifest scope.
 -/
 import NascaProofs.Brief
 import OracleExport.Gen
@@ -35,6 +36,17 @@ def scopeCases : List (List Nat × Nat) := [
   ([2, 0, 2], 2)
 ]
 
+def cycleCases : List (List (Nat × Nat) × Nat × Nat) := [
+  ([], 0, 0),
+  ([(0, 0)], 0, 0),
+  ([(0, 1), (1, 2), (2, 0)], 0, 2),
+  ([(0, 1), (1, 2), (2, 0)], 2, 0),
+  ([(0, 1), (1, 2)], 0, 2),
+  ([(0, 1), (1, 2)], 2, 1),
+  ([(0, 1), (1, 2), (2, 0), (2, 3)], 3, 2),
+  ([(0, 1), (1, 2), (2, 0), (2, 3)], 2, 3)
+]
+
 def vectors : Vectors := {
   model := "Brief"
   leanFile := "Brief"
@@ -42,7 +54,8 @@ def vectors : Vectors := {
     encodingNote,
     "closure input: {\"roots\": [Nat], \"edges\": [[source, target]]}; output: sorted duplicate-free reachable ids.",
     "checklist input/output: an opaque Nat fingerprint view; identity proves checklist equals the per-operation view.",
-    "manifestContains input: {\"scope\": [Nat], \"operation\": Nat}; output: Bool membership."
+    "manifestContains input: {\"scope\": [Nat], \"operation\": Nat}; output: Bool membership.",
+    "closesCycle/isBackedge input: {\"edges\": [[source, target]], \"source\": Nat, \"target\": Nat}; output: Bool."
   ]
   fns := [
     { lean := "closure", rust := "reference_closure",
@@ -55,7 +68,15 @@ def vectors : Vectors := {
     { lean := "manifestContains", rust := "manifest_contains",
       cases := scopeCases.map fun (scope, operation) =>
         case (Json.mkObj [("scope", natListJson scope), ("operation", toJson operation)])
-          (toJson (manifestContains scope operation)) }
+          (toJson (manifestContains scope operation)) },
+    { lean := "closesCycle", rust := "closes_cycle",
+      cases := cycleCases.map fun (edges, source, target) =>
+        case (Json.mkObj [("edges", edgesJson edges), ("source", toJson source), ("target", toJson target)])
+          (toJson (closesCycle edges source target)) },
+    { lean := "isBackedge", rust := "is_backedge",
+      cases := cycleCases.map fun (edges, source, target) =>
+        case (Json.mkObj [("edges", edgesJson edges), ("source", toJson source), ("target", toJson target)])
+          (toJson (isBackedge edges source target)) }
   ]
 }
 

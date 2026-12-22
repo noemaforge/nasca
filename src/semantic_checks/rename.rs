@@ -258,6 +258,8 @@ mod tests {
             name.to_owned(),
             PropertyDraft {
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 nullable: false,
                 citation: citation(snippet),

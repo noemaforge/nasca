@@ -1645,6 +1645,8 @@ fn seed_probe_route(repo: &Path) {
     let property = PropertyDraft {
         nullable: false,
         schema_type: SchemaType::String,
+        format: None,
+        schema_ref: None,
         required: true,
         citation: cite.clone(),
         description: None,
@@ -1654,6 +1656,7 @@ fn seed_probe_route(repo: &Path) {
     let route = RouteFragment {
         task_id: "route:GET /api/runs".to_owned(),
         method: CoreMethod::Get,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: cite.clone(),

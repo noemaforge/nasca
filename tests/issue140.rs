@@ -197,6 +197,41 @@ fn bundle_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+fn assert_markdown_represents(markdown: &str, value: &Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                assert!(
+                    markdown.contains(key.as_str()),
+                    "markdown is missing JSON key {key:?}"
+                );
+                assert_markdown_represents(markdown, child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_markdown_represents(markdown, item);
+            }
+        }
+        Value::String(text) => {
+            let escaped = serde_json::to_string(text).expect("string JSON");
+            assert!(
+                markdown.contains(text.as_str()) || markdown.contains(&escaped),
+                "markdown is missing JSON string {text:?}"
+            );
+        }
+        Value::Null => assert!(markdown.contains("null"), "markdown is missing null"),
+        Value::Bool(boolean) => assert!(
+            markdown.contains(&boolean.to_string()),
+            "markdown is missing bool {boolean}"
+        ),
+        Value::Number(number) => assert!(
+            markdown.contains(&number.to_string()),
+            "markdown is missing number {number}"
+        ),
+    }
+}
+
 #[test]
 fn selected_briefs_are_deterministic_and_scope_staged_gate() {
     let (_dir, repo, yaml, evidence) = seed_workspace();
@@ -257,8 +292,12 @@ fn selected_briefs_are_deterministic_and_scope_staged_gate() {
             markdown.contains(&format!("## `{field}`")),
             "missing {field}"
         );
-        assert!(markdown.contains(&serde_json::to_string_pretty(value).unwrap()));
+        assert_markdown_represents(&markdown, value);
     }
+    assert!(
+        markdown.contains("| status | headers | content |"),
+        "responses should render as a readable table: {markdown}"
+    );
     let node: Value = serde_json::from_slice(
         &fs::read(first.join("shared/schemas/Node.json")).expect("shared schema"),
     )
@@ -376,5 +415,268 @@ fn unknown_selector_and_invalid_manifest_fail_clearly() {
             .as_str()
             .unwrap()
             .contains("fingerprint version 99")
+    );
+}
+
+fn git_available() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .env("GIT_CEILING_DIRECTORIES", "/nonexistent")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn hermetic_git(command: &mut Command) {
+    let home = std::env::temp_dir().join(format!(
+        "nasca-issue140-git-home-{}-does-not-exist",
+        std::process::id()
+    ));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+        .env("GIT_CEILING_DIRECTORIES", "/nonexistent")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"));
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+        .args(args);
+    hermetic_git(&mut command);
+    let output = command.output().expect("spawn git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn commit_all(repo: &Path, message: &str) -> String {
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", message]);
+    git(repo, &["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+fn run_in(repo: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(BIN);
+    command.current_dir(repo).args(args);
+    hermetic_git(&mut command);
+    command.output().expect("spawn nasca")
+}
+
+#[test]
+fn manifest_pin_mismatch_and_missing_manifest_operation_fail_invalid_briefs() {
+    let (_dir, repo, yaml, evidence) = seed_workspace();
+    let briefs = repo.join("briefs");
+    let output = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "port",
+        "brief",
+        "--operation",
+        "GET /nodes",
+        "--out",
+        briefs.to_str().unwrap(),
+        "--json",
+    ]);
+    success_json(&output);
+
+    let original = repo.join("original");
+    let port = repo.join("port");
+    fs::create_dir_all(&original).expect("original");
+    fs::create_dir_all(&port).expect("port");
+    fs::write(
+        original.join("openapi.yaml"),
+        format!("{yaml}\n# changed bytes\n"),
+    )
+    .expect("orig");
+    fs::write(original.join("evidence.json"), &evidence).expect("orig evidence");
+    fs::write(port.join("openapi.yaml"), &yaml).expect("port");
+    fs::write(port.join("evidence.json"), &evidence).expect("port evidence");
+    let output = run(&[
+        "changes",
+        "--profile",
+        "port",
+        "--spec-a",
+        original.join("openapi.yaml").to_str().unwrap(),
+        "--spec-b",
+        port.join("openapi.yaml").to_str().unwrap(),
+        "--briefs",
+        briefs.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("error json");
+    assert_eq!(error["error"]["code"], "invalid_briefs", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("spec_sha256"),
+        "{error}"
+    );
+
+    // Restore the matching digest, then add an operation absent from the
+    // original contract; the gate must reject it rather than ignore it.
+    fs::write(original.join("openapi.yaml"), &yaml).expect("orig restored");
+    let manifest_path = briefs.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).expect("manifest"))
+        .expect("manifest json");
+    manifest["operations"]
+        .as_array_mut()
+        .expect("operations")
+        .insert(
+            0,
+            json!({
+                "method": "DELETE",
+                "path": "/missing",
+                "operation_id": null,
+                "slug": "delete-missing",
+                "pointer": "/paths/DELETE ~1missing"
+            }),
+        );
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+    let output = run(&[
+        "changes",
+        "--profile",
+        "port",
+        "--spec-a",
+        original.join("openapi.yaml").to_str().unwrap(),
+        "--spec-b",
+        port.join("openapi.yaml").to_str().unwrap(),
+        "--briefs",
+        briefs.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("error json");
+    assert_eq!(error["error"]["code"], "invalid_briefs", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DELETE /missing"),
+        "{error}"
+    );
+}
+
+#[test]
+fn git_mode_briefs_scope_and_validate_commit_pin() {
+    if !git_available() {
+        eprintln!("skipping git-mode briefs test: git is not available");
+        return;
+    }
+    let (_dir, repo, _yaml, _evidence) = seed_workspace();
+    git(&repo, &["init", "-q"]);
+    let from = commit_all(&repo, "original");
+    let briefs = repo.join("briefs");
+    let output = run_in(
+        &repo,
+        &[
+            "port",
+            "brief",
+            "--operation",
+            "GET /nodes",
+            "--out",
+            "briefs",
+            "--json",
+        ],
+    );
+    success_json(&output);
+
+    // Remove POST /nodes on the port side and commit it.
+    let port_spec = repo.join("openapi.yaml");
+    let mut spec: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(&port_spec).expect("spec")).expect("yaml");
+    spec["paths"]["/nodes"]
+        .as_object_mut()
+        .expect("path item")
+        .remove("post");
+    fs::write(
+        &port_spec,
+        serde_yaml_ng::to_string(&spec).expect("port yaml"),
+    )
+    .expect("write port spec");
+    let to = commit_all(&repo, "port");
+
+    let output = run_in(
+        &repo,
+        &[
+            "changes",
+            "--repo",
+            ".",
+            "--profile",
+            "port",
+            "--from",
+            &from,
+            "--to",
+            &to,
+            "--spec",
+            "openapi.yaml",
+            "--briefs",
+            "briefs",
+            "--json",
+        ],
+    );
+    let report = success_json(&output);
+    assert_eq!(report["port_gate"]["passed"], true);
+    assert_eq!(report["port_gate"]["scope_operations"], 1);
+    assert_eq!(
+        report["port_gate"]["out_of_scope_operations"],
+        json!(["POST /nodes"])
+    );
+
+    // A manifest commit pin that differs from the original side must fail.
+    let manifest_path = briefs.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).expect("manifest"))
+        .expect("manifest json");
+    manifest["commit"] = json!("0000000000000000000000000000000000000000");
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+    let output = run_in(
+        &repo,
+        &[
+            "changes",
+            "--repo",
+            ".",
+            "--profile",
+            "port",
+            "--from",
+            &from,
+            "--to",
+            &to,
+            "--spec",
+            "openapi.yaml",
+            "--briefs",
+            "briefs",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("error json");
+    assert_eq!(error["error"]["code"], "invalid_briefs", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("manifest commit"),
+        "{error}"
     );
 }

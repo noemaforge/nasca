@@ -526,7 +526,7 @@ fn flatten_property_with_kind(
         pointer: pointer.clone(),
         kind,
         citation: Some(property.citation.clone()),
-        ref_target: None,
+        ref_target: property.schema_ref.as_deref().map(schema_pointer),
     });
     if property.description.is_some() {
         out.push(description_element(&pointer));
@@ -649,6 +649,7 @@ mod tests {
         let fallback = RouteFragment {
             task_id: "route:GET /*".to_owned(),
             method: crate::core::discovery::Method::Get,
+            operation_id: None,
             path: "/*".to_owned(),
             transport: Transport::StaticFallback,
             operation_citation: citation("src/server.rs", 1),
@@ -689,6 +690,7 @@ mod tests {
         let route = RouteFragment {
             task_id: "route:GET /*".to_owned(),
             method: crate::core::discovery::Method::Get,
+            operation_id: None,
             path: "/*".to_owned(),
             transport: Transport::StaticFallback,
             operation_citation: citation("src/server.rs", 1),
@@ -793,6 +795,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: citation("sim/src/domain.rs", 131),
                 description: None,
@@ -806,6 +810,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Object,
+                format: None,
+                schema_ref: None,
                 required: false,
                 citation: citation("sim/src/domain.rs", 130),
                 description: Some("Nested metadata.".to_owned()),
@@ -818,6 +824,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Array,
+                format: None,
+                schema_ref: None,
                 required: false,
                 citation: citation("sim/src/domain.rs", 132),
                 description: None,
@@ -825,6 +833,8 @@ mod tests {
                 items: Some(Box::new(PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::String,
+                    format: None,
+                    schema_ref: None,
                     required: false,
                     citation: citation("sim/src/domain.rs", 133),
                     description: None,
@@ -922,6 +932,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: citation("sim/src/server.rs", 40),
                 description: Some("Failure detail.".to_owned()),
@@ -934,6 +946,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Array,
+                format: None,
+                schema_ref: None,
                 required: false,
                 citation: citation("sim/src/server.rs", 41),
                 description: None,
@@ -941,6 +955,8 @@ mod tests {
                 items: Some(Box::new(PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::String,
+                    format: None,
+                    schema_ref: None,
                     required: false,
                     citation: citation("sim/src/server.rs", 42),
                     description: None,
@@ -955,6 +971,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: citation("sim/src/server.rs", 43),
                 description: None,
@@ -968,6 +986,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Object,
+                format: None,
+                schema_ref: None,
                 required: false,
                 citation: citation("sim/src/server.rs", 44),
                 description: Some("Rate limit metadata.".to_owned()),
@@ -981,6 +1001,8 @@ mod tests {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Integer,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: citation("sim/src/server.rs", 30),
                 description: None,
@@ -1025,6 +1047,7 @@ mod tests {
         let route = RouteFragment {
             task_id: "route:POST /api/runs".to_owned(),
             method: Method::Post,
+            operation_id: None,
             path: "/api/runs".to_owned(),
             transport: Transport::Http,
             operation_citation: citation("sim/src/server.rs", 10),
@@ -1042,6 +1065,7 @@ mod tests {
                 location: ParameterLocation::Query,
                 required: false,
                 schema_type: SchemaType::Integer,
+                format: None,
                 pattern: None,
                 citation: citation("sim/src/server.rs", 25),
                 description: Some("Page size.".to_owned()),

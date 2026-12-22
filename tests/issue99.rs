@@ -545,6 +545,7 @@ class RawView(HomeAssistantView):
     let route = RouteFragment {
         task_id: r"route:GET /api/raw/{id:\d+}".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: r"/api/raw/{id:\d+}".to_owned(),
         transport: Transport::Http,
         operation_citation: operation.clone(),
@@ -785,6 +786,7 @@ async fn get_file() -> Json<String> {
     let route = RouteFragment {
         task_id: "route:GET /files/*rest".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/files/*rest".to_owned(),
         transport: Transport::Http,
         operation_citation: operation.clone(),

@@ -2,39 +2,38 @@ openapi: "3.1.0"
 info:
   title: "Port conformance"
   version: "1.0.0"
-  description: "FastAPI faithful port"
 paths:
-  /nodes:
+  "/nodes":
     get:
       operationId: "listNodes"
       responses:
         "200":
-          description: "Node list"
+          description: "OK"
           content:
-            application/json:
+            "application/json":
               schema:
                 $ref: "#/components/schemas/NodeList"
     post:
       operationId: "createNode"
       requestBody:
-        required: true
         content:
-          application/json:
+          "application/json":
             schema:
               $ref: "#/components/schemas/Node"
       responses:
         "201":
-          description: "Created node"
+          description: "Created"
           headers:
             X-Request-Id:
+              required: false
               schema:
                 type: "string"
                 format: "uuid"
           content:
-            application/json:
+            "application/json":
               schema:
                 $ref: "#/components/schemas/Node"
-  /nodes/{id}:
+  "/nodes/{id}":
     get:
       operationId: "getNode"
       parameters:
@@ -44,57 +43,62 @@ paths:
           schema:
             type: "string"
             format: "uuid"
-      security:
-        - bearerAuth: []
       responses:
         "200":
-          description: "Node"
+          description: "OK"
           content:
-            application/json:
+            "application/json":
               schema:
                 $ref: "#/components/schemas/Node"
         "401":
           description: "Unauthorized"
           content:
-            application/json:
+            "application/json":
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: "Missing node"
+          description: "Not Found"
           content:
-            application/json:
+            "application/json":
               schema:
                 $ref: "#/components/schemas/Error"
+      security:
+        - bearerAuth: []
 components:
-  securitySchemes:
-    bearerAuth:
-      type: "http"
-      scheme: "bearer"
   schemas:
     Error:
       type: "object"
-      required: ["detail"]
+      required:
+        - "detail"
       properties:
         detail:
           type: "string"
     Node:
       type: "object"
-      required: ["id", "label", "children"]
+      required:
+        - "children"
+        - "id"
+        - "label"
       properties:
+        children:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Node"
         id:
           type: "string"
           format: "uuid"
         label:
           type: "string"
-        children:
-          type: "array"
-          items:
-            $ref: "#/components/schemas/Node"
     NodeList:
       type: "object"
-      required: ["items"]
+      required:
+        - "items"
       properties:
         items:
           type: "array"
           items:
             $ref: "#/components/schemas/Node"
+  securitySchemes:
+    bearerAuth:
+      type: "http"
+      scheme: "bearer"

@@ -859,6 +859,7 @@ mod tests {
         DraftFragment::Route(Box::new(RouteFragment {
             task_id: "route:GET /things".to_owned(),
             method: Method::Get,
+            operation_id: None,
             path: "/things".to_owned(),
             transport: Transport::Http,
             operation_citation: citation("src/server.rs"),
@@ -1053,6 +1054,8 @@ mod tests {
                 "id".to_owned(),
                 PropertyDraft {
                     schema_type: SchemaType::String,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     nullable: false,
                     citation: citation("src/models.rs"),

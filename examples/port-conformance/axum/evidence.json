@@ -1,191 +1,602 @@
 {
-  "openapi": "3.1.0",
-  "format_version": "1.1",
   "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
   "elements": {
-    "/components/securitySchemes/bearerAuth": {
-      "evidence": "cited",
-      "citation": {
-        "file": "src/main.rs",
-        "start_line": 41,
-        "end_line": 41
-      }
-    },
     "/components/schemas/Error": {
-      "evidence": "static",
       "citation": {
+        "end_line": 18,
         "file": "src/main.rs",
-        "start_line": 18,
-        "end_line": 18
-      }
+        "start_line": 17
+      },
+      "evidence": "static"
     },
     "/components/schemas/Error/properties/detail": {
-      "evidence": "static",
       "citation": {
+        "end_line": 19,
         "file": "src/main.rs",
-        "start_line": 19,
-        "end_line": 19
-      }
+        "start_line": 19
+      },
+      "evidence": "static"
     },
     "/components/schemas/Node": {
-      "evidence": "static",
       "citation": {
+        "end_line": 6,
         "file": "src/main.rs",
-        "start_line": 6,
-        "end_line": 6
-      }
+        "start_line": 5
+      },
+      "evidence": "static"
     },
     "/components/schemas/Node/properties/children": {
-      "evidence": "static",
       "citation": {
+        "end_line": 9,
         "file": "src/main.rs",
-        "start_line": 9,
-        "end_line": 9
-      }
+        "start_line": 9
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "static"
     },
     "/components/schemas/Node/properties/children/items": {
-      "evidence": "static",
       "citation": {
+        "end_line": 9,
         "file": "src/main.rs",
-        "start_line": 9,
-        "end_line": 9
-      }
+        "start_line": 9
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "static"
     },
     "/components/schemas/Node/properties/id": {
-      "evidence": "static",
       "citation": {
+        "end_line": 7,
         "file": "src/main.rs",
-        "start_line": 7,
-        "end_line": 7
-      }
+        "start_line": 7
+      },
+      "evidence": "static"
     },
     "/components/schemas/Node/properties/label": {
-      "evidence": "static",
       "citation": {
+        "end_line": 8,
         "file": "src/main.rs",
-        "start_line": 8,
-        "end_line": 8
-      }
+        "start_line": 8
+      },
+      "evidence": "static"
     },
     "/components/schemas/NodeList": {
-      "evidence": "static",
       "citation": {
+        "end_line": 13,
         "file": "src/main.rs",
-        "start_line": 13,
-        "end_line": 13
-      }
+        "start_line": 12
+      },
+      "evidence": "static"
     },
     "/components/schemas/NodeList/properties/items": {
-      "evidence": "static",
       "citation": {
+        "end_line": 14,
         "file": "src/main.rs",
-        "start_line": 14,
-        "end_line": 14
-      }
+        "start_line": 14
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "static"
     },
     "/components/schemas/NodeList/properties/items/items": {
-      "evidence": "static",
       "citation": {
+        "end_line": 14,
         "file": "src/main.rs",
-        "start_line": 14,
-        "end_line": 14
-      }
+        "start_line": 14
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "static"
+    },
+    "/components/securitySchemes/bearerAuth": {
+      "citation": {
+        "end_line": 56,
+        "file": "src/main.rs",
+        "start_line": 56
+      },
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 24,
         "file": "src/main.rs",
-        "start_line": 24,
-        "end_line": 24
-      }
+        "start_line": 24
+      },
+      "depends_on": [
+        {
+          "end_line": 13,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "NodeList",
+          "start_line": 12
+        },
+        {
+          "end_line": 14,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "NodeList.items",
+          "start_line": 14
+        },
+        {
+          "end_line": 28,
+          "file": "src/main.rs",
+          "kind": "helper",
+          "name": "list_nodes",
+          "start_line": 28
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes/responses/200": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 29,
         "file": "src/main.rs",
-        "start_line": 29,
-        "end_line": 29
-      }
+        "start_line": 29
+      },
+      "depends_on": [
+        {
+          "end_line": 13,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "NodeList",
+          "start_line": 12
+        },
+        {
+          "end_line": 14,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "NodeList.items",
+          "start_line": 14
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 25,
         "file": "src/main.rs",
-        "start_line": 25,
-        "end_line": 25
-      }
+        "start_line": 25
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        },
+        {
+          "end_line": 55,
+          "file": "src/main.rs",
+          "kind": "helper",
+          "name": "get_node",
+          "start_line": 55
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}/parameters/0": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 55,
         "file": "src/main.rs",
-        "start_line": 40,
-        "end_line": 40
-      }
+        "start_line": 55
+      },
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}/responses/200": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 60,
         "file": "src/main.rs",
-        "start_line": 44,
-        "end_line": 44
-      }
+        "start_line": 60
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}/responses/401": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 51,
         "file": "src/main.rs",
-        "start_line": 42,
-        "end_line": 42
-      }
+        "start_line": 51
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        },
+        {
+          "end_line": 18,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Error",
+          "start_line": 17
+        },
+        {
+          "end_line": 19,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Error.detail",
+          "start_line": 19
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}/responses/404": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 58,
         "file": "src/main.rs",
-        "start_line": 43,
-        "end_line": 43
-      }
+        "start_line": 58
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        },
+        {
+          "end_line": 18,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Error",
+          "start_line": 17
+        },
+        {
+          "end_line": 19,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Error.detail",
+          "start_line": 19
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/GET ~1nodes~1{id}/security": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 56,
         "file": "src/main.rs",
-        "start_line": 41,
-        "end_line": 41
-      }
+        "start_line": 56
+      },
+      "evidence": "cited"
     },
     "/paths/POST ~1nodes": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 24,
         "file": "src/main.rs",
-        "start_line": 24,
-        "end_line": 24
-      }
+        "start_line": 24
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        },
+        {
+          "end_line": 32,
+          "file": "src/main.rs",
+          "kind": "helper",
+          "name": "create_node",
+          "start_line": 32
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/POST ~1nodes/requestBody": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 32,
         "file": "src/main.rs",
-        "start_line": 32,
-        "end_line": 32
-      }
+        "start_line": 32
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/POST ~1nodes/responses/201": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 40,
         "file": "src/main.rs",
-        "start_line": 37,
-        "end_line": 37
-      }
+        "start_line": 40
+      },
+      "depends_on": [
+        {
+          "end_line": 6,
+          "file": "src/main.rs",
+          "kind": "schema_ref",
+          "name": "Node",
+          "start_line": 5
+        },
+        {
+          "end_line": 7,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.id",
+          "start_line": 7
+        },
+        {
+          "end_line": 8,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.label",
+          "start_line": 8
+        },
+        {
+          "end_line": 9,
+          "file": "src/main.rs",
+          "kind": "type_definition",
+          "name": "Node.children",
+          "start_line": 9
+        }
+      ],
+      "evidence": "cited"
     },
     "/paths/POST ~1nodes/responses/201/headers/X-Request-Id": {
-      "evidence": "cited",
       "citation": {
+        "end_line": 33,
         "file": "src/main.rs",
-        "start_line": 33,
-        "end_line": 33
-      }
+        "start_line": 33
+      },
+      "evidence": "cited"
     }
-  }
+  },
+  "format_version": "1.1",
+  "openapi": "3.1.0"
 }

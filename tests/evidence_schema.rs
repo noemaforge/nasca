@@ -89,6 +89,8 @@ fn property(schema_type: SchemaType, required: bool, line: u32) -> PropertyDraft
     PropertyDraft {
         nullable: false,
         schema_type,
+        format: None,
+        schema_ref: None,
         required,
         citation: citation("sim/src/domain.rs", line, line),
         description: None,
@@ -156,6 +158,7 @@ fn post_route() -> RouteFragment {
     RouteFragment {
         task_id: "route:POST /api/runs".to_owned(),
         method: Method::Post,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: citation("sim/src/server.rs", 334, 334),
@@ -204,6 +207,7 @@ fn get_route() -> RouteFragment {
     RouteFragment {
         task_id: "route:GET /api/runs/{id}".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs/{id}".to_owned(),
         transport: Transport::Http,
         operation_citation: citation("sim/src/server.rs", 335, 335),
@@ -216,6 +220,7 @@ fn get_route() -> RouteFragment {
             location: ParameterLocation::Path,
             required: false,
             schema_type: SchemaType::String,
+            format: None,
             pattern: None,
             citation: citation("sim/src/server.rs", 521, 521),
             description: Some("Run identifier.".to_owned()),

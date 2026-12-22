@@ -798,6 +798,8 @@ fn schema_fragment(
                     PropertyDraft {
                         nullable: false,
                         schema_type: *schema_type,
+                        format: None,
+                        schema_ref: None,
                         required: *required,
                         citation: citation.clone(),
                         description: None,
@@ -869,6 +871,8 @@ fn case_serde_rename_wire_name(fixture: &Fixture) -> Actual {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: fixture.citation("src/models.rs", "pub created_at: String,"),
                 description: None,
@@ -910,6 +914,8 @@ fn case_wrong_rust_field(fixture: &Fixture) -> Actual {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: fixture.citation("src/models.rs", "pub id: String,"),
                 description: None,
@@ -1099,6 +1105,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
     let route = RouteFragment {
         task_id: format!("route:{target}"),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs/{run_id}".to_owned(),
         transport: Transport::Http,
         operation_citation: fixture.citation(
@@ -1114,6 +1121,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
             location: nasca::core::fragment::ParameterLocation::Path,
             required: true,
             schema_type: SchemaType::Integer,
+            format: None,
             pattern: None,
             citation: fixture.citation("src/main.rs", "async fn get_run"),
             description: None,
@@ -1158,6 +1166,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
     let route = RouteFragment {
         task_id: format!("route:{target}"),
         method: Method::Post,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: fixture.citation(
@@ -1261,6 +1270,7 @@ fn case_path_parameter_missing(fixture: &Fixture) -> Actual {
     let route = RouteFragment {
         task_id: format!("route:{target}"),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs/{run_id}".to_owned(),
         transport: Transport::Http,
         operation_citation: fixture.citation(
@@ -1393,6 +1403,8 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::String,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     citation: fixture.citation("src/models.rs", "pub id: String,"),
                     description: None,
@@ -1405,6 +1417,8 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::Integer,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     citation: fixture.citation("src/models.rs", "pub run_id: u64,"),
                     description: None,
@@ -1417,6 +1431,7 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
     let route = RouteFragment {
         task_id: "route:GET /api/runs/{run_id}".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs/{run_id}".to_owned(),
         transport: Transport::Http,
         operation_citation: fixture.citation(

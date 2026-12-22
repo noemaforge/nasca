@@ -419,14 +419,20 @@ port-briefs/
 ```
 
 The manifest and every operation/schema brief pin the commit, canonical spec
-SHA-256, Nasca version, and fingerprint version. Operation JSON is the source
-of truth and contains method/path/operationId, parameters, request/response
-content and statuses, response headers, security, shared schema names, the
-naming mandate, and an acceptance checklist that is exactly the fingerprint
-module's `OperationFingerprint`. Markdown is rendered from every field of that
-same JSON value. References remain named components; the transitive `$ref`
-closure is deduplicated into `shared/schemas/`, and cycle backedges have
-explicit `cycle_markers` rather than being inlined.
+SHA-256, Nasca version, and fingerprint version. `revision.commit` is the
+current git `HEAD` at generation (`git rev-parse HEAD`), not the workspace
+pin; uncommitted source changes can therefore produce a brief whose commit and
+`spec_sha256` differ from a committed `--spec-a` side, which the gate rejects
+until you commit and regenerate. Operation JSON is the source of truth and
+contains method/path/operationId, parameters, request/response content and
+statuses, response headers, security, shared schema names, the naming mandate,
+and an acceptance checklist that is exactly the fingerprint module's
+`OperationFingerprint`. Markdown renders readable tables and sections for
+parameters, responses, security, acceptance checklists, and source excerpts
+while still representing every field of that same JSON value. References
+remain named components; the transitive `$ref` closure is deduplicated into
+`shared/schemas/` with case-insensitively unique filenames, and cycle backedges
+have explicit `cycle_markers` rather than being inlined.
 
 Every structural element carries its canonical pointer, evidence grade,
 `file:line` citation, and verbatim comment-stripped snippet from verified
@@ -507,7 +513,7 @@ silent. The real workspace is never mutated.
 | `--allow-missing` | off | Port profile: permit `PORT-MISSING` fingerprint deltas (otherwise fail). Requires `--profile port`. |
 | `--skip-evidence` | off | Port profile: downgrade missing `evidence.json` on either side from failure to a loud warning. Requires `--profile port`. |
 | `--accept-fingerprint-skew X:Y` | none | Port profile: accept one exact directional version pair (`FROM:TO`, for example `1:2`) and warn + diff best-effort; any other pair still fails. Requires `--profile port`. |
-| `--briefs DIR` | none | Port profile: read `DIR/manifest.json` and compare only its operation list and their transitive schema closure. Requires `--profile port`; missing/invalid manifests fail with `invalid_briefs`. |
+| `--briefs DIR` | none | Port profile: read `DIR/manifest.json` and compare only its operation list and their transitive schema closure. Requires `--profile port`; missing/invalid manifests, mismatched revision pins (`spec_sha256`/git `commit`), or manifest operations absent from the original contract fail with `invalid_briefs`. |
 | `--sarif [PATH]` | none | Port profile: export every report record as SARIF 2.1.0. `PATH` defaults to `-` (stdout), suppressing the ordinary report; a file path keeps the ordinary JSON/Markdown report on stdout. Requires `--profile port`; standard-profile use is a usage error (exit `2`). |
 
 **Standard classification.** Every change is `breaking`, `review`, or
@@ -552,14 +558,22 @@ tree, and no workspace copy, and works in any directory without git.
 **Port profile (#139).** `--profile port` diffs the versioned structural
 fingerprints of the two contracts, not raw documents, so prose noise never
 reaches the gate. The fingerprint ignores `summary`, `description`,
-`example`/`examples`, `externalDocs`, and `tags`, and compares paths, methods,
-`operationId`, parameter name/in/required/schema, status codes, response
-headers, content types, security requirements, and schema
-`type`/`format`/`enum`/`pattern`/bounds/`nullable`/`default`/
-`additionalProperties`/`required`/`items`/`properties` plus `$ref` targets.
-Names are structural, and `format`, `default`, and `nullable` are structural.
-The port profile uses Nasca's fingerprint diff (`engine: "nasca"`) in both
-git and plain-files modes.
+`example`/`examples`, `externalDocs`, `tags`, and `title`, and compares paths,
+methods, `operationId`, parameter name/in/required/schema, status codes,
+response headers (case-insensitive, canonical lowercase), content types
+(normalized media-type parameters and whitespace), security requirements, and
+schema `type`/`format`/`enum`/`pattern`/bounds/`nullable`/`default`/
+`additionalProperties`/`required`/`items`/`properties` plus `$ref` targets,
+`const`, `oneOf`/`anyOf`/`allOf`/`not`, `patternProperties`, `prefixItems`,
+`discriminator`, and `xml`. Names are structural, and `format`, `default`,
+and `nullable` are structural. Path-item `$ref` targets are recorded
+separately so path-item indirection cannot drift silently. Unknown schema
+keywords are retained verbatim under `x-fingerprint-unsupported` rather than
+ignored, and depth-capped subtrees carry a SHA-256 digest plus a
+`schema_nesting_limit` delta, so unmodeled keywords or deep hidden drift cannot
+silently compare equal. The published schema is
+`schemas/fingerprint-v1.schema.json`. The port profile uses Nasca's
+fingerprint diff (`engine: "nasca"`) in both git and plain-files modes.
 
 | Delta | Default | Relaxation |
 | --- | --- | --- |
@@ -577,8 +591,14 @@ schemas are compared only when reachable from an in-scope operation on either
 side (including transitive references), so unrelated schema drift is excluded
 too. `port_gate` records `briefs`, `scope_operations`, and
 `out_of_scope_operations`. The manifest must use the current brief/fingerprint
-versions, contain a non-empty unique sorted operation list, and agree with the
-original side's fingerprint version. This lets a staged port pass without
+versions, contain a non-empty unique sorted operation list, agree with the
+original side's fingerprint version, and list operations present on the
+original side (an operation absent from the original contract fails
+`invalid_briefs` instead of being silently ignored). The gate also validates
+the revision pin: `manifest.spec_sha256` is compared with the original side's
+spec bytes digest (plain-file bytes or git `--spec` blob bytes) and, in git
+mode, `manifest.commit` is compared with the original side commit; either
+mismatch fails `invalid_briefs`. This lets a staged port pass without
 weakening checks on the operations already ported.
 
 **Port SARIF (#141).** `--profile port --sarif [PATH]` exports one result for
@@ -604,7 +624,7 @@ when **both** `--allow-added` and `--allow-missing` are set; a `$ref` update
 that follows the rename is accounted by that remove+add pair instead of also
 failing as drift. In the `port` profile, `changes` contains these
 fingerprint-level records (each with a `grade`: `PORT-DRIFT`, `PORT-ADDED`,
-`PORT-MISSING`, `EVIDENCE-MISSING`, or `FINGERPRINT-SKEW`), so the existing
+`PORT-MISSING`, `EVIDENCE-MISSING`, `FINGERPRINT-SKEW`, or `OUT-OF-SCOPE`), so the existing
 MCP paging over `changes` mirrors the same shape. The report also carries
 `profile: "port"` and `port_gate { passed, exit_code, added, missing, changed,
 allowed_added, allowed_missing, evidence_missing, skip_evidence,
@@ -621,7 +641,9 @@ an optional `fingerprint.json` sidecar next to a spec: in plain-files mode it
 is read from the same directory as `--spec-a`/`--spec-b`; in git `--spec` mode
 it is read from the same tree path at each revision. If present, the port
 profile uses that `FingerprintDocument` instead of computing one from the
-spec. A skew failure names the changed fields from the changelog (for example
+spec and emits a warning naming the sidecar: the sidecar is trusted as-is and
+is not verified against the spec bytes, so a stale or forged sidecar can hide
+drift. A skew failure names the changed fields from the changelog (for example
 `operation.deprecated, schema.readOnly, schema.writeOnly` for `1:2`), and
 `--accept-fingerprint-skew 1:2` accepts only that directional pair, warns
 loudly, and continues the fingerprint diff best-effort.
@@ -651,7 +673,7 @@ No differences prints `No contract changes between ...` (in the port profile,
 port profile adds a `profile: port` suffix, a `**Port gate:**` summary line,
 and
 per-delta grade lines (`PORT-DRIFT`, `PORT-ADDED`, `PORT-MISSING`,
-`EVIDENCE-MISSING`, `FINGERPRINT-SKEW`).
+`EVIDENCE-MISSING`, `FINGERPRINT-SKEW`, `OUT-OF-SCOPE`).
 
 **`--json` payload (`ChangeReport`):**
 

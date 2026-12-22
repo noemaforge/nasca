@@ -82,6 +82,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pass only under this option report `matched_with: "ignore_indent"`; exact
   matching remains the default everywhere.
 
+### Changed
+
+- Port-conformance hardening from the port-gate/brief/fixture review:
+  self-referential and cascading schema renames now pair through normalized
+  `$ref` targets (suppressing the rename-following ref deltas); port-profile
+  parameter deltas resolve raw per-side contract indices for evidence lookup;
+  fingerprints model composition/const/pattern/prefix/discriminator/xml
+  keywords, retain unknown keywords under `x-fingerprint-unsupported`, record
+  path-item `$ref`s, hash depth-capped subtrees, and normalize response-header
+  case and media-type parameters; brief manifest pins (`spec_sha256` and git
+  `commit`), original-side manifest operations, and sidecar trust warnings are
+  validated; shared-schema filenames are case-insensitively unique; brief
+  Markdown renders readable tables/sections while retaining full JSON-field
+  coverage; `port brief` writes atomically via a sibling staging directory;
+  plain-mode human output no longer duplicates `mode: plain`.
+- The #143 axum/FastAPI conformance fixture is now produced by the real
+  adapter `init -> discover -> next -> submit -> assemble` loop (reverse-fitted
+  source markers removed), with an integration test asserting both assembled
+  contracts/evidence still match the committed artifacts. The standard-profile
+  report snapshot is a true regression capture from base `779e0ab`.
+- Formal Brief model strengthened with fuel-sufficiency/fixed-point and
+  membership-characterization proofs plus modelled cycle/backedge detection,
+  expanded oracle vectors, and updated axiom audit; the #138 fingerprint and
+  #139 port-gate Lean models are explicitly recorded as deferred in the formal
+  README, porting docs, and this changelog rather than silently omitted.
+
 ### Fixed
 
 - rust-axum implicit 200 anchors now accept the bare `Json` constructor passed

@@ -13,10 +13,11 @@ Lean only: no Mathlib, no Lake dependencies, toolchain pinned in
 with no `sorry`, no `native_decide`, and every theorem must rest on Lean's
 standard axioms alone.
 
-> **Status:** Complete (T1.2–T1.11). Evidence, Citation, Discovery, Merge and
-> Probe models and proofs, the axiom audit, the differential oracle exporter,
-> the committed oracle vectors, and the axiom/oracle/drift check scripts are
-> all in place.
+> **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe, and
+> Brief. Their models and proofs, the axiom audit, the differential oracle
+> exporter, the committed oracle vectors, and the axiom/oracle/drift check
+> scripts are all in place. The #138 structural-fingerprint and #139
+> port-gate models are explicitly deferred; see "Deferred models" below.
 
 From the repository root:
 
@@ -49,7 +50,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Discovery.lean` | Canonical `(Method, Path)`, `DiscoverySource`, `Transport`, `mergeDiscovered` — mirrors `src/core/discovery.rs`. |
 | `NascaProofs/Merge.lean` | Flat canonical pointer table and `assembleSpec` — mirrors `src/core/merge.rs`. |
 | `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile` — mirrors `src/core/probe.rs`. |
-| `NascaProofs/Brief.lean` | Finite reference closure, checklist identity, and manifest scope — mirrors `src/core/brief.rs`. |
+| `NascaProofs/Brief.lean` | Finite reference closure, fixed-point/membership characterization, cycle/backedge detection, checklist identity, and manifest scope — mirrors `src/core/brief.rs` and the brief cycle-marker decision. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -72,7 +73,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(83 in total), including all supporting lemmas, and
+(112 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -128,9 +129,13 @@ audit or uses an axiom outside Lean's standard set.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `closure_terminates` | Reference closure is a finite fixed-point computation, including over cyclic schemas. |
+| `closure_fixed` | A closure step with fuel at least `edges.length` reaches a fixed point, including over cyclic schemas. |
+| `closure_sound` / `reachable_mem_closure` / `closure_membership` | Closure membership is characterized exactly by the finite reachability relation (roots plus edge steps). |
+| `closesCycle_eq_true_iff` | `closesCycle` is true exactly when the edge source is reachable from its target, so adding the edge closes a cycle. |
+| `isBackedge_sound` | A detected backedge is an actual edge whose target reaches its source. |
 | `checklist_equals_fingerprint_view` | The acceptance checklist is exactly the fingerprint per-operation view. |
-| `manifest_scope_sound` | Scoped comparison never admits an operation absent from the manifest. |
+| `manifest_scope_sound` / `manifest_scope_complete` / `manifest_scope_membership` | Scoped comparison admits exactly the available operations declared by the manifest. |
+| Supporting lemmas (`mem_insertNat`, `insertNat_of_mem`, `mem_stepEdge_of_mem`, `mem_foldl_stepEdge`, `closureStep_monotone`, `mem_foldl_stepEdge_of_edge`, `closureStep_closed`, `foldl_stepEdge_eq_of_targets`, `closureStep_eq_self_of_targets`, `closureStep_eq_or_new`, `filter_length_le_of_imp`, `filter_length_lt_of_imp`, `pending_closureStep_lt`, `closureFuel_fixed_aux`, `reachable_trans`, `mem_foldl_insertNat`, `mem_foldl_insertNat_of_mem`, `foldl_insertNat_mem_of_mem`, `closureFuel_monotone`, `foldl_stepEdge_reachable`, `closureFuel_reachable`, `closure_fixed`, `closure_closed`) | Monotonicity, pending-edge measure decrease, reachability preservation, and fuel-sufficiency lemmas used to prove the guarantees above; all are audited. |
 
 ## Model boundaries
 
@@ -148,8 +153,9 @@ trust boundary:
 - probe verdict handling: requeue on mismatch, no `observed` upgrade on
   mismatch, citation preservation on confirmation, and termination on clean
   runs;
-- finite port-brief reference closure, exact checklist projection, and sound
-  manifest operation scope.
+- finite port-brief reference closure with fixed-point fuel sufficiency and an
+  exact reachability/membership characterization, cycle/backedge detection,
+  exact checklist projection, and sound/complete manifest operation scope.
 
 **What Rust and HTTP handle.** Everything outside those finite decision
 functions, mirrored rule-for-rule in `src/core/`:
@@ -168,6 +174,26 @@ functions, mirrored rule-for-rule in `src/core/`:
 Lean never pulls raw strings, `HashMap`, or recursive JSON ASTs into proofs:
 Rust computes the boolean/enum facts and `src/core/` mirrors the Lean
 decision functions rule-for-rule.
+
+## Deferred models
+
+Two port-area modules are deliberately **not** modelled in Lean yet, and this
+is a recorded boundary rather than an implicit guarantee:
+
+- **#138 `src/fingerprint.rs`** (`Fingerprint.lean`): the structural
+  fingerprint operates on recursive OpenAPI JSON/YAML ASTs, canonical media
+  type/header normalization, canonical JSON hashing for depth-cap truncation,
+  version metadata, and the published JSON Schema. The pure core is currently
+  exercised by `tests/fingerprint_schema.rs`, the port-gate tests, and the
+  schema validation instead of a Lean model.
+- **#139 `src/changes.rs` port gate** (`PortGate.lean`): delta classification,
+  relaxations, exit-code priority, manifest scope/pin validation, sidecar
+  handling, and git/file I/O are integration logic over fingerprints and
+  external inputs. The manifest-scope and brief-closure pieces that are pure
+  live in `Brief.lean`; the gate itself has no Lean model yet.
+
+Adding those models is welcome follow-up work; until then, no Lean proof is
+claimed for fingerprint construction/diffing or port-gate orchestration.
 
 ## Differential oracle
 

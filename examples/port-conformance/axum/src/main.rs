@@ -30,16 +30,32 @@ async fn list_nodes() -> Json<NodeList> {
 }
 
 async fn create_node(Json(node): Json<Node>) -> (StatusCode, HeaderMap, Json<Node>) {
-    let documented_headers = serde_json::json!({"X-Request-Id": "n1"});
-    let _ = documented_headers;
+    let response_headers = serde_json::json!({"X-Request-Id": node.id.to_string()});
     let mut headers = HeaderMap::new();
-    headers.insert(HeaderName::from_static("x-request-id"), "n1".parse().unwrap());
+    for (name, value) in response_headers.as_object().into_iter().flatten() {
+        let header_name = HeaderName::from_bytes(name.as_bytes()).expect("valid header name");
+        let header_value = value.to_str().unwrap_or_default().parse().expect("valid header value");
+        headers.insert(header_name, header_value);
+    }
     (StatusCode::CREATED, headers, Json(node))
 }
 
-async fn get_node(Path(id): Path<Uuid>) -> Result<Json<Node>, (StatusCode, Json<Error>)> {
-    let require_bearer_auth = id;
-    let _unauthorized = StatusCode::UNAUTHORIZED;
-    let _not_found = StatusCode::NOT_FOUND;
-    Ok(Json(Node { id: require_bearer_auth, label: "root".into(), children: vec![] }))
+fn require_bearer(headers: &HeaderMap) -> Result<(), StatusCode> {
+    let authorization = headers.get("authorization");
+    if authorization
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer "))
+    {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn get_node(Path(id): Path<Uuid>, headers: HeaderMap) -> Result<Json<Node>, (StatusCode, Json<Error>)> {
+    require_bearer(&headers)?;
+    if id.is_nil() {
+        return Err((StatusCode::NOT_FOUND, Json(Error { detail: "missing".into() })));
+    }
+    Ok(Json(Node { id, label: "root".into(), children: vec![] }))
 }

@@ -567,6 +567,13 @@ impl SchemaType {
 pub struct PropertyDraft {
     /// JSON Schema type of this field.
     pub schema_type: SchemaType,
+    /// Optional JSON Schema `format` spelling (for example `uuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Optional shared-schema reference target; mutually exclusive with inline
+    /// nested fields/items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_ref: Option<String>,
     /// Whether the parent schema requires this field.
     #[serde(default)]
     pub required: bool,
@@ -599,6 +606,17 @@ impl PropertyDraft {
     /// Validate this property at `pointer`.
     pub fn validate_at(&self, pointer: &str) -> Result<(), FragmentError> {
         self.citation.validate_at(&format!("{pointer}.citation"))?;
+        if let Some(format) = &self.format {
+            require_nonempty(&format!("{pointer}.format"), format)?;
+        }
+        if let Some(schema_ref) = &self.schema_ref {
+            require_nonempty(&format!("{pointer}.schema_ref"), schema_ref)?;
+            if !self.properties.is_empty() || self.items.is_some() {
+                return Err(FragmentError::InvalidNestedFields {
+                    pointer: pointer.to_owned(),
+                });
+            }
+        }
         if self.schema_type != SchemaType::Object && !self.properties.is_empty() {
             return Err(FragmentError::InvalidNestedFields {
                 pointer: pointer.to_owned(),
@@ -712,6 +730,9 @@ pub struct ParameterDraft {
     pub required: bool,
     /// Parameter schema type.
     pub schema_type: SchemaType,
+    /// Optional JSON Schema `format` spelling (for example `uuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     /// Optional regex pattern for the parameter schema (for example `\d+`
     /// recorded from an aiohttp `{id:\d+}` or Express `:id(\d+)` path).
     /// Rendered as `schema.pattern`; must not be blank when present.
@@ -728,6 +749,9 @@ impl ParameterDraft {
     /// Validate this parameter at `pointer`.
     pub fn validate_at(&self, pointer: &str) -> Result<(), FragmentError> {
         require_nonempty(&format!("{pointer}.name"), &self.name)?;
+        if let Some(format) = &self.format {
+            require_nonempty(&format!("{pointer}.format"), format)?;
+        }
         if let Some(pattern) = &self.pattern {
             require_nonempty(&format!("{pointer}.pattern"), pattern)?;
         }
@@ -898,6 +922,9 @@ pub struct RouteFragment {
     pub task_id: String,
     /// HTTP method.
     pub method: Method,
+    /// Optional OpenAPI `operationId`; structural when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     /// Canonical route path.
     pub path: String,
     /// How the route is served.
@@ -946,6 +973,9 @@ impl RouteFragment {
         }
         self.operation_citation.validate_at("operation_citation")?;
         self.handler_citation.validate_at("handler_citation")?;
+        if let Some(operation_id) = &self.operation_id {
+            require_nonempty("operation_id", operation_id)?;
+        }
         if let Some(description) = &self.description {
             require_nonempty("description", description)?;
         }

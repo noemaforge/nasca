@@ -1745,6 +1745,7 @@ mod tests {
         RouteFragment {
             task_id: format!("route:{} {}", method.as_str(), path),
             method,
+            operation_id: None,
             path: path.to_owned(),
             transport: Transport::Http,
             operation_citation: citation(1),
@@ -1845,6 +1846,8 @@ mod tests {
                         PropertyDraft {
                             nullable: false,
                             schema_type: SchemaType::String,
+                            format: None,
+                            schema_ref: None,
                             required: true,
                             citation: citation(21),
                             description: None,
@@ -1976,6 +1979,7 @@ mod tests {
             location: ParameterLocation::Path,
             required: true,
             schema_type: SchemaType::String,
+            format: None,
             pattern: None,
             citation: citation(4),
             description: None,
@@ -2712,6 +2716,7 @@ mod tests {
                 location: ParameterLocation::Path,
                 required: true,
                 schema_type: SchemaType::String,
+                format: None,
                 pattern: None,
                 citation: citation(4),
                 description: None,
@@ -2721,6 +2726,7 @@ mod tests {
                 location: ParameterLocation::Path,
                 required: true,
                 schema_type: SchemaType::String,
+                format: None,
                 pattern: None,
                 citation: citation(5),
                 description: None,
@@ -2903,6 +2909,8 @@ mod tests {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::Integer,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     citation: citation(6),
                     description: None,
@@ -2923,6 +2931,8 @@ mod tests {
                     PropertyDraft {
                         nullable: false,
                         schema_type: SchemaType::String,
+                        format: None,
+                        schema_ref: None,
                         required: true,
                         citation: citation(7),
                         description: None,
@@ -3007,6 +3017,8 @@ mod tests {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::Array,
+                    format: None,
+                    schema_ref: None,
                     required: false,
                     citation: citation(6),
                     description: None,
@@ -3014,6 +3026,8 @@ mod tests {
                     items: Some(Box::new(PropertyDraft {
                         nullable: false,
                         schema_type: SchemaType::String,
+                        format: None,
+                        schema_ref: None,
                         required: false,
                         citation: citation(7),
                         description: None,
@@ -3035,6 +3049,8 @@ mod tests {
                     PropertyDraft {
                         nullable: false,
                         schema_type: SchemaType::String,
+                        format: None,
+                        schema_ref: None,
                         required: true,
                         citation: citation(9),
                         description: None,
@@ -3047,6 +3063,8 @@ mod tests {
                     PropertyDraft {
                         nullable: false,
                         schema_type: SchemaType::Integer,
+                        format: None,
+                        schema_ref: None,
                         required: false,
                         citation: citation(8),
                         description: None,

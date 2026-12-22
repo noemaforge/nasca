@@ -1,11 +1,11 @@
 {
   "from": {
     "reference": "original/openapi.yaml",
-    "commit": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555"
+    "commit": "ed0c883dbf78ddb7ae3a8e0ee88747491acf2b738bb7225a1914d7cddf49540b"
   },
   "to": {
     "reference": "port/openapi.yaml",
-    "commit": "0ca01a8e56ce2e443f6eb9dfb1907fc7af7e9e06cc2eec225a27da29d68144cd"
+    "commit": "feccb871555022019e74dcea2efd32f54c4eb6427759e89882dc42c78521205b"
   },
   "mode": "plain",
   "profile": "port",
@@ -23,8 +23,8 @@
       "source": "plain",
       "spec_path": "original/openapi.yaml",
       "evidence_path": "original/evidence.json",
-      "spec_sha256": "bffed9aa58867e42427e7feb48bd7a892d1183a9e92cc64d6af490857ddb7555",
-      "evidence_sha256": "5a313c9feb32b536106eeaeff4ecc662027edbd27806ccce0bcbc4b2ed4f207a",
+      "spec_sha256": "ed0c883dbf78ddb7ae3a8e0ee88747491acf2b738bb7225a1914d7cddf49540b",
+      "evidence_sha256": "8238af53c7e7f5e6069424278e9dc2492ab4ffa9837f28534f6cace6cc0f4971",
       "paths": 2,
       "operations": 3,
       "schemas": 3,
@@ -36,8 +36,8 @@
       "source": "plain",
       "spec_path": "port/openapi.yaml",
       "evidence_path": "port/evidence.json",
-      "spec_sha256": "0ca01a8e56ce2e443f6eb9dfb1907fc7af7e9e06cc2eec225a27da29d68144cd",
-      "evidence_sha256": "a61e46c5bd72ce8064a5f29488e9e593a089dbe080660d3b95731c05fefa60f2",
+      "spec_sha256": "feccb871555022019e74dcea2efd32f54c4eb6427759e89882dc42c78521205b",
+      "evidence_sha256": "b2690fad61f7bc772a75f9a3b563e9efc544a2dc5e4d92d3d72db3564faac9d6",
       "paths": 2,
       "operations": 3,
       "schemas": 3,

@@ -1,11 +1,11 @@
 {
   "from": {
-    "reference": "main",
-    "commit": "aaaaaaaaaaaaaaaa"
+    "reference": "b54f2a0092bc55393e8881da3c201e051bfcfc40",
+    "commit": "b54f2a0092bc55393e8881da3c201e051bfcfc40"
   },
   "to": {
-    "reference": "HEAD",
-    "commit": "bbbbbbbbbbbbbbbb"
+    "reference": "43be350ef8b7647b0605d8d16062f7e5bd63ccbd",
+    "commit": "43be350ef8b7647b0605d8d16062f7e5bd63ccbd"
   },
   "spec_path": "openapi.yaml",
   "engine": "nasca",
@@ -19,20 +19,22 @@
   },
   "sides": {
     "from": {
-      "source": "",
-      "paths": 0,
-      "operations": 0,
-      "schemas": 0,
-      "evidence_elements": 0,
+      "source": "git",
+      "spec_path": "openapi.yaml",
+      "paths": 1,
+      "operations": 1,
+      "schemas": 1,
+      "evidence_elements": 4,
       "stale_dropped": 0,
       "requeued_tasks": 0
     },
     "to": {
-      "source": "",
-      "paths": 0,
-      "operations": 0,
-      "schemas": 0,
-      "evidence_elements": 0,
+      "source": "git",
+      "spec_path": "openapi.yaml",
+      "paths": 1,
+      "operations": 1,
+      "schemas": 1,
+      "evidence_elements": 3,
       "stale_dropped": 0,
       "requeued_tasks": 0
     }
@@ -58,6 +60,6 @@
     }
   ],
   "warnings": [
-    "no evidence"
+    "the configured vimanam binary was not found; install vimanam with the `diff` subcommand, pass --vimanam PATH, or set NASCA_VIMANAM_BIN (using Nasca's own diff)"
   ]
 }

@@ -87,6 +87,8 @@ impl ScriptedDrafter {
                     Box::new(PropertyDraft {
                         nullable: false,
                         schema_type: item_type,
+                        format: None,
+                        schema_ref: None,
                         required: true,
                         citation: span.clone(),
                         description: None,
@@ -102,6 +104,8 @@ impl ScriptedDrafter {
                 PropertyDraft {
                     nullable: metadata.and_then(|meta| meta.nullable).unwrap_or(false),
                     schema_type,
+                    format: None,
+                    schema_ref: None,
                     required,
                     citation: span.clone(),
                     description: None,
@@ -222,6 +226,7 @@ impl ScriptedDrafter {
         Some(DraftFragment::Route(Box::new(RouteFragment {
             task_id: claim.task_id.clone(),
             method,
+            operation_id: None,
             path: path.to_owned(),
             transport: claim.transport.unwrap_or(Transport::Http),
             operation_citation: route_span,
@@ -453,6 +458,7 @@ fn parameter(
         location,
         required,
         schema_type,
+        format: None,
         pattern: None,
         citation,
         description: None,

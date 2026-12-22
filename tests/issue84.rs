@@ -274,6 +274,8 @@ fn seed_schema_row(
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: citation.clone(),
                 description: None,

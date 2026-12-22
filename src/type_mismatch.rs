@@ -250,6 +250,8 @@ mod tests {
         PropertyDraft {
             nullable: false,
             schema_type,
+            format: None,
+            schema_ref: None,
             required,
             citation: citation(),
             description: None,

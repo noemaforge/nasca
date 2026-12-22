@@ -60,7 +60,7 @@ use crate::brief::{BriefManifest, operation_schema_closure};
 use crate::core::brief::manifest_contains;
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
-    changed_fields_between, diff_fingerprints, fingerprint,
+    changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
 };
 use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
 use crate::io::sha256::sha256_hex;
@@ -1056,11 +1056,6 @@ impl ChangeReport {
         use std::fmt::Write as _;
         let mut out = String::new();
         out.push_str("# Contract change report\n\n");
-        let mode_suffix = if self.mode == ReportMode::Plain {
-            " · mode `plain`"
-        } else {
-            ""
-        };
         let profile_suffix = if self.profile == ChangeProfile::Port {
             " · profile `port`"
         } else {
@@ -1068,7 +1063,7 @@ impl ChangeReport {
         };
         let _ = writeln!(
             out,
-            "{} → {} · engine `{}`{}{}{}",
+            "{} → {} · engine `{}`{}{}",
             self.from.label(),
             self.to.label(),
             self.engine,
@@ -1076,7 +1071,6 @@ impl ChangeReport {
                 .as_deref()
                 .map(|version| format!(" (vimanam {version})"))
                 .unwrap_or_default(),
-            mode_suffix,
             profile_suffix
         );
         if let Some(spec) = &self.spec_path {
@@ -1338,16 +1332,6 @@ fn run_plain(options: &ChangesOptions) -> Result<ChangeReport, ChangesError> {
         .ok_or_else(|| ChangesError::PlainOptions {
             detail: "both --spec-a and --spec-b are required".to_owned(),
         })?;
-    if options.evidence_a.is_some() && options.spec_a.is_none() {
-        return Err(ChangesError::PlainOptions {
-            detail: "--evidence-a requires --spec-a".to_owned(),
-        });
-    }
-    if options.evidence_b.is_some() && options.spec_b.is_none() {
-        return Err(ChangesError::PlainOptions {
-            detail: "--evidence-b requires --spec-b".to_owned(),
-        });
-    }
     if options.spec.is_some() {
         return Err(ChangesError::PlainOptions {
             detail: "--spec cannot be combined with --spec-a/--spec-b".to_owned(),
@@ -1521,6 +1505,46 @@ fn build_port_report(
                 ),
             });
         }
+        if let Some(actual) = from_side
+            .spec_digest
+            .as_deref()
+            .or(from_side.info.spec_sha256.as_deref())
+            && manifest.spec_sha256 != actual
+        {
+            return Err(ChangesError::Briefs {
+                path: dir.join("manifest.json"),
+                message: format!(
+                    "manifest spec_sha256 {} does not match the original side spec digest {}",
+                    manifest.spec_sha256, actual
+                ),
+            });
+        }
+        if mode == ReportMode::Git
+            && !manifest.commit.is_empty()
+            && manifest.commit != from_info.commit
+        {
+            return Err(ChangesError::Briefs {
+                path: dir.join("manifest.json"),
+                message: format!(
+                    "manifest commit {} does not match the original side commit {}",
+                    manifest.commit, from_info.commit
+                ),
+            });
+        }
+        for operation in &manifest.operations {
+            if from_fingerprint
+                .operation(&operation.method, &operation.path)
+                .is_none()
+            {
+                return Err(ChangesError::Briefs {
+                    path: dir.join("manifest.json"),
+                    message: format!(
+                        "manifest operation {} {} is absent from the original side contract",
+                        operation.method, operation.path
+                    ),
+                });
+            }
+        }
         let scope: BTreeSet<(String, String)> = manifest
             .operations
             .iter()
@@ -1685,6 +1709,12 @@ fn build_port_report(
     }
 
     for change in &mut changes {
+        if let Some(before) = parameter_evidence_pointer(change, &from_fingerprint, &from_view) {
+            change.pointer_before = Some(before);
+        }
+        if let Some(after) = parameter_evidence_pointer(change, &to_fingerprint, &to_view) {
+            change.pointer_after = Some(after);
+        }
         attach_evidence(
             change,
             &from_side.evidence,
@@ -1783,6 +1813,30 @@ fn build_port_report(
     Ok(report)
 }
 
+fn parameter_evidence_pointer(
+    change: &Change,
+    document: &FingerprintDocument,
+    view: &SpecView,
+) -> Option<String> {
+    let method = change.method.as_deref()?;
+    let path = change.path.as_deref()?;
+    let base = route_pointer(method, path);
+    let rest = change.pointer.strip_prefix(&base)?;
+    let rest = rest.strip_prefix("/parameters/")?;
+    let (index, tail) = rest
+        .split_once('/')
+        .map_or((rest, None), |(index, tail)| (index, Some(tail)));
+    let index: usize = index.parse().ok()?;
+    let operation = document.operation(method, path)?;
+    let parameter = operation.parameters.get(index)?;
+    let raw_index = parameter_index(view, method, path, &parameter.name, &parameter.location)?;
+    let pointer = append_token(&append_token(&base, "parameters"), &raw_index.to_string());
+    Some(match tail {
+        Some(tail) => format!("{pointer}/{tail}"),
+        None => pointer,
+    })
+}
+
 fn scoped_fingerprint(
     document: &FingerprintDocument,
     operations: &BTreeSet<(String, String)>,
@@ -1806,6 +1860,12 @@ fn scoped_fingerprint(
             .iter()
             .filter(|(name, _)| schemas.contains(*name))
             .map(|(name, schema)| (name.clone(), schema.clone()))
+            .collect(),
+        path_item_refs: document
+            .path_item_refs
+            .iter()
+            .filter(|(path, _)| operations.iter().any(|(_, op_path)| op_path == *path))
+            .map(|(path, reference)| (path.clone(), reference.clone()))
             .collect(),
     }
 }
@@ -1967,6 +2027,9 @@ struct LoadedSide {
     evidence_present: bool,
     evidence_path_label: String,
     fingerprint: Option<FingerprintDocument>,
+    /// Digest of the exact spec bytes read on this side, used to validate a
+    /// brief manifest's revision pin without changing serialized side info.
+    spec_digest: Option<String>,
     info: SideInfo,
 }
 
@@ -2020,10 +2083,13 @@ fn load_plain_side(
     let fingerprint = if load_fingerprint {
         let fingerprint_path = spec_path.with_file_name(FINGERPRINT_FILENAME);
         match fs::read(&fingerprint_path) {
-            Ok(bytes) => Some(parse_fingerprint_sidecar(
-                &bytes,
-                &fingerprint_path.to_string_lossy(),
-            )?),
+            Ok(bytes) => {
+                let sidecar_label = fingerprint_path.to_string_lossy().into_owned();
+                warnings.push(format!(
+                    "using precomputed fingerprint sidecar {sidecar_label}; it is trusted as-is and not verified against the spec"
+                ));
+                Some(parse_fingerprint_sidecar(&bytes, &sidecar_label)?)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => {
                 return Err(ChangesError::FileIo {
@@ -2055,6 +2121,7 @@ fn load_plain_side(
         evidence_present,
         evidence_path_label: evidence_label,
         fingerprint,
+        spec_digest: Some(sha256_hex(&spec_bytes)),
     })
 }
 
@@ -2199,10 +2266,13 @@ fn load_committed_side(
             .unwrap_or_else(|| Path::new(""))
             .join(FINGERPRINT_FILENAME);
         match read_blob(repo_root, commit, &fingerprint_path)? {
-            Some(bytes) => Some(parse_fingerprint_sidecar(
-                &bytes,
-                &format!("{label}:{}", fingerprint_path.display()),
-            )?),
+            Some(bytes) => {
+                let sidecar_label = format!("{label}:{}", fingerprint_path.display());
+                warnings.push(format!(
+                    "using precomputed fingerprint sidecar {sidecar_label}; it is trusted as-is and not verified against the spec"
+                ));
+                Some(parse_fingerprint_sidecar(&bytes, &sidecar_label)?)
+            }
             None => None,
         }
     } else {
@@ -2228,6 +2298,7 @@ fn load_committed_side(
         evidence_present,
         evidence_path_label: evidence_path.to_string_lossy().into_owned(),
         fingerprint,
+        spec_digest: spec_bytes.as_deref().map(sha256_hex),
     })
 }
 
@@ -2305,6 +2376,7 @@ fn load_assembled_side(
         evidence_present: true,
         evidence_path_label: "assembled evidence.json".to_owned(),
         fingerprint: None,
+        spec_digest: Some(sha256_hex(assembled.yaml.as_bytes())),
     })
 }
 
@@ -2366,14 +2438,24 @@ fn lookup_evidence<'a>(
     elements: &'a BTreeMap<String, EvidenceElement>,
     pointer: &str,
 ) -> Option<(&'a str, &'a EvidenceElement)> {
-    if let Some((key, element)) = elements.get_key_value(pointer) {
-        return Some((key.as_str(), element));
-    }
     let stripped = strip_schema_keywords(pointer);
-    if stripped != pointer
-        && let Some((key, element)) = elements.get_key_value(&stripped)
-    {
-        return Some((key.as_str(), element));
+    for candidate in [pointer, stripped.as_str()] {
+        if let Some((key, element)) = elements.get_key_value(candidate) {
+            return Some((key.as_str(), element));
+        }
+        // Fingerprint header names are canonical lowercase; evidence keeps
+        // the source spelling, so match the header path case-insensitively.
+        if candidate.contains("/headers/") {
+            let lower = candidate.to_ascii_lowercase();
+            let mut matches = elements
+                .iter()
+                .filter(|(key, _)| key.to_ascii_lowercase() == lower);
+            if let Some((key, element)) = matches.next()
+                && matches.next().is_none()
+            {
+                return Some((key.as_str(), element));
+            }
+        }
     }
     None
 }
@@ -3247,7 +3329,7 @@ fn media_schemas(content: Option<&Value>) -> BTreeMap<String, Value> {
                 .iter()
                 .map(|(media_type, entry)| {
                     (
-                        media_type.to_ascii_lowercase(),
+                        normalize_media_type(media_type),
                         entry.get("schema").cloned().unwrap_or(Value::Null),
                     )
                 })
@@ -4556,58 +4638,6 @@ mod tests {
             "{markdown}"
         );
         assert!(markdown.contains("> warning: no evidence"), "{markdown}");
-    }
-
-    #[test]
-    fn standard_profile_report_fixture_is_byte_identical() {
-        let mut report = ChangeReport {
-            from: RevisionInfo {
-                reference: "main".to_owned(),
-                commit: "aaaaaaaaaaaaaaaa".to_owned(),
-            },
-            to: RevisionInfo {
-                reference: "HEAD".to_owned(),
-                commit: "bbbbbbbbbbbbbbbb".to_owned(),
-            },
-            spec_path: Some("openapi.yaml".to_owned()),
-            mode: ReportMode::Git,
-            profile: ChangeProfile::Standard,
-            engine: ENGINE_NASCA.to_owned(),
-            vimanam_version: None,
-            summary: ChangeSummary::default(),
-            sides: Sides::default(),
-            changes: vec![
-                Change::new(
-                    "schema_property_removed",
-                    Severity::Breaking,
-                    "/components/schemas/User/properties/email",
-                )
-                .with_before("email: type=string")
-                .with_affected_operations(vec!["GET /users".to_owned()]),
-            ],
-            port_gate: None,
-            warnings: vec!["no evidence".to_owned()],
-        };
-        report.changes[0].evidence_before = Some(EvidenceRef {
-            pointer: "/components/schemas/User/properties/email".to_owned(),
-            evidence: "observed:12".to_owned(),
-            citation: Some(EvidenceCitation {
-                file: "src/users.rs".to_owned(),
-                start_line: 18,
-                end_line: 18,
-            }),
-        });
-        report.finalize();
-        let json = serde_json::to_string_pretty(&report).expect("serialize fixture") + "\n";
-        assert_eq!(
-            json,
-            include_str!("../tests/fixtures/changes/standard-report.json")
-        );
-        assert_eq!(
-            report.render_markdown(),
-            include_str!("../tests/fixtures/changes/standard-report.md")
-        );
-        assert_eq!(report.exit_code(), 0);
     }
 
     #[test]

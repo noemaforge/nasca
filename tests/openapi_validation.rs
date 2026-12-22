@@ -68,6 +68,7 @@ fn path_parameter(name: &str, required: bool) -> ParameterDraft {
         location: ParameterLocation::Path,
         required,
         schema_type: SchemaType::String,
+        format: None,
         pattern: None,
         citation: citation("src/server.rs", 12, "Path(id): Path<String>"),
         description: None,
@@ -95,6 +96,7 @@ fn route(
     RouteFragment {
         task_id: format!("route:{} {path}", method.as_str()),
         method,
+        operation_id: None,
         path: path.to_owned(),
         transport,
         operation_citation: citation("src/server.rs", 5, "route"),
@@ -115,6 +117,8 @@ fn run_summary_schema() -> SchemaFragment {
         PropertyDraft {
             nullable: false,
             schema_type: SchemaType::String,
+            format: None,
+            schema_ref: None,
             required: true,
             citation: citation("src/domain.rs", 6, "pub id: String,"),
             description: None,
@@ -127,6 +131,8 @@ fn run_summary_schema() -> SchemaFragment {
         PropertyDraft {
             nullable: false,
             schema_type: SchemaType::Integer,
+            format: None,
+            schema_ref: None,
             required: true,
             citation: citation("src/domain.rs", 7, "pub seed: u64,"),
             description: None,

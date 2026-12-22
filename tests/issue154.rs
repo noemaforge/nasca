@@ -150,6 +150,8 @@ fn copy_tree(from: &Path, to: &Path) {
 fn property_from_metadata(meta: &AdapterProperty, citation: Citation) -> PropertyDraft {
     PropertyDraft {
         schema_type: meta.schema_type,
+        format: None,
+        schema_ref: None,
         required: meta.required,
         nullable: meta.nullable.unwrap_or(false),
         citation: citation.clone(),
@@ -158,6 +160,8 @@ fn property_from_metadata(meta: &AdapterProperty, citation: Citation) -> Propert
         items: meta.item_type.map(|item_type| {
             Box::new(PropertyDraft {
                 schema_type: item_type,
+                format: None,
+                schema_ref: None,
                 required: false,
                 nullable: false,
                 citation,

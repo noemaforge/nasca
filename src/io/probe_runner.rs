@@ -5139,6 +5139,8 @@ expect_status = [200]
         PropertyDraft {
             nullable: false,
             schema_type,
+            format: None,
+            schema_ref: None,
             required,
             citation: t53_citation(file, snippet),
             description: None,
@@ -5196,6 +5198,7 @@ expect_status = [200]
         RouteFragment {
             task_id: "route:GET /api/runs/{id}".to_owned(),
             method: crate::core::discovery::Method::Get,
+            operation_id: None,
             path: "/api/runs/{id}".to_owned(),
             transport,
             operation_citation: t53_citation("sim/src/server.rs", ".route(\"/api/runs/{id}\""),

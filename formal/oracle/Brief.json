@@ -7,7 +7,8 @@
 "Encoding: structs are JSON objects with exact Lean field names; nullary constructors are JSON strings; constructors with fields are JSON arrays [\"constructor\", field...]; Option T is null for none, otherwise the encoding of T; lists are arrays; Bool is JSON true/false.",
 "closure input: {\"roots\": [Nat], \"edges\": [[source, target]]}; output: sorted duplicate-free reachable ids.",
 "checklist input/output: an opaque Nat fingerprint view; identity proves checklist equals the per-operation view.",
-"manifestContains input: {\"scope\": [Nat], \"operation\": Nat}; output: Bool membership."
+"manifestContains input: {\"scope\": [Nat], \"operation\": Nat}; output: Bool membership.",
+"closesCycle/isBackedge input: {\"edges\": [[source, target]], \"source\": Nat, \"target\": Nat}; output: Bool."
 ],
 "functions": [
 {"lean": "closure", "rust": "reference_closure", "cases": [
@@ -32,6 +33,26 @@
 {"input":{"operation":3,"scope":[1,3,5]},"output":true},
 {"input":{"operation":4,"scope":[1,3,5]},"output":false},
 {"input":{"operation":2,"scope":[2,0,2]},"output":true}
+]},
+{"lean": "closesCycle", "rust": "closes_cycle", "cases": [
+{"input":{"edges":[],"source":0,"target":0},"output":true},
+{"input":{"edges":[[0,0]],"source":0,"target":0},"output":true},
+{"input":{"edges":[[0,1],[1,2],[2,0]],"source":0,"target":2},"output":true},
+{"input":{"edges":[[0,1],[1,2],[2,0]],"source":2,"target":0},"output":true},
+{"input":{"edges":[[0,1],[1,2]],"source":0,"target":2},"output":false},
+{"input":{"edges":[[0,1],[1,2]],"source":2,"target":1},"output":true},
+{"input":{"edges":[[0,1],[1,2],[2,0],[2,3]],"source":3,"target":2},"output":true},
+{"input":{"edges":[[0,1],[1,2],[2,0],[2,3]],"source":2,"target":3},"output":false}
+]},
+{"lean": "isBackedge", "rust": "is_backedge", "cases": [
+{"input":{"edges":[],"source":0,"target":0},"output":false},
+{"input":{"edges":[[0,0]],"source":0,"target":0},"output":true},
+{"input":{"edges":[[0,1],[1,2],[2,0]],"source":0,"target":2},"output":false},
+{"input":{"edges":[[0,1],[1,2],[2,0]],"source":2,"target":0},"output":true},
+{"input":{"edges":[[0,1],[1,2]],"source":0,"target":2},"output":false},
+{"input":{"edges":[[0,1],[1,2]],"source":2,"target":1},"output":false},
+{"input":{"edges":[[0,1],[1,2],[2,0],[2,3]],"source":3,"target":2},"output":false},
+{"input":{"edges":[[0,1],[1,2],[2,0],[2,3]],"source":2,"target":3},"output":false}
 ]}
 ]
 }

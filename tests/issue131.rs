@@ -363,6 +363,8 @@ fn property(citation: Citation) -> PropertyDraft {
     PropertyDraft {
         nullable: false,
         schema_type: SchemaType::String,
+        format: None,
+        schema_ref: None,
         required: true,
         citation,
         description: None,
@@ -576,6 +578,8 @@ pub struct Inner {
     let mut inner_draft = PropertyDraft {
         nullable: false,
         schema_type: SchemaType::Object,
+        format: None,
+        schema_ref: None,
         required: true,
         citation: citation_at(source, "pub inner: Inner,"),
         description: None,
@@ -586,6 +590,8 @@ pub struct Inner {
         "fieldOne".to_owned(),
         PropertyDraft {
             schema_type: SchemaType::String,
+            format: None,
+            schema_ref: None,
             citation: citation_at(source, "pub field_one: String,"),
             ..property(citation_at(source, "pub field_one: String,"))
         },
@@ -594,6 +600,8 @@ pub struct Inner {
         "plain".to_owned(),
         PropertyDraft {
             schema_type: SchemaType::String,
+            format: None,
+            schema_ref: None,
             citation: citation_at(source, "pub plain: String,"),
             ..property(citation_at(source, "pub plain: String,"))
         },

@@ -7,7 +7,10 @@ This walkthrough uses the tested fixture in
 `examples/port-conformance/`: the same small node service is implemented in
 axum and FastAPI. It includes a recursive `Node` schema, shared `NodeList` and
 `Error` schemas, a required JSON body, UUID formats, a path parameter, response
-headers, and bearer authentication.
+headers, and bearer authentication. The committed contracts and evidence
+sidecars are produced by the real `init -> discover -> next -> submit ->
+assemble` loop through the axum and FastAPI adapters, and the integration test
+re-runs that loop from the source trees to assert they still match.
 
 ## 1. Verify the source and export a brief
 
@@ -61,7 +64,13 @@ nasca changes --profile port \
 Only `getNode` and its transitive schema closure are compared. Other operations
 are reported as `OUT-OF-SCOPE`, not as additions or removals. Missing evidence
 still fails unless explicitly relaxed with `--skip-evidence`; structural drift
-and fingerprint skew keep their existing exit codes and relaxation rules.
+and fingerprint skew keep their existing exit codes and relaxation rules. The
+manifest's `spec_sha256` (and, in git mode, `commit`) is checked against the
+original side before diffing, and manifest operations absent from the original
+contract fail `invalid_briefs`; regenerate the briefs after committing source
+changes if the pin no longer matches. A precomputed `fingerprint.json` sidecar
+is trusted as-is and produces a warning naming it; do not ship one unless you
+are deliberately supplying a reviewed fingerprint.
 
 The committed faithful pair can also be checked without generating briefs:
 
@@ -162,3 +171,16 @@ original's `file:line` citation when present. Allowed records are warnings,
 out-of-scope records are notes, and unrelaxed failures are errors. See
 [`examples/action/port-gate.yml`](https://github.com/noemaforge/nasca/blob/main/examples/action/port-gate.yml)
 for a complete upload workflow.
+
+
+## Formal model boundary
+
+The pure port-brief closure, acceptance-checklist identity, manifest scope,
+and cycle/backedge detection are modelled and proved in
+`formal/NascaProofs/Brief.lean` (see `formal/README.md`). The #138 structural
+fingerprint and #139 port-gate delta/relaxation logic are **not** yet modelled
+in Lean: they operate over raw OpenAPI JSON/YAML shapes, canonicalization,
+hashing, file/git I/O, and the versioned schema document, so their formal
+model is explicitly deferred rather than silently omitted. Treat the
+fingerprint and gate tests, published JSON Schema, and oracle-replayed core
+brief model as the current verification boundary for this area.

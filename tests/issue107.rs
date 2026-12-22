@@ -658,6 +658,7 @@ fn seed_route(repo: &Path) {
     let route = RouteFragment {
         task_id: "route:GET /api/runs".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: route_cite.clone(),
@@ -973,5 +974,163 @@ fn issue107_real_vimanam_engine_when_configured() {
             .any(|change| change.get("evidence_before").is_some()
                 || change.get("evidence_after").is_some()),
         "expected at least one change joined to evidence: {report}"
+    );
+}
+
+#[test]
+fn standard_profile_report_matches_base_779e0ab_regression_capture() {
+    if !git_available() {
+        eprintln!("skipping standard report regression capture: git is not available");
+        return;
+    }
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    git(&repo, &["init", "-q"]);
+    let base_spec = r##"openapi: "3.1.0"
+info:
+  title: Users API
+  version: "1.0.0"
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+components:
+  schemas:
+    User:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+"##;
+    let base_evidence = r##"{
+  "format_version": "1.0",
+  "elements": {
+    "/paths/GET ~1users": {"evidence": "cited", "citation": {"file": "src/users.rs", "start_line": 10, "end_line": 10}},
+    "/components/schemas/User": {"evidence": "static", "citation": {"file": "src/users.rs", "start_line": 4, "end_line": 4}},
+    "/components/schemas/User/properties/id": {"evidence": "cited", "citation": {"file": "src/users.rs", "start_line": 5, "end_line": 5}},
+    "/components/schemas/User/properties/email": {"evidence": "observed:12", "citation": {"file": "src/users.rs", "start_line": 18, "end_line": 18}}
+  }
+}
+"##;
+    let new_spec = r##"openapi: "3.1.0"
+info:
+  title: Users API
+  version: "1.0.0"
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+components:
+  schemas:
+    User:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+"##;
+    let new_evidence = r##"{
+  "format_version": "1.0",
+  "elements": {
+    "/paths/GET ~1users": {"evidence": "cited", "citation": {"file": "src/users.rs", "start_line": 10, "end_line": 10}},
+    "/components/schemas/User": {"evidence": "static", "citation": {"file": "src/users.rs", "start_line": 4, "end_line": 4}},
+    "/components/schemas/User/properties/id": {"evidence": "cited", "citation": {"file": "src/users.rs", "start_line": 5, "end_line": 5}}
+  }
+}
+"##;
+    fs::write(repo.join("openapi.yaml"), base_spec).expect("base spec");
+    fs::write(repo.join("evidence.json"), base_evidence).expect("base evidence");
+    git(&repo, &["add", "-A"]);
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&repo)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+        .args(["commit", "-q", "-m", "base"])
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z");
+    hermetic_git(&mut command);
+    assert!(command.status().expect("commit base").success());
+    let from = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    fs::write(repo.join("openapi.yaml"), new_spec).expect("new spec");
+    fs::write(repo.join("evidence.json"), new_evidence).expect("new evidence");
+    git(&repo, &["add", "-A"]);
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&repo)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+        .args(["commit", "-q", "-m", "port"])
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_AUTHOR_DATE", "2020-01-02T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2020-01-02T00:00:00Z");
+    hermetic_git(&mut command);
+    assert!(command.status().expect("commit port").success());
+    let to = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let json_output = nasca(&[
+        "changes",
+        "--repo",
+        repo_str(&repo),
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--spec",
+        "openapi.yaml",
+        "--vimanam",
+        NO_VIMANAM,
+        "--json",
+    ]);
+    assert!(json_output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&json_output.stdout),
+        include_str!("fixtures/changes/standard-report.json"),
+        "standard JSON drifted from the base 779e0ab capture"
+    );
+    let human_output = nasca(&[
+        "changes",
+        "--repo",
+        repo_str(&repo),
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--spec",
+        "openapi.yaml",
+        "--vimanam",
+        NO_VIMANAM,
+    ]);
+    assert!(human_output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&human_output.stdout),
+        include_str!("fixtures/changes/standard-report.md"),
+        "standard Markdown drifted from the base 779e0ab capture"
     );
 }

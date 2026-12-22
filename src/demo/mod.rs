@@ -775,6 +775,8 @@ fn schema_draft(claim: &ClaimPayload) -> Result<DraftFragment, DemoError> {
             .map(|item_type| {
                 Box::new(PropertyDraft {
                     schema_type: item_type,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     nullable: false,
                     citation: span.clone(),
@@ -787,6 +789,8 @@ fn schema_draft(claim: &ClaimPayload) -> Result<DraftFragment, DemoError> {
             wire_name.clone(),
             PropertyDraft {
                 schema_type,
+                format: None,
+                schema_ref: None,
                 required: metadata.is_some_and(|meta| meta.required),
                 nullable: metadata.and_then(|meta| meta.nullable).unwrap_or(false),
                 citation: span.clone(),
@@ -855,6 +859,7 @@ fn route_draft(
             location: ParameterLocation::Path,
             required: true,
             schema_type: SchemaType::Integer,
+            format: None,
             pattern: None,
             citation: handler_span.clone(),
             description: None,
@@ -931,6 +936,7 @@ fn route_draft(
     Ok(DraftFragment::Route(Box::new(RouteFragment {
         task_id: claim.task_id.clone(),
         method,
+        operation_id: None,
         path: path.to_owned(),
         transport: claim.transport.unwrap_or(Transport::Http),
         operation_citation,

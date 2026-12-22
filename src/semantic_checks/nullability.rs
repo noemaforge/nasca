@@ -127,6 +127,8 @@ mod tests {
     fn property(schema_type: SchemaType, nullable: bool) -> PropertyDraft {
         PropertyDraft {
             schema_type,
+            format: None,
+            schema_ref: None,
             required: false,
             nullable,
             citation: citation(),

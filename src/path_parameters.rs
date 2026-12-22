@@ -178,6 +178,7 @@ mod tests {
             location: ParameterLocation::Path,
             required: true,
             schema_type: SchemaType::String,
+            format: None,
             pattern: None,
             citation: citation(),
             description: None,
@@ -188,6 +189,7 @@ mod tests {
         RouteFragment {
             task_id: format!("route:GET {path}"),
             method: Method::Get,
+            operation_id: None,
             path: path.to_owned(),
             transport: Transport::Http,
             operation_citation: citation(),

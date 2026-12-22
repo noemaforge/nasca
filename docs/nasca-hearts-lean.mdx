@@ -5,7 +5,8 @@ description: "Why Lean guards Nasca's trust boundary, the toolchain pin and modu
 
 Nasca's trust boundary is a small set of pure decision functions: merge
 evidence grades, decide whether a citation is kept or dropped, merge
-discovered routes, assemble the pointer sidecar, and reconcile probe verdicts.
+discovered routes, assemble the pointer sidecar, reconcile probe verdicts,
+and compute port-brief reference closure, manifest scope, and cycle markers.
 Those decisions are modelled in Lean 4 (`formal/NascaProofs/`) and mirrored
 rule-for-rule in pure Rust (`src/core/`). The rest of Nasca — filesystem
 reads, source scanning, HTTP probing, SQLite, and YAML/JSON emission — is
@@ -34,14 +35,17 @@ are safety properties of pure decision logic:
   and isolate adapters from the citation gate and `observed` evidence;
 - assembled specs must preserve provenance and have closed `$ref`s;
 - probe mismatches must requeue and must not upgrade evidence, while
-  confirmations preserve citations and clean runs terminate.
+  confirmations preserve citations and clean runs terminate;
+- port-brief reference closure reaches a fixed point, equals finite
+  reachability, keeps cycle/backedge detection sound, and the manifest scope
+  admits exactly its declared operations.
 
 Lean lets those finite rules be stated and proved once, with an axiom audit
 proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 80
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 112
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -59,7 +63,8 @@ Repository layout:
 | `formal/NascaProofs/Discovery.lean` | Canonical route identity, sources, transports, candidate precedence and merge. Mirrors `src/core/discovery.rs`. |
 | `formal/NascaProofs/Merge.lean` | Canonical pointer table, assembly, provenance and `$ref` closure. Mirrors `src/core/merge.rs`. |
 | `formal/NascaProofs/Probe.lean` | Primitive types, observed presence, verdicts and reconciliation. Mirrors `src/core/probe.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (80 in total). |
+| `formal/NascaProofs/Brief.lean` | Port-brief reference closure/fixed point/membership, cycle/backedge detection, checklist identity, and manifest scope. Mirrors `src/core/brief.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (112 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -79,7 +84,8 @@ from a repository checkout.
 | `Discovery.lean` | `src/core/discovery.rs` | `Method`, opaque `Path`, `RouteKey`, `DiscoverySource`, `Transport`, `GateStatus`, `Candidate`, `DiscoveredRoute`, `pick`, `insertSorted`, `mergeCandidates`, `mergeDiscovered` | `Nasca.Discovery.adapter_static_precedence`, `Nasca.Discovery.merge_order_independent`, `Nasca.Discovery.trust_isolation`, `Nasca.Discovery.merge_no_double_count`, `Nasca.Discovery.agent_registered_when_no_static` |
 | `Merge.lean` | `src/core/merge.rs` | `PointerEntry`, `SpecElement`, `SidecarEntry`, `AssembledSpec`, `canonicalize`, `admissibleEntry`, `resolves`, `assembleSpec` | `Nasca.Merge.assemble_subset_of_verified`, `Nasca.Merge.every_spec_element_has_evidence`, `Nasca.Merge.resolved_refs_closed` |
 | `Probe.lean` | `src/core/probe.rs` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `Observation`, `ProbeState`, `ProbeOutcome`, `verdictOf`, `emitsTask`, `confirm`, `applyVerdict`, `reconcile` | `Nasca.Probe.mismatch_emits_task`, `Nasca.Probe.mismatch_not_observed`, `Nasca.Probe.confirmed_preserves_citation`, `Nasca.Probe.confirmed_no_requeue` |
-| `Audit.lean` | none (the axiom audit) | 80 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Brief.lean` | `src/core/brief.rs` | finite reference closure, `closureStep`/`closureFuel`, reachability, `closesCycle`, `isBackedge`, checklist identity, manifest scope | `Nasca.Brief.closure_fixed`, `Nasca.Brief.closure_membership`, `Nasca.Brief.closesCycle_eq_true_iff`, `Nasca.Brief.isBackedge_sound`, `Nasca.Brief.checklist_equals_fingerprint_view`, `Nasca.Brief.manifest_scope_sound` |
+| `Audit.lean` | none (the axiom audit) | 112 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -115,6 +121,11 @@ from a repository checkout.
   evidence; `confirmed_preserves_citation` proves live confirmation
   strengthens evidence while keeping the original citation token unchanged;
   `confirmed_no_requeue` proves clean runs enqueue no requeue task.
+- **Brief:** `closure_fixed` proves sufficient fuel reaches a fixed point;
+  `closure_membership` characterizes closure exactly as finite reachability;
+  `closesCycle_eq_true_iff` and `isBackedge_sound` model cycle/backedge
+  detection; `checklist_equals_fingerprint_view` and the manifest-scope
+  theorems prove exact checklist/scope projection.
 
 The exact theorem names above match `formal/NascaProofs/Audit.lean`. The
 [formal README](../formal/README.md) groups the supporting lemmas per module.
@@ -125,7 +136,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
 
 1. **Export:** `lake exe oracle` (from `formal/`) runs
    `formal/OracleExport/Main.lean`, evaluating `Evidence`, `Citation`,
-   `Discovery`, `Merge`, and `Probe` over exhaustive or fixed representative
+   `Discovery`, `Merge`, `Probe`, and `Brief` over exhaustive or fixed representative
    inputs. The generator is deterministic (no PRNG), so rerunning produces the
    same files byte for byte. It writes:
 
@@ -135,6 +146,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
    formal/oracle/Discovery.json
    formal/oracle/Merge.json
    formal/oracle/Probe.json
+   formal/oracle/Brief.json
    ```
 
    An optional argument overrides the output directory, for example
@@ -225,6 +237,11 @@ trust boundary:
   no `observed` upgrade on mismatch, citation preservation on confirmation,
   and termination on clean runs. The citation is an opaque token preserved
   unchanged; token allocation is Rust's job.
+
+**Deferred models:** the #138 structural fingerprint (`Fingerprint.lean`) and
+#139 port gate (`PortGate.lean`) are not modelled yet; see the deferred-models
+section in the [formal README](../formal/README.md). The pure brief closure,
+cycle detection, and manifest scope are covered by `Brief.lean`.
 
 **What Lean does not prove (Rust and HTTP handle it):**
 

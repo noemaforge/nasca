@@ -641,6 +641,7 @@ fn path_parameter_enforcement_regression() {
     let route = RouteFragment {
         task_id: "route:GET /api/runs/{id}".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs/{id}".to_owned(),
         transport: Transport::Http,
         operation_citation: citation.clone(),

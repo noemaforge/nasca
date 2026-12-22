@@ -83,6 +83,8 @@ fn summary_fragment() -> SchemaFragment {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::Object,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     citation: id_property_citation(),
                     description: None,
@@ -95,6 +97,8 @@ fn summary_fragment() -> SchemaFragment {
                 PropertyDraft {
                     nullable: false,
                     schema_type: SchemaType::Integer,
+                    format: None,
+                    schema_ref: None,
                     required: true,
                     citation: seed_property_citation(),
                     description: None,
@@ -370,6 +374,7 @@ fn route_operation_dependency_on_handler_helper() {
     let route = RouteFragment {
         task_id: "route:GET /api/runs".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: operation,
@@ -655,6 +660,8 @@ fn unknown_dependency_sets_are_rederived_on_assemble() {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::String,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: run_id_value_citation(),
                 description: None,
@@ -965,6 +972,8 @@ fn refresh_reverifies_when_only_a_dependency_file_changed() {
             PropertyDraft {
                 nullable: false,
                 schema_type: SchemaType::Object,
+                format: None,
+                schema_ref: None,
                 required: true,
                 citation: id_citation.clone(),
                 description: None,

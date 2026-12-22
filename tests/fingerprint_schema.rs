@@ -205,3 +205,31 @@ fn invalid_fingerprints_are_rejected() {
     );
     assert_valid(&base);
 }
+
+#[test]
+fn real_port_conformance_fixture_fingerprints_validate_against_the_schema() {
+    for side in ["axum", "fastapi"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/port-conformance")
+            .join(side)
+            .join("openapi.yaml");
+        let contract: Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(&path).expect("read fixture spec"))
+                .expect("parse fixture spec");
+        let document = fingerprint(&contract);
+        let value = serde_json::to_value(&document).expect("fingerprint to JSON");
+        assert_eq!(document.operations.len(), 3, "{side}");
+        assert_eq_schemas(&document);
+        assert_valid(&value);
+    }
+}
+
+fn assert_eq_schemas(document: &nasca::fingerprint::FingerprintDocument) {
+    assert!(
+        document.schemas.contains_key("Node"),
+        "{:?}",
+        document.schemas.keys().collect::<Vec<_>>()
+    );
+    assert!(document.schemas.contains_key("NodeList"));
+    assert!(document.schemas.contains_key("Error"));
+}

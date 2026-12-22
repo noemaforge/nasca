@@ -736,6 +736,18 @@ fn port_fingerprint_skew_fails_naming_changed_fields_and_accepts_exact_pair() {
             "{}: {report}",
             mode.label()
         );
+        assert!(
+            report["warnings"]
+                .as_array()
+                .expect("warnings")
+                .iter()
+                .any(|warning| {
+                    let warning = warning.as_str().unwrap_or("");
+                    warning.contains("fingerprint sidecar") && warning.contains("trusted as-is")
+                }),
+            "{}: sidecar warning missing: {report}",
+            mode.label()
+        );
 
         // Wrong version pair stays scoped and does not suppress skew.
         let output = run_scenario(mode, &scenario, &["--accept-fingerprint-skew", "1:3"], true);
@@ -919,4 +931,211 @@ fn port_flags_require_port_profile_and_standard_output_is_unchanged() {
         "{}",
         String::from_utf8_lossy(&bad.stderr)
     );
+}
+
+fn self_referential_spec() -> Value {
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": "T", "version": "1" },
+        "paths": { "/nodes": { "get": {
+            "operationId": "listNodes",
+            "responses": { "200": { "description": "ok", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/Node" }
+            } } } }
+        } } },
+        "components": { "schemas": {
+            "Node": {
+                "type": "object",
+                "required": ["children"],
+                "properties": {
+                    "children": { "type": "array", "items": { "$ref": "#/components/schemas/Node" } }
+                }
+            }
+        } }
+    })
+}
+
+#[test]
+fn port_self_referential_rename_passes_with_both_allow_flags() {
+    for mode in modes() {
+        let mut scenario = Scenario::identical();
+        scenario.spec_a = self_referential_spec();
+        scenario.spec_b = self_referential_spec();
+        let schema = scenario.spec_b["components"]["schemas"]["Node"].clone();
+        scenario.spec_b["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Node");
+        scenario.spec_b["components"]["schemas"]["TreeNode"] = schema;
+        replace_ref(&mut scenario.spec_b, "Node", "TreeNode");
+        let mut evidence_a = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1nodes": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 1, "end_line": 1}},
+                "/paths/GET ~1nodes/responses/200": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 2, "end_line": 2}},
+                "/components/schemas/Node": {"evidence": "static", "citation": {"file": "src/main.rs", "start_line": 3, "end_line": 3}}
+            }
+        });
+        let mut evidence_b = evidence_a.clone();
+        let node = evidence_b["elements"]
+            .as_object_mut()
+            .unwrap()
+            .remove("/components/schemas/Node")
+            .unwrap();
+        evidence_b["elements"]
+            .as_object_mut()
+            .unwrap()
+            .insert("/components/schemas/TreeNode".to_owned(), node);
+        evidence_a["format_version"] = json!("1.0");
+        scenario.evidence_a = Some(evidence_a);
+        scenario.evidence_b = Some(evidence_b);
+
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        assert_eq!(find_grade(&report, "PORT-MISSING").len(), 1);
+        assert_eq!(find_grade(&report, "PORT-ADDED").len(), 1);
+        assert!(find_grade(&report, "PORT-DRIFT").is_empty(), "{report}");
+        assert_eq!(
+            find_grade(&report, "PORT-MISSING")[0]["likely_rename"]["to"],
+            "TreeNode"
+        );
+
+        let output = run_scenario(mode, &scenario, &["--allow-added", "--allow-missing"], true);
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            mode.label(),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report = parse_report(&output);
+        assert_eq!(report["port_gate"]["passed"], true);
+        assert_eq!(report["port_gate"]["added"], 1);
+        assert_eq!(report["port_gate"]["missing"], 1);
+    }
+}
+
+#[test]
+fn port_cascade_rename_passes_with_both_allow_flags() {
+    for mode in modes() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/a": { "get": {
+                "operationId": "getA",
+                "responses": { "200": { "description": "ok", "content": { "application/json": {
+                    "schema": { "$ref": "#/components/schemas/A" }
+                } } } }
+            } } },
+            "components": { "schemas": {
+                "A": {
+                    "type": "object",
+                    "required": ["b"],
+                    "properties": { "b": { "$ref": "#/components/schemas/B" } }
+                },
+                "B": {
+                    "type": "object",
+                    "properties": { "value": { "type": "string" } }
+                }
+            } }
+        });
+        let mut new = old.clone();
+        let old_a = old["components"]["schemas"]["A"].clone();
+        let old_b = old["components"]["schemas"]["B"].clone();
+        new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("A");
+        let mut new_b = old_a;
+        replace_ref(&mut new_b, "B", "C");
+        new["components"]["schemas"]["B"] = new_b;
+        new["components"]["schemas"]["C"] = old_b;
+        replace_ref(&mut new, "A", "B");
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1a": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 1, "end_line": 1}},
+                "/paths/GET ~1a/responses/200": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 2, "end_line": 2}},
+                "/components/schemas/A": {"evidence": "static", "citation": {"file": "src/main.rs", "start_line": 3, "end_line": 3}},
+                "/components/schemas/B": {"evidence": "static", "citation": {"file": "src/main.rs", "start_line": 4, "end_line": 4}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: old,
+            spec_b: new,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        assert!(find_grade(&report, "PORT-DRIFT").is_empty(), "{report}");
+        assert_eq!(
+            find_grade(&report, "PORT-MISSING")[0]["likely_rename"]["to"],
+            "B"
+        );
+        assert_eq!(
+            find_grade(&report, "PORT-ADDED")[0]["likely_rename"]["from"],
+            "B"
+        );
+        let output = run_scenario(mode, &scenario, &["--allow-added", "--allow-missing"], true);
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            mode.label(),
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn port_reordered_parameters_join_correct_raw_evidence_pointers() {
+    for mode in modes() {
+        let spec = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/items": { "get": {
+                "operationId": "listItems",
+                "parameters": [
+                    { "name": "verbose", "in": "query", "required": true, "schema": { "type": "boolean" } },
+                    { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                ],
+                "responses": { "200": { "description": "ok" } }
+            } } }
+        });
+        let mut changed = spec.clone();
+        changed["paths"]["/items"]["get"]["parameters"][1]["schema"]["type"] = json!("integer");
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1items/parameters/0": {"evidence": "cited", "citation": {"file": "src/verbose.rs", "start_line": 10, "end_line": 10}},
+                "/paths/GET ~1items/parameters/1": {"evidence": "cited", "citation": {"file": "src/id.rs", "start_line": 20, "end_line": 20}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: spec,
+            spec_b: changed,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        let drift = find_grade(&report, "PORT-DRIFT")
+            .into_iter()
+            .find(|change| change["kind"] == "schema_type_changed")
+            .unwrap_or_else(|| panic!("{}: {report}", mode.label()));
+        assert_eq!(drift["pointer"], "/paths/GET ~1items/parameters/0/type");
+        assert_eq!(
+            drift["evidence_before"]["citation"]["file"],
+            "src/id.rs",
+            "{}: verbose evidence misattributed: {report}",
+            mode.label()
+        );
+        assert_eq!(drift["evidence_before"]["citation"]["start_line"], 20);
+        assert_eq!(drift["evidence_after"]["citation"]["file"], "src/id.rs");
+        assert_eq!(drift["evidence_after"]["citation"]["start_line"], 20);
+    }
 }

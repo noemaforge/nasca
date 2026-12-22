@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -343,8 +344,8 @@ pub struct OperationBrief {
 }
 
 impl OperationBrief {
-    /// Render every top-level JSON field (and recursively every nested field)
-    /// into Markdown from the same serialized data.
+    /// Render the operation brief as a readable Markdown projection of every
+    /// field in the JSON source of truth.
     #[must_use]
     pub fn render_markdown(&self) -> String {
         let value = serde_json::to_value(self).unwrap_or(Value::Null);
@@ -354,13 +355,316 @@ impl OperationBrief {
         if let Some(fields) = value.as_object() {
             for (name, value) in fields {
                 out.push_str(&format!("\n## `{name}`\n\n"));
-                let json =
-                    serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_owned());
-                let fence = code_fence(&json);
-                out.push_str(&format!("{fence}json\n{json}\n{fence}\n"));
+                match name.as_str() {
+                    "parameters" => render_parameters(value, &mut out),
+                    "request_body" => render_request_body(value, &mut out),
+                    "responses" => render_responses(value, &mut out),
+                    "security" => render_security(value, &mut out),
+                    "acceptance_checklist" => render_acceptance_checklist(value, &mut out),
+                    "elements" => render_elements(value, &mut out),
+                    "statuses" | "content_types" | "shared_schemas" | "prose_fields" => {
+                        render_string_list(value, &mut out);
+                    }
+                    _ => render_value_markdown(value, &mut out, 0),
+                }
             }
         }
         out
+    }
+}
+
+fn render_inline_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(boolean) => boolean.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text)
+            if !text.contains('\n') && !text.contains('\r') && !text.contains('`') =>
+        {
+            format!("`{text}`")
+        }
+        other => format!(
+            "`{}`",
+            serde_json::to_string(other).unwrap_or_else(|_| "null".to_owned())
+        ),
+    }
+}
+
+fn push_code_block(out: &mut String, text: &str, language: &str) {
+    let fence = code_fence(text);
+    out.push_str(&fence);
+    out.push_str(language);
+    out.push('\n');
+    out.push_str(text);
+    if !text.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&fence);
+    out.push('\n');
+}
+
+fn render_string_list(value: &Value, out: &mut String) {
+    let Some(items) = value.as_array() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    if items.is_empty() {
+        out.push_str("_(none)_\n");
+        return;
+    }
+    for item in items {
+        if let Some(text) = item.as_str()
+            && !text.contains('\n')
+            && !text.contains('\r')
+        {
+            out.push_str(&format!("- `{text}`\n"));
+            continue;
+        }
+        render_value_markdown(item, out, 0);
+    }
+}
+
+fn render_value_markdown(value: &Value, out: &mut String, indent: usize) {
+    let pad = " ".repeat(indent);
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push_str(&format!("{pad}_(empty object)_\n"));
+                return;
+            }
+            for (key, child) in map {
+                match child {
+                    Value::Object(nested) if !nested.is_empty() => {
+                        out.push_str(&format!("{pad}- `{key}`:\n"));
+                        render_value_markdown(child, out, indent + 2);
+                    }
+                    Value::Array(items)
+                        if items.iter().any(|item| item.is_object() || item.is_array()) =>
+                    {
+                        out.push_str(&format!("{pad}- `{key}`:\n"));
+                        render_value_markdown(child, out, indent + 2);
+                    }
+                    Value::String(text)
+                        if text.contains('\n') || text.contains('\r') || text.contains('`') =>
+                    {
+                        out.push_str(&format!("{pad}- `{key}`:\n"));
+                        push_code_block(out, text, "text");
+                    }
+                    _ => {
+                        out.push_str(&format!("{pad}- `{key}`: {}\n", render_inline_value(child)));
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                out.push_str(&format!("{pad}_(none)_\n"));
+                return;
+            }
+            for (index, item) in items.iter().enumerate() {
+                match item {
+                    Value::Object(_) | Value::Array(_) => {
+                        out.push_str(&format!("{pad}- item {index}:\n"));
+                        render_value_markdown(item, out, indent + 2);
+                    }
+                    Value::String(text)
+                        if text.contains('\n') || text.contains('\r') || text.contains('`') =>
+                    {
+                        out.push_str(&format!("{pad}- item {index}:\n"));
+                        push_code_block(out, text, "text");
+                    }
+                    _ => {
+                        out.push_str(&format!(
+                            "{pad}- item {index}: {}\n",
+                            render_inline_value(item)
+                        ));
+                    }
+                }
+            }
+        }
+        Value::String(text) if text.contains('\n') || text.contains('\r') || text.contains('`') => {
+            push_code_block(out, text, "text");
+        }
+        _ => {
+            out.push_str(&format!("{pad}{}\n", render_inline_value(value)));
+        }
+    }
+}
+
+fn json_cell(value: &Value) -> String {
+    let compact = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
+    format!("`{}`", compact.replace('|', "\\|"))
+}
+
+fn render_parameters(value: &Value, out: &mut String) {
+    let Some(items) = value.as_array() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    if items.is_empty() {
+        out.push_str("_(none)_\n");
+        return;
+    }
+    out.push_str("| name | in | required | schema |\n| --- | --- | --- | --- |\n");
+    for item in items {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} |\n",
+            render_inline_value(item.get("name").unwrap_or(&Value::Null)),
+            render_inline_value(item.get("in").unwrap_or(&Value::Null)),
+            render_inline_value(item.get("required").unwrap_or(&Value::Null)),
+            json_cell(item.get("schema").unwrap_or(&Value::Null)),
+        ));
+    }
+}
+
+fn render_request_body(value: &Value, out: &mut String) {
+    let Some(body) = value.as_object() else {
+        out.push_str("null\n");
+        return;
+    };
+    out.push_str(&format!(
+        "- `required`: {}\n",
+        render_inline_value(body.get("required").unwrap_or(&Value::Null))
+    ));
+    let content = body.get("content").and_then(Value::as_object);
+    if let Some(content) = content {
+        if content.is_empty() {
+            out.push_str("- `content`: _(none)_\n");
+        } else {
+            out.push_str("\n| content type | schema |\n| --- | --- |\n");
+            for (media_type, schema) in content {
+                out.push_str(&format!(
+                    "| {} | {} |\n",
+                    render_inline_value(&Value::String(media_type.clone())),
+                    json_cell(schema)
+                ));
+            }
+        }
+    }
+}
+
+fn render_responses(value: &Value, out: &mut String) {
+    let Some(items) = value.as_array() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    if items.is_empty() {
+        out.push_str("_(none)_\n");
+        return;
+    }
+    out.push_str("| status | headers | content |\n| --- | --- | --- |\n");
+    for item in items {
+        out.push_str(&format!(
+            "| {} | {} | {} |\n",
+            render_inline_value(item.get("status").unwrap_or(&Value::Null)),
+            json_cell(item.get("headers").unwrap_or(&Value::Null)),
+            json_cell(item.get("content").unwrap_or(&Value::Null)),
+        ));
+    }
+}
+
+fn render_security(value: &Value, out: &mut String) {
+    let Some(requirements) = value.as_array() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    if requirements.is_empty() {
+        out.push_str("_(none)_\n");
+        return;
+    }
+    for (index, requirement) in requirements.iter().enumerate() {
+        let Some(map) = requirement.as_object() else {
+            render_value_markdown(requirement, out, 0);
+            continue;
+        };
+        out.push_str(&format!("- requirement {index}:\n"));
+        if map.is_empty() {
+            out.push_str("  - _(empty requirement)_\n");
+        }
+        for (scheme, scopes) in map {
+            out.push_str(&format!(
+                "  - `{scheme}`: {}\n",
+                render_inline_value(scopes)
+            ));
+        }
+    }
+}
+
+fn render_acceptance_checklist(value: &Value, out: &mut String) {
+    let Some(checklist) = value.as_object() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    for key in ["method", "path", "operation_id"] {
+        if let Some(field) = checklist.get(key) {
+            out.push_str(&format!("- `{key}`: {}\n", render_inline_value(field)));
+        }
+    }
+    if let Some(parameters) = checklist.get("parameters") {
+        out.push_str("\n**parameters**\n\n");
+        render_parameters(parameters, out);
+    }
+    if let Some(body) = checklist.get("request_body") {
+        out.push_str("\n**request_body**\n\n");
+        render_request_body(body, out);
+    }
+    if let Some(responses) = checklist.get("responses") {
+        out.push_str("\n**responses**\n\n");
+        render_responses(responses, out);
+    }
+    if let Some(security) = checklist.get("security") {
+        out.push_str("\n**security**\n\n");
+        render_security(security, out);
+    }
+    for (key, field) in checklist {
+        if matches!(
+            key.as_str(),
+            "method"
+                | "path"
+                | "operation_id"
+                | "parameters"
+                | "request_body"
+                | "responses"
+                | "security"
+        ) {
+            continue;
+        }
+        out.push_str(&format!("- `{key}`:\n"));
+        render_value_markdown(field, out, 2);
+    }
+}
+
+fn render_elements(value: &Value, out: &mut String) {
+    let Some(items) = value.as_array() else {
+        render_value_markdown(value, out, 0);
+        return;
+    };
+    if items.is_empty() {
+        out.push_str("_(none)_\n");
+        return;
+    }
+    for item in items {
+        let pointer = item.get("pointer").and_then(Value::as_str).unwrap_or("");
+        out.push_str(&format!("### `{pointer}`\n\n"));
+        if let Some(element_value) = item.get("value") {
+            out.push_str("- `value`:\n\n");
+            let compact =
+                serde_json::to_string_pretty(element_value).unwrap_or_else(|_| "null".to_owned());
+            push_code_block(out, &compact, "json");
+        }
+        if let Some(source) = item.get("source").and_then(Value::as_object) {
+            out.push_str("- `source`:\n");
+            for (key, field) in source {
+                if key == "snippet" {
+                    if let Some(snippet) = field.as_str() {
+                        out.push_str("  - `snippet`:\n");
+                        push_code_block(out, snippet, "text");
+                    }
+                } else {
+                    out.push_str(&format!("  - `{key}`: {}\n", render_inline_value(field)));
+                }
+            }
+        }
     }
 }
 
@@ -405,16 +709,26 @@ impl BriefBundle {
                 operation.render_markdown(),
             );
         }
+        let mut used_lower = BTreeSet::new();
         for (name, schema) in &self.shared_schemas {
+            let base = schema_file_stem(name);
+            let mut stem = base.clone();
+            let mut suffix = 2usize;
+            while !used_lower.insert(stem.to_ascii_lowercase()) {
+                stem = format!("{base}~{suffix}");
+                suffix += 1;
+            }
             files.insert(
-                format!("shared/schemas/{}.json", schema_file_stem(name)),
+                format!("shared/schemas/{stem}.json"),
                 canonical_json(schema),
             );
         }
         files
     }
 
-    /// Write the bundle to a new or empty directory.
+    /// Write the bundle to a new or empty directory atomically: files are
+    /// staged in a sibling temporary directory and renamed into place, so a
+    /// failed write never leaves a partial bundle behind.
     pub fn write_to(&self, out: &Path) -> Result<(), BriefError> {
         if out.exists() {
             if !out.is_dir() {
@@ -431,14 +745,44 @@ impl BriefBundle {
                 });
             }
         }
-        for (relative, contents) in self.files() {
-            let path = out.join(relative);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(BriefError::Io)?;
+        let parent = out
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let Some(file_name) = out.file_name() else {
+            return Err(BriefError::Output {
+                path: out.to_path_buf(),
+                message: "output path must name a directory".to_owned(),
+            });
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let stage = parent.join(format!(
+            ".{}.tmp-{}-{nanos}",
+            file_name.to_string_lossy(),
+            std::process::id()
+        ));
+        fs::create_dir_all(&stage).map_err(BriefError::Io)?;
+        let result = (|| -> Result<(), BriefError> {
+            for (relative, contents) in self.files() {
+                let path = stage.join(relative);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(BriefError::Io)?;
+                }
+                fs::write(&path, contents).map_err(BriefError::Io)?;
             }
-            fs::write(&path, contents).map_err(BriefError::Io)?;
+            if out.exists() {
+                fs::remove_dir(out).map_err(BriefError::Io)?;
+            }
+            fs::rename(&stage, out).map_err(BriefError::Io)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&stage);
         }
-        Ok(())
+        result
     }
 }
 
@@ -700,12 +1044,20 @@ pub fn generate(
                 manifest.key()
             ))
         })?;
+        let path_item = raw_path_item(&contract, &manifest.path);
         let roots = schema_references(raw, &manifest.pointer)?;
         let closure = transitive_closure(&contract, &roots)?;
         schema_roots.extend(roots);
 
         let mut elements = Vec::new();
-        collect_operation_elements(raw, &manifest.pointer, &evidence, &mut elements)?;
+        collect_operation_elements(
+            raw,
+            path_item,
+            &manifest.path,
+            &manifest.pointer,
+            &evidence,
+            &mut elements,
+        )?;
         let probe_steps = match &generated_probes {
             Some(plan) => {
                 let steps: Vec<GeneratedProbeStep> = plan
@@ -910,10 +1262,18 @@ pub fn operation_slug(method: &str, path: &str) -> String {
 }
 
 fn raw_operation<'a>(contract: &'a Value, method: &str, path: &str) -> Option<&'a Value> {
-    contract
-        .get("paths")?
-        .get(path)?
-        .get(method.to_ascii_lowercase())
+    raw_path_item(contract, path)?.get(method.to_ascii_lowercase())
+}
+
+fn raw_path_item<'a>(contract: &'a Value, path: &str) -> Option<&'a Value> {
+    let item = contract.get("paths")?.get(path)?;
+    let Some(reference) = item.get("$ref").and_then(Value::as_str) else {
+        return Some(item);
+    };
+    reference
+        .strip_prefix('#')
+        .and_then(|pointer| resolve_pointer(contract, pointer))
+        .or(Some(item))
 }
 
 fn schema_references(value: &Value, pointer: &str) -> Result<Vec<(String, String)>, BriefError> {
@@ -1014,12 +1374,30 @@ fn closure_with_cycles(
     let mut visited = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut markers: BTreeMap<String, Vec<CycleMarker>> = BTreeMap::new();
+    let mut graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(schemas) = contract
+        .get("components")
+        .and_then(|components| components.get("schemas"))
+        .and_then(Value::as_object)
+    {
+        for (name, schema) in schemas {
+            let pointer = schema_pointer(name);
+            graph.insert(
+                name.clone(),
+                schema_references(schema, &pointer)?
+                    .into_iter()
+                    .map(|(target, _)| target)
+                    .collect(),
+            );
+        }
+    }
     let mut roots = roots.to_vec();
     roots.sort();
     roots.dedup();
     for (name, pointer) in roots {
         visit_cycles(
             contract,
+            &graph,
             &name,
             &pointer,
             &mut visited,
@@ -1037,6 +1415,7 @@ fn closure_with_cycles(
 
 fn visit_cycles(
     contract: &Value,
+    graph: &BTreeMap<String, Vec<String>>,
     name: &str,
     pointer: &str,
     visited: &mut BTreeSet<String>,
@@ -1054,7 +1433,9 @@ fn visit_cycles(
         })?;
     visiting.insert(name.to_owned());
     for (target, ref_pointer) in schema_references(schema, &schema_pointer)? {
-        if visiting.contains(&target) {
+        if visiting.contains(&target)
+            && crate::core::brief::closes_cycle(graph, &name.to_owned(), &target)
+        {
             markers
                 .entry(name.to_owned())
                 .or_default()
@@ -1067,7 +1448,15 @@ fn visit_cycles(
                     target,
                 });
         } else {
-            visit_cycles(contract, &target, &ref_pointer, visited, visiting, markers)?;
+            visit_cycles(
+                contract,
+                graph,
+                &target,
+                &ref_pointer,
+                visited,
+                visiting,
+                markers,
+            )?;
         }
     }
     visiting.remove(name);
@@ -1112,11 +1501,27 @@ fn element(
 
 fn collect_operation_elements(
     operation: &Value,
+    path_item: Option<&Value>,
+    path: &str,
     pointer: &str,
     evidence: &BTreeMap<String, &PointerEvidence>,
     out: &mut Vec<BriefElement>,
 ) -> Result<(), BriefError> {
     element(pointer, operation, evidence, out)?;
+    if let Some(parameters) = path_item
+        .and_then(|item| item.get("parameters"))
+        .and_then(Value::as_array)
+    {
+        let path_item_base = append_token(&append_token("/paths", path), "parameters");
+        for (index, parameter) in parameters.iter().enumerate() {
+            element(
+                &append_token(&path_item_base, &index.to_string()),
+                parameter,
+                evidence,
+                out,
+            )?;
+        }
+    }
     if let Some(parameters) = operation.get("parameters").and_then(Value::as_array) {
         for (index, parameter) in parameters.iter().enumerate() {
             element(
@@ -1191,8 +1596,46 @@ fn collect_property_children(
             collect_schema_elements(property, &property_pointer, evidence, out)?;
         }
     }
-    if let Some(items) = schema.get("items") {
+    if let Some(additional) = schema.get("additionalProperties")
+        && (additional.is_object() || additional.is_boolean())
+    {
+        collect_schema_elements(
+            additional,
+            &append_token(pointer, "additionalProperties"),
+            evidence,
+            out,
+        )?;
+    }
+    if let Some(items) = schema.get("items")
+        && (items.is_object() || items.is_boolean())
+    {
         collect_schema_elements(items, &append_token(pointer, "items"), evidence, out)?;
+    }
+    for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
+        if let Some(items) = schema.get(keyword).and_then(Value::as_array) {
+            let base = append_token(pointer, keyword);
+            for (index, item) in items.iter().enumerate() {
+                if item.is_object() || item.is_boolean() {
+                    collect_schema_elements(
+                        item,
+                        &append_token(&base, &index.to_string()),
+                        evidence,
+                        out,
+                    )?;
+                }
+            }
+        }
+    }
+    if let Some(not) = schema.get("not")
+        && (not.is_object() || not.is_boolean())
+    {
+        collect_schema_elements(not, &append_token(pointer, "not"), evidence, out)?;
+    }
+    if let Some(properties) = schema.get("patternProperties").and_then(Value::as_object) {
+        let base = append_token(pointer, "patternProperties");
+        for (pattern, property) in properties {
+            collect_schema_elements(property, &append_token(&base, pattern), evidence, out)?;
+        }
     }
     Ok(())
 }
@@ -1343,6 +1786,41 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    fn assert_markdown_represents(markdown: &str, value: &Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    assert!(
+                        markdown.contains(key.as_str()),
+                        "markdown is missing JSON key {key:?}"
+                    );
+                    assert_markdown_represents(markdown, child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    assert_markdown_represents(markdown, item);
+                }
+            }
+            Value::String(text) => {
+                let escaped = serde_json::to_string(text).expect("string JSON");
+                assert!(
+                    markdown.contains(text.as_str()) || markdown.contains(&escaped),
+                    "markdown is missing JSON string {text:?}"
+                );
+            }
+            Value::Null => assert!(markdown.contains("null"), "markdown is missing null"),
+            Value::Bool(boolean) => assert!(
+                markdown.contains(&boolean.to_string()),
+                "markdown is missing bool {boolean}"
+            ),
+            Value::Number(number) => assert!(
+                markdown.contains(&number.to_string()),
+                "markdown is missing number {number}"
+            ),
+        }
+    }
+
     #[test]
     fn markdown_contains_every_json_field_and_scalar() {
         let bundle = generate(&input(), &[], false).expect("brief");
@@ -1354,8 +1832,7 @@ mod tests {
                 markdown.contains(&format!("## `{field}`")),
                 "missing {field}"
             );
-            let rendered = serde_json::to_string_pretty(field_value).expect("field json");
-            assert!(markdown.contains(&rendered), "missing value for {field}");
+            assert_markdown_represents(&markdown, field_value);
         }
     }
 
@@ -1383,5 +1860,195 @@ mod tests {
         input.evidence[0].citation = None;
         let error = generate(&input, &[], false).expect_err("missing citation");
         assert!(matches!(error, BriefError::MissingSource { .. }));
+    }
+    #[test]
+    fn shared_schema_filenames_are_unique_case_insensitively() {
+        let contract = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Case", "version": "1"},
+            "paths": {"/x": {"get": {
+                "operationId": "getX",
+                "responses": {"200": {
+                    "description": "ok",
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/Foo"}},
+                        "application/x-foo": {"schema": {"$ref": "#/components/schemas/foo"}}
+                    }
+                }}
+            }}},
+            "components": {"schemas": {
+                "Foo": {"type": "object", "properties": {"a": {"type": "string"}}},
+                "foo": {"type": "object", "properties": {"b": {"type": "integer"}}}
+            }}
+        });
+        let evidence: Vec<PointerEvidence> = [
+            "/paths/GET ~1x",
+            "/paths/GET ~1x/responses/200",
+            "/components/schemas/Foo",
+            "/components/schemas/Foo/properties/a",
+            "/components/schemas/foo",
+            "/components/schemas/foo/properties/b",
+        ]
+        .iter()
+        .map(|pointer| evidence(pointer))
+        .collect();
+        let bundle = generate(
+            &VerifiedContract {
+                yaml: serde_yaml_ng::to_string(&contract).expect("yaml"),
+                commit: "fixture".to_owned(),
+                schemas: Vec::new(),
+                routes: Vec::new(),
+                evidence,
+            },
+            &[],
+            false,
+        )
+        .expect("brief");
+        let files = bundle.files();
+        let schema_files: Vec<&String> = files
+            .keys()
+            .filter(|path| path.starts_with("shared/schemas/"))
+            .collect();
+        assert_eq!(schema_files.len(), 2, "{schema_files:?}");
+        let lower: BTreeSet<String> = schema_files
+            .iter()
+            .map(|path| path.to_ascii_lowercase())
+            .collect();
+        assert_eq!(
+            lower.len(),
+            2,
+            "case-insensitive collision: {schema_files:?}"
+        );
+        let foo: Value = serde_json::from_str(&files["shared/schemas/Foo.json"]).expect("Foo");
+        let lower_foo: Value =
+            serde_json::from_str(&files["shared/schemas/foo~2.json"]).expect("foo");
+        assert_eq!(foo["name"], "Foo");
+        assert_eq!(lower_foo["name"], "foo");
+    }
+
+    #[test]
+    fn brief_elements_cover_composition_additional_properties_and_path_item_parameters() {
+        let contract = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Coverage", "version": "1"},
+            "paths": {"/things": {
+                "parameters": [
+                    {"name": "trace", "in": "query", "required": false, "schema": {"type": "string"}}
+                ],
+                "get": {
+                    "operationId": "listThings",
+                    "parameters": [
+                        {"name": "id", "in": "query", "required": false, "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {
+                        "description": "ok",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Thing"}}}
+                    }}
+                }
+            }},
+            "components": {"schemas": {
+                "Thing": {
+                    "type": "object",
+                    "properties": {
+                        "extra": {"type": "object", "additionalProperties": {"type": "string"}},
+                        "choice": {"oneOf": [{"type": "string"}, {"type": "number"}]},
+                        "patternMap": {"type": "object", "patternProperties": {"^x-": {"type": "string"}}},
+                        "tuple": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]},
+                        "negated": {"not": {"type": "string"}}
+                    }
+                }
+            }}
+        });
+        let pointers = [
+            "/paths/GET ~1things",
+            "/paths/~1things/parameters/0",
+            "/paths/GET ~1things/parameters/0",
+            "/paths/GET ~1things/responses/200",
+            "/components/schemas/Thing",
+            "/components/schemas/Thing/properties/extra",
+            "/components/schemas/Thing/properties/extra/additionalProperties",
+            "/components/schemas/Thing/properties/choice",
+            "/components/schemas/Thing/properties/choice/oneOf/0",
+            "/components/schemas/Thing/properties/choice/oneOf/1",
+            "/components/schemas/Thing/properties/patternMap",
+            "/components/schemas/Thing/properties/patternMap/patternProperties/^x-",
+            "/components/schemas/Thing/properties/tuple",
+            "/components/schemas/Thing/properties/tuple/prefixItems/0",
+            "/components/schemas/Thing/properties/tuple/prefixItems/1",
+            "/components/schemas/Thing/properties/negated",
+            "/components/schemas/Thing/properties/negated/not",
+        ];
+        let evidence: Vec<PointerEvidence> =
+            pointers.iter().map(|pointer| evidence(pointer)).collect();
+        let bundle = generate(
+            &VerifiedContract {
+                yaml: serde_yaml_ng::to_string(&contract).expect("yaml"),
+                commit: "fixture".to_owned(),
+                schemas: Vec::new(),
+                routes: Vec::new(),
+                evidence,
+            },
+            &[],
+            false,
+        )
+        .expect("brief");
+        let operation_pointers: Vec<&str> = bundle.operations[0]
+            .elements
+            .iter()
+            .map(|element| element.pointer.as_str())
+            .collect();
+        assert!(
+            operation_pointers.contains(&"/paths/~1things/parameters/0"),
+            "{operation_pointers:?}"
+        );
+        let schema_pointers: Vec<&str> = bundle.shared_schemas["Thing"]
+            .elements
+            .iter()
+            .map(|element| element.pointer.as_str())
+            .collect();
+        for expected in [
+            "/components/schemas/Thing/properties/extra/additionalProperties",
+            "/components/schemas/Thing/properties/choice/oneOf/0",
+            "/components/schemas/Thing/properties/choice/oneOf/1",
+            "/components/schemas/Thing/properties/patternMap/patternProperties/^x-",
+            "/components/schemas/Thing/properties/tuple/prefixItems/0",
+            "/components/schemas/Thing/properties/tuple/prefixItems/1",
+            "/components/schemas/Thing/properties/negated/not",
+        ] {
+            assert!(
+                schema_pointers.contains(&expected),
+                "missing {expected}: {schema_pointers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_to_stages_atomically_and_leaves_no_temp_directory() {
+        let bundle = generate(&input(), &[], false).expect("brief");
+        let dir = std::env::temp_dir().join(format!(
+            "nasca-brief-atomic-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("parent");
+        let out = dir.join("briefs");
+        std::fs::create_dir_all(&out).expect("empty out dir");
+        bundle.write_to(&out).expect("write briefs");
+        assert!(out.join("manifest.json").is_file());
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .expect("parent entries")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(entries, vec!["briefs".to_owned()], "{entries:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

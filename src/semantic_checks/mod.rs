@@ -373,6 +373,8 @@ mod tests {
     fn property(nullable: bool) -> PropertyDraft {
         PropertyDraft {
             schema_type: SchemaType::String,
+            format: None,
+            schema_ref: None,
             required: true,
             nullable,
             citation: citation(),
@@ -470,6 +472,8 @@ mod tests {
                     "list".to_owned(),
                     PropertyDraft {
                         schema_type: SchemaType::Array,
+                        format: None,
+                        schema_ref: None,
                         items: Some(Box::new(property(true))),
                         ..property(false)
                     },

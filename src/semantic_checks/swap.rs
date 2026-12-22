@@ -243,6 +243,8 @@ mod tests {
     fn property(schema_type: SchemaType) -> PropertyDraft {
         PropertyDraft {
             schema_type,
+            format: None,
+            schema_ref: None,
             required: true,
             nullable: false,
             citation: citation(),
@@ -270,6 +272,7 @@ mod tests {
         RouteFragment {
             task_id: "route:POST /api/runs".to_owned(),
             method: Method::Post,
+            operation_id: None,
             path: "/api/runs".to_owned(),
             transport: Transport::Http,
             operation_citation: citation(),

@@ -637,6 +637,7 @@ mod tests {
         RouteFragment {
             task_id: "route:GET /api/runs".to_owned(),
             method: Method::Get,
+            operation_id: None,
             path: "/api/runs".to_owned(),
             transport: Transport::Http,
             operation_citation: citation("src/server.rs", 1, 1, ".route(\"/api/runs\", get(h))"),

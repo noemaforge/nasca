@@ -171,6 +171,8 @@ fn serde_tag_and_content_names_anchor_their_attribute() {
 fn property(citation: Citation, required: bool) -> PropertyDraft {
     PropertyDraft {
         schema_type: SchemaType::String,
+        format: None,
+        schema_ref: None,
         required,
         nullable: false,
         citation,

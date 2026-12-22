@@ -75,6 +75,7 @@ fn seed_bare_route(repo: &Path) -> App {
     let route = RouteFragment {
         task_id: "route:GET /api/runs".to_owned(),
         method: Method::Get,
+        operation_id: None,
         path: "/api/runs".to_owned(),
         transport: Transport::Http,
         operation_citation: route_cite.clone(),

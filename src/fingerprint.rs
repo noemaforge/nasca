@@ -27,7 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
+use crate::io::pointer::{
+    append_token, escape_token, route_pointer, schema_pointer, unescape_token,
+};
+use crate::io::sha256::sha256_hex;
 
 /// Current structural fingerprint format version.
 pub const FINGERPRINT_VERSION: u32 = 1;
@@ -294,6 +297,45 @@ pub struct SchemaShape {
     /// Object properties, sorted by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, SchemaShape>,
+    /// `const` value, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub const_value: Option<Value>,
+    /// `oneOf` branches, in canonical order.
+    #[serde(rename = "oneOf", default, skip_serializing_if = "Vec::is_empty")]
+    pub one_of: Vec<SchemaShape>,
+    /// `anyOf` branches, in canonical order.
+    #[serde(rename = "anyOf", default, skip_serializing_if = "Vec::is_empty")]
+    pub any_of: Vec<SchemaShape>,
+    /// `allOf` branches, in canonical order.
+    #[serde(rename = "allOf", default, skip_serializing_if = "Vec::is_empty")]
+    pub all_of: Vec<SchemaShape>,
+    /// `not` subschema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not: Option<Box<SchemaShape>>,
+    /// `patternProperties` schemas, sorted by pattern.
+    #[serde(
+        rename = "patternProperties",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub pattern_properties: BTreeMap<String, SchemaShape>,
+    /// `prefixItems` schemas, in canonical order.
+    #[serde(rename = "prefixItems", default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix_items: Vec<SchemaShape>,
+    /// OpenAPI `discriminator` object, canonicalized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discriminator: Option<Value>,
+    /// OpenAPI `xml` metadata object, canonicalized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml: Option<Value>,
+    /// Unrecognized schema keywords retained verbatim so they cannot drift
+    /// silently.
+    #[serde(
+        rename = "x-fingerprint-unsupported",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unsupported: BTreeMap<String, Value>,
     /// Set when traversal stopped at [`MAX_FINGERPRINT_DEPTH`].
     #[serde(
         rename = "x-fingerprint-truncated",
@@ -301,6 +343,14 @@ pub struct SchemaShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub truncated: Option<bool>,
+    /// SHA-256 of the canonical subtree beyond the depth cap, so two
+    /// truncated shapes are only equal when their hidden subtrees are equal.
+    #[serde(
+        rename = "x-fingerprint-truncated-sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub truncated_sha256: Option<String>,
 }
 
 impl SchemaShape {
@@ -410,6 +460,10 @@ pub struct FingerprintDocument {
     pub operations: Vec<OperationFingerprint>,
     /// Component schemas sorted by name.
     pub schemas: BTreeMap<String, SchemaShape>,
+    /// Path-item `$ref` targets keyed by raw path, so path-item indirection
+    /// cannot drift silently even when the referenced operations are equal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_item_refs: BTreeMap<String, String>,
 }
 
 impl FingerprintDocument {
@@ -493,8 +547,16 @@ pub struct FingerprintDelta {
 #[must_use]
 pub fn fingerprint(contract: &Value) -> FingerprintDocument {
     let mut operations = Vec::new();
+    let mut path_item_refs = BTreeMap::new();
     if let Some(paths) = contract.get("paths").and_then(Value::as_object) {
-        for (path, item) in paths {
+        for (path, raw_item) in paths {
+            if !raw_item.is_object() {
+                continue;
+            }
+            if let Some(reference) = raw_item.get("$ref").and_then(Value::as_str) {
+                path_item_refs.insert(path.clone(), reference.to_owned());
+            }
+            let item = resolve_local_ref(contract, raw_item, 0);
             if !item.is_object() {
                 continue;
             }
@@ -527,6 +589,7 @@ pub fn fingerprint(contract: &Value) -> FingerprintDocument {
         fingerprint: FINGERPRINT_VERSION,
         operations,
         schemas,
+        path_item_refs,
     }
 }
 
@@ -631,7 +694,9 @@ fn extract_response(contract: &Value, status: &str, response: &Value) -> Respons
                 .get("schema")
                 .map(|schema| extract_schema(schema, 0))
                 .unwrap_or_default();
-            headers.insert(name.clone(), schema);
+            // HTTP header names are case-insensitive; compare them in one
+            // canonical lowercase spelling.
+            headers.insert(name.to_ascii_lowercase(), schema);
         }
     }
     let content = extract_content(contract, response.get("content"));
@@ -651,10 +716,32 @@ fn extract_content(contract: &Value, content: Option<&Value>) -> BTreeMap<String
                 .get("schema")
                 .map(|schema| extract_schema(schema, 0))
                 .unwrap_or_default();
-            result.insert(media_type.to_ascii_lowercase(), schema);
+            result.insert(normalize_media_type(media_type), schema);
         }
     }
     result
+}
+
+pub(crate) fn normalize_media_type(media_type: &str) -> String {
+    let mut parts = media_type.split(';');
+    let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let mut out = essence;
+    for parameter in parts {
+        let parameter = parameter.trim();
+        if parameter.is_empty() {
+            continue;
+        }
+        let (name, value) = parameter
+            .split_once('=')
+            .map_or((parameter, ""), |(name, value)| (name, value));
+        out.push(';');
+        out.push_str(&name.trim().to_ascii_lowercase());
+        if parameter.contains('=') {
+            out.push('=');
+            out.push_str(value.trim());
+        }
+    }
+    out
 }
 
 fn canonical_security(security: Option<&Value>) -> Vec<BTreeMap<String, Vec<String>>> {
@@ -695,8 +782,10 @@ fn canonical_security(security: Option<&Value>) -> Vec<BTreeMap<String, Vec<Stri
 
 fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
     if depth > MAX_FINGERPRINT_DEPTH {
+        let canonical = canonical_value(value);
         return SchemaShape {
             truncated: Some(true),
+            truncated_sha256: Some(sha256_hex(canonical.as_bytes())),
             ..SchemaShape::default()
         };
     }
@@ -736,6 +825,7 @@ fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
         .map(str::to_owned);
     let nullable = map.get("nullable").and_then(Value::as_bool);
     let default = map.get("default").cloned();
+    let const_value = map.get("const").cloned();
     let additional_properties = map
         .get("additionalProperties")
         .and_then(|value| match value {
@@ -774,6 +864,44 @@ fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
                 .collect()
         })
         .unwrap_or_default();
+    let schema_list = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.is_object() || item.is_boolean())
+                    .map(|item| extract_schema(item, depth + 1))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let one_of = schema_list("oneOf");
+    let any_of = schema_list("anyOf");
+    let all_of = schema_list("allOf");
+    let prefix_items = schema_list("prefixItems");
+    let not = map
+        .get("not")
+        .filter(|value| value.is_object() || value.is_boolean())
+        .map(|value| Box::new(extract_schema(value, depth + 1)));
+    let pattern_properties = map
+        .get("patternProperties")
+        .and_then(Value::as_object)
+        .map(|properties| {
+            properties
+                .iter()
+                .map(|(name, schema)| (name.clone(), extract_schema(schema, depth + 1)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let discriminator = map.get("discriminator").cloned();
+    let xml = map.get("xml").cloned();
+    let mut unsupported = BTreeMap::new();
+    for (key, value) in map {
+        if !KNOWN_SCHEMA_KEYWORDS.contains(&key.as_str()) {
+            unsupported.insert(key.clone(), value.clone());
+        }
+    }
 
     SchemaShape {
         reference,
@@ -800,9 +928,65 @@ fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
         required,
         items,
         properties,
+        const_value,
+        one_of,
+        any_of,
+        all_of,
+        not,
+        pattern_properties,
+        prefix_items,
+        discriminator,
+        xml,
+        unsupported,
         truncated: None,
+        truncated_sha256: None,
     }
 }
+
+const KNOWN_SCHEMA_KEYWORDS: &[&str] = &[
+    "$ref",
+    "type",
+    "format",
+    "enum",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "minProperties",
+    "maxProperties",
+    "uniqueItems",
+    "nullable",
+    "default",
+    "additionalProperties",
+    "required",
+    "items",
+    "properties",
+    "const",
+    "oneOf",
+    "anyOf",
+    "allOf",
+    "not",
+    "patternProperties",
+    "prefixItems",
+    "discriminator",
+    "xml",
+    "summary",
+    "description",
+    "example",
+    "examples",
+    "externalDocs",
+    "tags",
+    "title",
+    "$schema",
+    "$id",
+    "$comment",
+];
 
 fn resolve_local_ref<'a>(contract: &'a Value, value: &'a Value, depth: usize) -> &'a Value {
     if depth > 8 {
@@ -902,6 +1086,7 @@ pub fn diff_fingerprints(
 ) -> Vec<FingerprintDelta> {
     let mut deltas = Vec::new();
     let renames = schema_renames(from, to);
+    diff_path_item_refs(from, to, &mut deltas);
     diff_operations(from, to, &mut deltas);
     diff_schemas(from, to, &renames, &mut deltas);
     // A schema rename updates `$ref` targets to the new name. The remove+add
@@ -943,6 +1128,56 @@ fn operation_map(
             )
         })
         .collect()
+}
+
+fn diff_path_item_refs(
+    from: &FingerprintDocument,
+    to: &FingerprintDocument,
+    deltas: &mut Vec<FingerprintDelta>,
+) {
+    let paths: BTreeSet<&String> = from
+        .path_item_refs
+        .keys()
+        .chain(to.path_item_refs.keys())
+        .collect();
+    for path in paths {
+        let old = from.path_item_refs.get(path);
+        let new = to.path_item_refs.get(path);
+        if old == new {
+            continue;
+        }
+        let pointer = append_token(&append_token("/paths", path), "$ref");
+        let mut change = match (old, new) {
+            (None, Some(new)) => {
+                let mut change =
+                    delta("path_item_ref_added", FingerprintDeltaClass::Added, pointer);
+                change.after = Some(new.clone());
+                change
+            }
+            (Some(old), None) => {
+                let mut change = delta(
+                    "path_item_ref_removed",
+                    FingerprintDeltaClass::Missing,
+                    pointer,
+                );
+                change.before = Some(old.clone());
+                change
+            }
+            (Some(old), Some(new)) => {
+                let mut change = delta(
+                    "path_item_ref_changed",
+                    FingerprintDeltaClass::Changed,
+                    pointer,
+                );
+                change.before = Some(old.clone());
+                change.after = Some(new.clone());
+                change
+            }
+            (None, None) => continue,
+        };
+        change.likely_rename = None;
+        deltas.push(change);
+    }
 }
 
 fn diff_operations(
@@ -1271,32 +1506,127 @@ fn diff_content(
     }
 }
 
+fn normalize_reference(reference: &str, mapping: &BTreeMap<String, String>) -> String {
+    if let Some((prefix, token)) = reference.rsplit_once('/')
+        && let Ok(name) = unescape_token(token)
+        && let Some(new_name) = mapping.get(&name)
+    {
+        return format!("{prefix}/{}", escape_token(new_name));
+    }
+    reference.to_owned()
+}
+
+fn map_shape_refs(
+    shape: &SchemaShape,
+    mapping: &BTreeMap<String, String>,
+    erase: bool,
+) -> SchemaShape {
+    let mut out = shape.clone();
+    if out.reference.is_some() {
+        out.reference = if erase {
+            Some("#ref".to_owned())
+        } else {
+            out.reference
+                .as_deref()
+                .map(|reference| normalize_reference(reference, mapping))
+        };
+    }
+    out.items = out
+        .items
+        .map(|items| Box::new(map_shape_refs(&items, mapping, erase)));
+    out.not = out
+        .not
+        .map(|not| Box::new(map_shape_refs(&not, mapping, erase)));
+    out.properties = out
+        .properties
+        .iter()
+        .map(|(name, schema)| (name.clone(), map_shape_refs(schema, mapping, erase)))
+        .collect();
+    out.pattern_properties = out
+        .pattern_properties
+        .iter()
+        .map(|(name, schema)| (name.clone(), map_shape_refs(schema, mapping, erase)))
+        .collect();
+    out.one_of = out
+        .one_of
+        .iter()
+        .map(|schema| map_shape_refs(schema, mapping, erase))
+        .collect();
+    out.any_of = out
+        .any_of
+        .iter()
+        .map(|schema| map_shape_refs(schema, mapping, erase))
+        .collect();
+    out.all_of = out
+        .all_of
+        .iter()
+        .map(|schema| map_shape_refs(schema, mapping, erase))
+        .collect();
+    out.prefix_items = out
+        .prefix_items
+        .iter()
+        .map(|schema| map_shape_refs(schema, mapping, erase))
+        .collect();
+    out.additional_properties = match out.additional_properties {
+        Some(AdditionalProperties::Bool(value)) => Some(AdditionalProperties::Bool(value)),
+        Some(AdditionalProperties::Schema(schema)) => Some(AdditionalProperties::Schema(Box::new(
+            map_shape_refs(&schema, mapping, erase),
+        ))),
+        None => None,
+    };
+    out
+}
+
 fn schema_renames(
     from: &FingerprintDocument,
     to: &FingerprintDocument,
 ) -> BTreeMap<String, String> {
-    let removed: Vec<&String> = from
-        .schemas
-        .keys()
-        .filter(|name| !to.schemas.contains_key(*name))
-        .collect();
-    let added: Vec<&String> = to
-        .schemas
-        .keys()
-        .filter(|name| !from.schemas.contains_key(*name))
-        .collect();
-    let mut renames: BTreeMap<String, String> = BTreeMap::new();
-    let mut used_added: BTreeSet<String> = BTreeSet::new();
-    for old_name in &removed {
-        if let Some(new_name) = added.iter().find(|new_name| {
-            !used_added.contains(new_name.as_str())
-                && from.schemas.get(old_name.as_str()) == to.schemas.get(new_name.as_str())
-        }) {
-            renames.insert((*old_name).clone(), (*new_name).clone());
-            used_added.insert((*new_name).clone());
+    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_new: BTreeSet<String> = BTreeSet::new();
+    // Names present on both sides with byte-identical shapes are unchanged;
+    // lock them so a cascade cannot steal an unchanged name.
+    for (name, old_shape) in &from.schemas {
+        if let Some(new_shape) = to.schemas.get(name)
+            && old_shape == new_shape
+        {
+            mapping.insert(name.clone(), name.clone());
+            used_new.insert(name.clone());
         }
     }
-    renames
+    loop {
+        let mut progress = false;
+        for (old_name, old_shape) in &from.schemas {
+            if mapping.contains_key(old_name) {
+                continue;
+            }
+            let old_skeleton = map_shape_refs(old_shape, &mapping, true);
+            let candidates: Vec<&String> = to
+                .schemas
+                .iter()
+                .filter(|(new_name, new_shape)| {
+                    !used_new.contains(new_name.as_str())
+                        && map_shape_refs(new_shape, &mapping, true) == old_skeleton
+                })
+                .filter_map(|(new_name, new_shape)| {
+                    let mut tentative = mapping.clone();
+                    tentative.insert(old_name.clone(), new_name.clone());
+                    let normalized_old = map_shape_refs(old_shape, &tentative, false);
+                    (normalized_old == *new_shape).then_some(new_name)
+                })
+                .collect();
+            if candidates.len() == 1 {
+                let new_name = candidates[0].clone();
+                mapping.insert(old_name.clone(), new_name.clone());
+                used_new.insert(new_name);
+                progress = true;
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+    mapping.retain(|old_name, new_name| old_name != new_name);
+    mapping
 }
 
 fn ref_target_name(reference: &str) -> Option<&str> {
@@ -1344,10 +1674,18 @@ fn diff_schemas(
         }
         deltas.push(change);
     }
+    let renamed_into: BTreeSet<&String> = renames.values().collect();
     for (name, old_schema) in &from.schemas {
         let Some(new_schema) = to.schemas.get(name) else {
             continue;
         };
+        let renamed_away = renames.get(name).is_some_and(|new_name| new_name != name);
+        if renamed_away || renamed_into.contains(name) {
+            // The name was reused by a cascade: old `name` moved elsewhere
+            // and new `name` came from another old schema, so a same-name
+            // shape diff would compare unrelated schemas.
+            continue;
+        }
         let pointer = schema_pointer(name);
         diff_schema_shape(old_schema, new_schema, &pointer, "", "", 0, deltas);
     }
@@ -1587,6 +1925,138 @@ fn diff_schema_shape(
         ));
         push_scoped(deltas, change, method, path);
     }
+    if from.const_value != to.const_value {
+        let mut change = delta(
+            "schema_const_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("const"),
+        );
+        change.before = Some(option_json(from.const_value.as_ref()));
+        change.after = Some(option_json(to.const_value.as_ref()));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.one_of != to.one_of {
+        let mut change = delta(
+            "schema_one_of_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("oneOf"),
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.one_of).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.one_of).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.any_of != to.any_of {
+        let mut change = delta(
+            "schema_any_of_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("anyOf"),
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.any_of).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.any_of).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.all_of != to.all_of {
+        let mut change = delta(
+            "schema_all_of_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("allOf"),
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.all_of).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.all_of).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.not != to.not {
+        let mut change = delta(
+            "schema_not_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("not"),
+        );
+        change.before = Some(
+            from.not
+                .as_ref()
+                .map_or_else(|| "(absent)".to_owned(), |shape| shape_json(shape)),
+        );
+        change.after = Some(
+            to.not
+                .as_ref()
+                .map_or_else(|| "(absent)".to_owned(), |shape| shape_json(shape)),
+        );
+        push_scoped(deltas, change, method, path);
+    }
+    if from.pattern_properties != to.pattern_properties {
+        let mut change = delta(
+            "schema_pattern_properties_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("patternProperties"),
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.pattern_properties).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.pattern_properties).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.prefix_items != to.prefix_items {
+        let mut change = delta(
+            "schema_prefix_items_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("prefixItems"),
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.prefix_items).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.prefix_items).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.discriminator != to.discriminator {
+        let mut change = delta(
+            "schema_discriminator_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("discriminator"),
+        );
+        change.before = Some(option_json(from.discriminator.as_ref()));
+        change.after = Some(option_json(to.discriminator.as_ref()));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.xml != to.xml {
+        let mut change = delta(
+            "schema_xml_changed",
+            FingerprintDeltaClass::Changed,
+            field_pointer("xml"),
+        );
+        change.before = Some(option_json(from.xml.as_ref()));
+        change.after = Some(option_json(to.xml.as_ref()));
+        push_scoped(deltas, change, method, path);
+    }
+    if from.unsupported != to.unsupported {
+        let mut change = delta(
+            "schema_unsupported_keyword_changed",
+            FingerprintDeltaClass::Changed,
+            pointer,
+        );
+        change.before = Some(bounded_value(
+            &serde_json::to_value(&from.unsupported).unwrap_or(Value::Null),
+        ));
+        change.after = Some(bounded_value(
+            &serde_json::to_value(&to.unsupported).unwrap_or(Value::Null),
+        ));
+        push_scoped(deltas, change, method, path);
+    }
     if from.required != to.required {
         let mut change = delta(
             "schema_required_changed",
@@ -1663,20 +2133,24 @@ fn diff_schema_shape(
         ),
         (None, None) => {}
     }
-    if from.truncated != to.truncated {
+    if from.truncated != to.truncated || from.truncated_sha256 != to.truncated_sha256 {
         let mut change = delta(
             "schema_truncated_changed",
             FingerprintDeltaClass::Changed,
             pointer,
         );
-        change.before = Some(
+        change.before = Some(format!(
+            "truncated={} sha256={}",
             from.truncated
                 .map_or_else(|| "(absent)".to_owned(), |value| value.to_string()),
-        );
-        change.after = Some(
+            from.truncated_sha256.as_deref().unwrap_or("(none)")
+        ));
+        change.after = Some(format!(
+            "truncated={} sha256={}",
             to.truncated
                 .map_or_else(|| "(absent)".to_owned(), |value| value.to_string()),
-        );
+            to.truncated_sha256.as_deref().unwrap_or("(none)")
+        ));
         push_scoped(deltas, change, method, path);
     }
 }
@@ -1977,6 +2451,260 @@ mod tests {
                 "missing {expected}: {deltas:#?}"
             );
         }
+    }
+
+    #[test]
+    fn self_referential_schema_rename_is_paired_and_refs_are_suppressed() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/nodes": { "get": {
+                "operationId": "listNodes",
+                "responses": { "200": { "description": "ok", "content": { "application/json": {
+                    "schema": { "$ref": "#/components/schemas/Node" }
+                } } } }
+            } } },
+            "components": { "schemas": {
+                "Node": {
+                    "type": "object",
+                    "required": ["children"],
+                    "properties": {
+                        "children": { "type": "array", "items": { "$ref": "#/components/schemas/Node" } }
+                    }
+                }
+            } }
+        });
+        let mut new = old.clone();
+        let schema = new["components"]["schemas"]["Node"].clone();
+        new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Node");
+        new["components"]["schemas"]["TreeNode"] = schema;
+        replace_ref(&mut new, "Node", "TreeNode");
+        let deltas = diff_fingerprints(&fingerprint(&old), &fingerprint(&new));
+        let removed = deltas
+            .iter()
+            .find(|delta| delta.kind == "schema_removed")
+            .expect("removed");
+        assert_eq!(
+            removed.likely_rename.as_ref().map(|hint| hint.to.as_str()),
+            Some("TreeNode")
+        );
+        let added = deltas
+            .iter()
+            .find(|delta| delta.kind == "schema_added")
+            .expect("added");
+        assert_eq!(
+            added.likely_rename.as_ref().map(|hint| hint.from.as_str()),
+            Some("Node")
+        );
+        assert!(
+            !deltas
+                .iter()
+                .any(|delta| delta.kind == "schema_ref_changed"),
+            "{deltas:?}"
+        );
+    }
+
+    #[test]
+    fn cascade_schema_rename_a_to_b_while_b_to_c_passes_with_hints() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/a": { "get": {
+                "operationId": "getA",
+                "responses": { "200": { "description": "ok", "content": { "application/json": {
+                    "schema": { "$ref": "#/components/schemas/A" }
+                } } } }
+            } } },
+            "components": { "schemas": {
+                "A": {
+                    "type": "object",
+                    "required": ["b"],
+                    "properties": { "b": { "$ref": "#/components/schemas/B" } }
+                },
+                "B": {
+                    "type": "object",
+                    "properties": { "value": { "type": "string" } }
+                }
+            } }
+        });
+        let mut new = old.clone();
+        let old_a = old["components"]["schemas"]["A"].clone();
+        let old_b = old["components"]["schemas"]["B"].clone();
+        new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("A");
+        let mut new_b = old_a;
+        replace_ref(&mut new_b, "B", "C");
+        new["components"]["schemas"]["B"] = new_b;
+        new["components"]["schemas"]["C"] = old_b;
+        replace_ref(&mut new, "A", "B");
+        let deltas = diff_fingerprints(&fingerprint(&old), &fingerprint(&new));
+        let removed = deltas
+            .iter()
+            .find(|delta| delta.kind == "schema_removed")
+            .expect("removed A");
+        assert_eq!(removed.before.as_deref(), Some("A"));
+        assert_eq!(
+            removed.likely_rename.as_ref().map(|hint| hint.to.as_str()),
+            Some("B")
+        );
+        let added = deltas
+            .iter()
+            .find(|delta| delta.kind == "schema_added")
+            .expect("added C");
+        assert_eq!(added.after.as_deref(), Some("C"));
+        assert_eq!(
+            added.likely_rename.as_ref().map(|hint| hint.from.as_str()),
+            Some("B")
+        );
+        assert_eq!(deltas.len(), 2, "{deltas:#?}");
+    }
+
+    #[test]
+    fn unmodeled_schema_keywords_and_path_item_refs_cannot_equate() {
+        let base = json!({
+            "type": "object",
+            "properties": {
+                "value": { "type": "string" }
+            }
+        });
+        type Mutation = fn(&mut Value);
+        let cases: Vec<(&str, Mutation, &str)> = vec![
+            (
+                "const",
+                |schema| schema["const"] = json!("new"),
+                "schema_const_changed",
+            ),
+            (
+                "oneOf",
+                |schema| schema["oneOf"] = json!([{"type": "integer"}]),
+                "schema_one_of_changed",
+            ),
+            (
+                "anyOf",
+                |schema| schema["anyOf"] = json!([{"type": "integer"}]),
+                "schema_any_of_changed",
+            ),
+            (
+                "allOf",
+                |schema| schema["allOf"] = json!([{"type": "integer"}]),
+                "schema_all_of_changed",
+            ),
+            (
+                "not",
+                |schema| schema["not"] = json!({"type": "null"}),
+                "schema_not_changed",
+            ),
+            (
+                "patternProperties",
+                |schema| schema["patternProperties"] = json!({"^x": {"type": "string"}}),
+                "schema_pattern_properties_changed",
+            ),
+            (
+                "prefixItems",
+                |schema| schema["prefixItems"] = json!([{"type": "string"}]),
+                "schema_prefix_items_changed",
+            ),
+            (
+                "discriminator",
+                |schema| schema["discriminator"] = json!({"propertyName": "kind"}),
+                "schema_discriminator_changed",
+            ),
+            (
+                "xml",
+                |schema| schema["xml"] = json!({"name": "item"}),
+                "schema_xml_changed",
+            ),
+            (
+                "unsupported",
+                |schema| schema["if"] = json!({"type": "string"}),
+                "schema_unsupported_keyword_changed",
+            ),
+        ];
+        for (name, mutate, expected_kind) in cases {
+            let mut old = base.clone();
+            if name == "const" {
+                old["const"] = json!("old");
+            }
+            let mut new = old.clone();
+            mutate(&mut new);
+            let old_doc = json!({"components": {"schemas": {"Thing": old}}});
+            let new_doc = json!({"components": {"schemas": {"Thing": new}}});
+            let deltas = diff_fingerprints(&fingerprint(&old_doc), &fingerprint(&new_doc));
+            assert!(
+                deltas.iter().any(|delta| delta.kind == expected_kind),
+                "{name}: missing {expected_kind}: {deltas:#?}"
+            );
+        }
+
+        let old = json!({
+            "openapi": "3.1.0",
+            "paths": { "/alias": { "$ref": "#/components/pathItems/A" } },
+            "components": { "pathItems": {
+                "A": { "get": { "operationId": "same", "responses": { "200": { "description": "ok" } } } },
+                "B": { "get": { "operationId": "same", "responses": { "200": { "description": "ok" } } } }
+            } }
+        });
+        let mut new = old.clone();
+        new["paths"]["/alias"]["$ref"] = json!("#/components/pathItems/B");
+        let deltas = diff_fingerprints(&fingerprint(&old), &fingerprint(&new));
+        assert!(
+            deltas
+                .iter()
+                .any(|delta| delta.kind == "path_item_ref_changed"),
+            "{deltas:#?}"
+        );
+    }
+
+    #[test]
+    fn depth_cap_truncation_digest_detects_hidden_drift() {
+        fn deep(leaf: &str) -> Value {
+            let mut schema = json!({"type": leaf});
+            for index in (0..48).rev() {
+                schema = json!({
+                    "type": "object",
+                    "properties": { format!("p{index}"): schema }
+                });
+            }
+            schema
+        }
+        let old = json!({"components": {"schemas": {"Deep": deep("string")}}});
+        let new = json!({"components": {"schemas": {"Deep": deep("integer")}}});
+        let old_fp = fingerprint(&old);
+        let new_fp = fingerprint(&new);
+        assert_ne!(old_fp, new_fp);
+        let deltas = diff_fingerprints(&old_fp, &new_fp);
+        assert!(
+            deltas.iter().any(|delta| {
+                delta.kind == "schema_nesting_limit" || delta.kind == "schema_truncated_changed"
+            }),
+            "{deltas:#?}"
+        );
+        assert!(diff_fingerprints(&old_fp, &old_fp).is_empty());
+    }
+
+    #[test]
+    fn header_names_and_media_type_parameters_normalize() {
+        let mut old = base_spec();
+        let mut new = base_spec();
+        new["paths"]["/users/{id}"]["get"]["responses"]["200"]["headers"] = json!({
+            "x-request-id": { "schema": { "type": "string" } }
+        });
+        new["paths"]["/users/{id}"]["get"]["responses"]["200"]["content"] = json!({
+            "Application/JSON; Charset=UTF-8": {
+                "schema": { "$ref": "#/components/schemas/User" }
+            }
+        });
+        old["paths"]["/users/{id}"]["get"]["responses"]["200"]["content"] = json!({
+            "application/json;charset=UTF-8": {
+                "schema": { "$ref": "#/components/schemas/User" }
+            }
+        });
+        assert_eq!(fingerprint(&old), fingerprint(&new));
     }
 
     fn replace_ref(value: &mut Value, old: &str, new: &str) {

@@ -11,7 +11,9 @@
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::core::brief::{acceptance_checklist, manifest_contains, reference_closure};
+    use crate::core::brief::{
+        acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
+    };
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -1237,6 +1239,24 @@ mod tests {
                     |value| expect_bool(value, "manifestContains output"),
                     |value| json!(value),
                 ),
+                ("Brief", "closes_cycle") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_cycle_input,
+                    |(edges, source, target)| closes_cycle(&edges, &source, &target),
+                    |value| expect_bool(value, "closesCycle output"),
+                    |value| json!(value),
+                ),
+                ("Brief", "is_backedge") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_cycle_input,
+                    |(edges, source, target)| is_backedge(&edges, &source, &target),
+                    |value| expect_bool(value, "isBackedge output"),
+                    |value| json!(value),
+                ),
 
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
@@ -1250,6 +1270,25 @@ mod tests {
             total_cases += count;
         }
         (functions.len(), total_cases)
+    }
+
+    fn parse_cycle_input(value: &Value) -> (BTreeMap<u64, Vec<u64>>, u64, u64) {
+        let object = expect_object(value, "cycle input");
+        let edge_list = parse_vec(get(object, "edges", "cycle input"), "edges", |value| {
+            let pair = expect_array(value, "cycle edge");
+            assert_eq!(pair.len(), 2, "cycle edge must have two ids");
+            (
+                expect_u64(&pair[0], "cycle edge source"),
+                expect_u64(&pair[1], "cycle edge target"),
+            )
+        });
+        let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (source, target) in edge_list {
+            edges.entry(source).or_default().push(target);
+        }
+        let source = expect_u64(get(object, "source", "cycle input"), "cycle source");
+        let target = expect_u64(get(object, "target", "cycle input"), "cycle target");
+        (edges, source, target)
     }
 
     fn parse_opt_u64_pointer(value: &Value) -> Option<u64> {
@@ -1331,18 +1370,18 @@ mod tests {
     #[test]
     fn replays_brief_oracle_vectors() {
         let (functions, cases) = replay_model("Brief", BRIEF_JSON);
-        assert_eq!((functions, cases), (3, 17));
+        assert_eq!((functions, cases), (5, 33));
     }
 
     #[test]
-    fn oracle_files_contain_all_37_function_entries_and_2566_cases() {
+    fn oracle_files_contain_all_39_function_entries_and_2582_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
             ("Probe", PROBE_JSON, 5, 734),
-            ("Brief", BRIEF_JSON, 3, 17),
+            ("Brief", BRIEF_JSON, 5, 33),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -1356,7 +1395,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 37);
-        assert_eq!(total_cases, 2566);
+        assert_eq!(total_functions, 39);
+        assert_eq!(total_cases, 2582);
     }
 }
