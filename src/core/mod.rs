@@ -8,6 +8,7 @@
 
 pub mod brief;
 pub mod citation;
+pub mod claim_scan;
 pub mod dependency;
 pub mod discovery;
 pub mod evidence;
@@ -18,3 +19,4 @@ pub mod merge;
 pub mod path_template;
 pub mod port_gate;
 pub mod probe;
+pub mod repo_scope;

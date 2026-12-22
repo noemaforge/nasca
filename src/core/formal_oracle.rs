@@ -14,6 +14,14 @@ mod tests {
     use crate::core::brief::{
         acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
     };
+    use crate::core::claim_scan::{
+        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, SourceLanguage,
+        claim_status, first_symbol_hit, source_language, summarize, symbol_scan_eligible,
+    };
+    use crate::core::repo_scope::{
+        Location, ReadScope, RepoPath, RootFacts, TrackProbe, classify, from_git, pinned_commit,
+        read_path, read_scope, scope_paths, to_git,
+    };
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -55,6 +63,8 @@ mod tests {
     const BRIEF_JSON: &str = include_str!("../../formal/oracle/Brief.json");
     const FINGERPRINT_JSON: &str = include_str!("../../formal/oracle/Fingerprint.json");
     const PORT_GATE_JSON: &str = include_str!("../../formal/oracle/PortGate.json");
+    const REPO_SCOPE_JSON: &str = include_str!("../../formal/oracle/RepoScope.json");
+    const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -938,6 +948,204 @@ mod tests {
             "failureClass": decision.failure_class.map_or(Value::Null, encode_port_failure_class),
             "exitCode": decision.exit_code,
             "passed": decision.passed,
+        })
+    }
+
+    // ---------------------------------------------------------------------
+    // RepoScope / ClaimScan model decoding and encoding
+    // ---------------------------------------------------------------------
+
+    fn parse_repo_path(value: &Value) -> RepoPath {
+        parse_vec(value, "Path", |part| expect_str(part, "path component").to_owned())
+    }
+
+    fn encode_repo_path(path: &RepoPath) -> Value {
+        json!(path)
+    }
+
+    fn encode_opt_repo_path(path: &Option<RepoPath>) -> Value {
+        path.as_ref().map_or(Value::Null, encode_repo_path)
+    }
+
+    fn parse_opt_repo_path(value: &Value) -> Option<RepoPath> {
+        (!value.is_null()).then(|| parse_repo_path(value))
+    }
+
+    fn parse_root_facts(value: &Value) -> RootFacts {
+        let object = expect_object(value, "RootFacts");
+        RootFacts {
+            git_runs: expect_bool(get(object, "gitRuns", "RootFacts"), "RootFacts.gitRuns"),
+            inside_work_tree: expect_bool(
+                get(object, "insideWorkTree", "RootFacts"),
+                "RootFacts.insideWorkTree",
+            ),
+            path_prefix: parse_repo_path(get(object, "pathPrefix", "RootFacts")),
+            track: match expect_str(get(object, "track", "RootFacts"), "RootFacts.track") {
+                "tracked" => TrackProbe::Tracked,
+                "untracked" => TrackProbe::Untracked,
+                "failed" => TrackProbe::Failed,
+                other => panic!("unknown TrackProbe {other:?}"),
+            },
+        }
+    }
+
+    fn parse_location(value: &Value) -> Location {
+        if let Some(name) = value.as_str() {
+            return match name {
+                "ownRepo" => Location::OwnRepo,
+                "noRepo" => Location::NoRepo,
+                "unavailable" => Location::Unavailable,
+                other => panic!("unknown Location {other:?}"),
+            };
+        }
+        let parts = expect_array(value, "Location");
+        assert_eq!(parts.len(), 2, "Location constructor has one field");
+        let prefix = parse_repo_path(&parts[1]);
+        match expect_str(&parts[0], "Location constructor") {
+            "trackedSubdir" => Location::TrackedSubdir(prefix),
+            "untrackedInsideRepo" => Location::UntrackedInsideRepo(prefix),
+            other => panic!("unknown Location {other:?}"),
+        }
+    }
+
+    fn encode_location(location: &Location) -> Value {
+        match location {
+            Location::OwnRepo => json!("ownRepo"),
+            Location::TrackedSubdir(prefix) => json!(["trackedSubdir", prefix]),
+            Location::UntrackedInsideRepo(prefix) => json!(["untrackedInsideRepo", prefix]),
+            Location::NoRepo => json!("noRepo"),
+            Location::Unavailable => json!("unavailable"),
+        }
+    }
+
+    fn parse_read_scope(value: &Value) -> ReadScope {
+        if let Some(name) = value.as_str() {
+            return match name {
+                "refuseUntracked" => ReadScope::RefuseUntracked,
+                "noRepository" => ReadScope::NoRepository,
+                other => panic!("unknown ReadScope {other:?}"),
+            };
+        }
+        let parts = expect_array(value, "ReadScope");
+        assert_eq!(expect_str(&parts[0], "ReadScope constructor"), "scoped");
+        ReadScope::Scoped(parse_repo_path(&parts[1]))
+    }
+
+    fn encode_read_scope(scope: &ReadScope) -> Value {
+        match scope {
+            ReadScope::Scoped(prefix) => json!(["scoped", prefix]),
+            ReadScope::RefuseUntracked => json!("refuseUntracked"),
+            ReadScope::NoRepository => json!("noRepository"),
+        }
+    }
+
+    fn parse_prefix_path(value: &Value, what: &str) -> (RepoPath, RepoPath) {
+        let object = expect_object(value, what);
+        (
+            parse_repo_path(get(object, "pathPrefix", what)),
+            parse_repo_path(get(object, "path", what)),
+        )
+    }
+
+    fn parse_query_mode(value: &Value) -> QueryMode {
+        match expect_str(value, "QueryMode") {
+            "file" => QueryMode::File,
+            "changed" => QueryMode::Changed,
+            other => panic!("unknown QueryMode {other:?}"),
+        }
+    }
+
+    fn parse_claim_facts(value: &Value) -> ClaimFacts {
+        let object = expect_object(value, "ClaimFacts");
+        ClaimFacts {
+            passes_filter: expect_bool(
+                get(object, "passesFilter", "ClaimFacts"),
+                "ClaimFacts.passesFilter",
+            ),
+            rev_comparable: expect_bool(
+                get(object, "revComparable", "ClaimFacts"),
+                "ClaimFacts.revComparable",
+            ),
+            direct: expect_bool(get(object, "direct", "ClaimFacts"), "ClaimFacts.direct"),
+            nearby: expect_bool(get(object, "nearby", "ClaimFacts"), "ClaimFacts.nearby"),
+        }
+    }
+
+    fn claim_status_name(status: ClaimStatus) -> &'static str {
+        match status {
+            ClaimStatus::Filtered => "filtered",
+            ClaimStatus::Matched => "matched",
+            ClaimStatus::NotComparable => "notComparable",
+            ClaimStatus::Direct => "direct",
+            ClaimStatus::Nearby => "nearby",
+            ClaimStatus::Unchanged => "unchanged",
+        }
+    }
+
+    fn parse_claim_status(value: &Value) -> ClaimStatus {
+        match expect_str(value, "ClaimStatus") {
+            "filtered" => ClaimStatus::Filtered,
+            "matched" => ClaimStatus::Matched,
+            "notComparable" => ClaimStatus::NotComparable,
+            "direct" => ClaimStatus::Direct,
+            "nearby" => ClaimStatus::Nearby,
+            "unchanged" => ClaimStatus::Unchanged,
+            other => panic!("unknown ClaimStatus {other:?}"),
+        }
+    }
+
+    fn encode_claim_summary(summary: &ClaimSummary) -> Value {
+        json!({
+            "checked": summary.checked,
+            "matched": summary.matched,
+            "direct": summary.direct,
+            "nearby": summary.nearby,
+            "notComparable": summary.not_comparable,
+            "unchanged": summary.unchanged,
+            "filtered": summary.filtered,
+        })
+    }
+
+    fn parse_claim_summary(value: &Value) -> ClaimSummary {
+        let object = expect_object(value, "Summary");
+        let count = |key: &str| {
+            usize::try_from(expect_u64(get(object, key, "Summary"), key)).expect("count fits")
+        };
+        ClaimSummary {
+            checked: count("checked"),
+            matched: count("matched"),
+            direct: count("direct"),
+            nearby: count("nearby"),
+            not_comparable: count("notComparable"),
+            unchanged: count("unchanged"),
+            filtered: count("filtered"),
+        }
+    }
+
+    fn source_language_name(language: SourceLanguage) -> &'static str {
+        match language {
+            SourceLanguage::Rust => "rust",
+            SourceLanguage::JavaScript => "javaScript",
+            SourceLanguage::Go => "go",
+            SourceLanguage::Python => "python",
+        }
+    }
+
+    fn parse_opt_string(value: &Value) -> Option<String> {
+        (!value.is_null()).then(|| expect_str(value, "Option String").to_owned())
+    }
+
+    fn parse_scan_entries(value: &Value) -> Vec<ScanEntry<u64>> {
+        parse_vec(value, "ScanEntry list", |entry| {
+            let object = expect_object(entry, "ScanEntry");
+            ScanEntry {
+                path: expect_u64(get(object, "path", "ScanEntry"), "ScanEntry.path"),
+                extension: parse_opt_string(get(object, "extension", "ScanEntry")),
+                symbol_in_code: expect_bool(
+                    get(object, "symbolInCode", "ScanEntry"),
+                    "ScanEntry.symbolInCode",
+                ),
+            }
         })
     }
 
@@ -1826,6 +2034,173 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // RepoScope
+                ("RepoScope", "classify") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_root_facts,
+                    |facts| classify(&facts),
+                    parse_location,
+                    encode_location,
+                ),
+                ("RepoScope", "pinned_commit") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "pinnedCommit input");
+                        (
+                            parse_location(get(object, "location", "pinnedCommit input")),
+                            parse_opt_u64(
+                                get(object, "head", "pinnedCommit input"),
+                                "pinnedCommit.head",
+                            ),
+                        )
+                    },
+                    |(location, head)| pinned_commit(&location, head),
+                    |value| parse_opt_u64(value, "pinnedCommit output"),
+                    |value| json!(value),
+                ),
+                ("RepoScope", "read_scope") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_location,
+                    |location| read_scope(&location),
+                    parse_read_scope,
+                    encode_read_scope,
+                ),
+                ("RepoScope", "to_git") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| parse_prefix_path(value, "toGit input"),
+                    |(prefix, path)| to_git(&prefix, &path),
+                    parse_repo_path,
+                    encode_repo_path,
+                ),
+                ("RepoScope", "from_git") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| parse_prefix_path(value, "fromGit input"),
+                    |(prefix, path)| from_git(&prefix, &path),
+                    parse_opt_repo_path,
+                    encode_opt_repo_path,
+                ),
+                ("RepoScope", "scope_paths") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "scopePaths input");
+                        (
+                            parse_repo_path(get(object, "pathPrefix", "scopePaths input")),
+                            parse_vec(
+                                get(object, "paths", "scopePaths input"),
+                                "scopePaths.paths",
+                                parse_repo_path,
+                            ),
+                        )
+                    },
+                    |(prefix, paths)| scope_paths(&prefix, &paths),
+                    |value| parse_vec(value, "scopePaths output", parse_repo_path),
+                    |paths| json!(paths),
+                ),
+                ("RepoScope", "read_path") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "readPath input");
+                        (
+                            parse_location(get(object, "location", "readPath input")),
+                            parse_repo_path(get(object, "path", "readPath input")),
+                        )
+                    },
+                    |(location, path)| read_path(&location, &path),
+                    parse_opt_repo_path,
+                    encode_opt_repo_path,
+                ),
+
+                // ClaimScan
+                ("ClaimScan", "claim_status") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "claimStatus input");
+                        (
+                            parse_query_mode(get(object, "mode", "claimStatus input")),
+                            parse_claim_facts(get(object, "claim", "claimStatus input")),
+                        )
+                    },
+                    |(mode, claim)| claim_status(mode, claim),
+                    parse_claim_status,
+                    |status| json!(claim_status_name(*status)),
+                ),
+                ("ClaimScan", "summarize") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "summarize input");
+                        (
+                            parse_query_mode(get(object, "mode", "summarize input")),
+                            parse_vec(
+                                get(object, "claims", "summarize input"),
+                                "summarize.claims",
+                                parse_claim_facts,
+                            ),
+                        )
+                    },
+                    |(mode, claims)| summarize(mode, &claims),
+                    parse_claim_summary,
+                    encode_claim_summary,
+                ),
+                ("ClaimScan", "source_language") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_opt_string,
+                    |extension| source_language(extension.as_deref()),
+                    |value| {
+                        (!value.is_null()).then(|| {
+                            match expect_str(value, "SourceLanguage") {
+                                "rust" => SourceLanguage::Rust,
+                                "javaScript" => SourceLanguage::JavaScript,
+                                "go" => SourceLanguage::Go,
+                                "python" => SourceLanguage::Python,
+                                other => panic!("unknown SourceLanguage {other:?}"),
+                            }
+                        })
+                    },
+                    |language| {
+                        language.map_or(Value::Null, |language| {
+                            json!(source_language_name(language))
+                        })
+                    },
+                ),
+                ("ClaimScan", "symbol_scan_eligible") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_opt_string,
+                    |extension| symbol_scan_eligible(extension.as_deref()),
+                    |value| expect_bool(value, "symbolScanEligible output"),
+                    |value| json!(value),
+                ),
+                ("ClaimScan", "first_symbol_hit") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_scan_entries,
+                    |entries| first_symbol_hit(&entries),
+                    |value| parse_opt_u64(value, "firstSymbolHit output"),
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -1954,7 +2329,19 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_52_function_entries_and_2831_cases() {
+    fn replays_repo_scope_oracle_vectors() {
+        let (functions, cases) = replay_model("RepoScope", REPO_SCOPE_JSON);
+        assert_eq!((functions, cases), (7, 157));
+    }
+
+    #[test]
+    fn replays_claim_scan_oracle_vectors() {
+        let (functions, cases) = replay_model("ClaimScan", CLAIM_SCAN_JSON);
+        assert_eq!((functions, cases), (5, 98));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_64_function_entries_and_3086_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -1964,6 +2351,8 @@ mod tests {
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 7, 113),
+            ("RepoScope", REPO_SCOPE_JSON, 7, 157),
+            ("ClaimScan", CLAIM_SCAN_JSON, 5, 98),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -1977,7 +2366,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 52);
-        assert_eq!(total_cases, 2831);
+        assert_eq!(total_functions, 64);
+        assert_eq!(total_cases, 3086);
     }
 }
