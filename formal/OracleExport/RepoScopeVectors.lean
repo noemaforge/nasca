@@ -54,6 +54,7 @@ def locationJson : Location → Json
 def targetJson : ReadTarget → Json
   | .workTree => toJson "workTree"
   | .revision hasRoot => arr [toJson "revision", toJson hasRoot]
+  | .diff a b => arr [toJson "diff", toJson a, toJson b]
 
 def refusalName : Refusal → String
   | .ignored => "ignored"
@@ -73,7 +74,10 @@ def factPrefixSamples : List (Option Path) := none :: prefixSamples.map some
 
 def allTracks : List TrackProbe := [.tracked, .gitlink, .untracked, .failed]
 
-def allTargets : List ReadTarget := [.workTree, .revision false, .revision true]
+def allTargets : List ReadTarget := [
+  .workTree, .revision false, .revision true,
+  .diff false false, .diff true false, .diff false true, .diff true true
+]
 
 def factSamples : List RootFacts :=
   [false, true].flatMap fun gitRuns =>
@@ -120,7 +124,7 @@ def vectors : Vectors := {
   notes := [
     encodingNote,
     "Path is an array of component strings. RootFacts is {\"gitRuns\": Bool, \"insideWorkTree\": Bool, \"pathPrefix\": null or Path, \"track\": \"tracked\"|\"gitlink\"|\"untracked\"|\"failed\", \"ignored\": Bool}.",
-    "Location is \"ownRepo\" | [\"trackedSubdir\"|\"unindexedSubdir\"|\"ignoredInsideRepo\"|\"uninitializedSubmodule\"|\"trackingUnknown\", Path] | \"noRepo\" | \"gitUnavailable\". ReadTarget is \"workTree\" | [\"revision\", Bool]. ReadScope is [\"scoped\", Path] | [\"refuse\", \"ignored\"|\"notInIndex\"|\"absentFromRevision\"|\"uninitializedSubmodule\"|\"trackingUnknown\"] | \"noRepository\".",
+    "Location is \"ownRepo\" | [\"trackedSubdir\"|\"unindexedSubdir\"|\"ignoredInsideRepo\"|\"uninitializedSubmodule\"|\"trackingUnknown\", Path] | \"noRepo\" | \"gitUnavailable\". ReadTarget is \"workTree\" | [\"revision\", Bool] | [\"diff\", Bool, Bool]. ReadScope is [\"scoped\", Path] | [\"refuse\", \"ignored\"|\"notInIndex\"|\"absentFromRevision\"|\"uninitializedSubmodule\"|\"trackingUnknown\"] | \"noRepository\".",
     "classify input: RootFacts; output: Location. pinnedCommit input: {\"location\": Location, \"head\": null or Nat}; output: null or Nat. readScope input: {\"location\": Location, \"target\": ReadTarget}; output: ReadScope.",
     "toGit/fromGit input: {\"pathPrefix\": Path, \"path\": Path}; output: Path / null or Path. scopePaths input: {\"pathPrefix\": Path, \"paths\": [Path]}; output: [Path]. readPath input: {\"location\": Location, \"target\": ReadTarget, \"path\": Path}; output: null or Path."
   ]

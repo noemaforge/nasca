@@ -30,8 +30,9 @@ coarse, and this revision widens them:
   (`verify-citations --rev <old>`, `citations --changed <old>..HEAD`) was
   refused once the subtree had been moved or removed. A root that is not in
   the index and not ignored is now `unindexedSubdir`: it is read at a revision
-  whose tree contains it, and refused at any other revision and for
-  work-tree reads. An ignored root is still refused everywhere.
+  whose tree contains it (and diffed between two revisions when either
+  contains it), and refused at any other revision and for work-tree reads.
+  An ignored root is still refused everywhere.
 
 ## Abstractions
 
@@ -44,9 +45,10 @@ coarse, and this revision widens them:
   a gitlink exactly at the root, no entry, or a failure); and, for a root
   with no index entry, whether it is ignored (`git check-ignore -q -- .`;
   Rust counts a failed answer as ignored).
-* A read is either of the work tree (and index) or of one revision; for a
-  revision, Rust supplies whether that revision's tree has a directory at the
-  prefix (`git cat-file -t <commit>:<prefix>`). Rust asks this only for an
+* A read is of the work tree (and index), of one revision, or of a diff
+  between two revisions; for a revision, Rust supplies whether that
+  revision's tree has a directory at the prefix
+  (`git cat-file -t <commit>:<prefix>`). Rust asks this only for an
   `unindexedSubdir` root, the one location whose decision depends on it
   (`target_matters_only_for_unindexed`).
 * Paths are lists of components (`Path := List String`). Git paths are
@@ -153,6 +155,11 @@ inductive ReadTarget
   | workTree
   /-- One revision; `hasRoot`: its tree has a directory at the prefix. -/
   | revision (hasRoot : Bool)
+  /-- A diff between two revisions (`citations --changed A..B`, `changes
+  --from A --to B`); whether each side's tree has a directory at the prefix.
+  A diff in which only one side has the root is meaningful: the subtree was
+  added or removed between them. -/
+  | diff (fromHasRoot toHasRoot : Bool)
   deriving DecidableEq, Repr
 
 /-- Why a read is refused (`repo_root_untracked`, or `repo_root_unknown` for
@@ -182,6 +189,7 @@ def readScope : Location → ReadTarget → ReadScope
   | .trackedSubdir pre, _ => .scoped pre
   | .unindexedSubdir pre, .revision true => .scoped pre
   | .unindexedSubdir _, .revision false => .refuse .absentFromRevision
+  | .unindexedSubdir pre, .diff a b => if a || b then .scoped pre else .refuse .absentFromRevision
   | .unindexedSubdir _, .workTree => .refuse .notInIndex
   | .ignoredInsideRepo _, _ => .refuse .ignored
   | .uninitializedSubmodule _, _ => .refuse .uninitializedSubmodule
@@ -304,7 +312,7 @@ theorem readScope_scoped_prefix (facts : RootFacts) (target : ReadTarget) (pre :
     facts.pathPrefix = some pre := by
   rcases facts with ⟨gitRuns, inside, factPre, track, ignored⟩
   rcases factPre with _ | _ | ⟨a, rest⟩ <;> cases gitRuns <;> cases inside <;>
-    cases track <;> cases ignored <;> rcases target with _ | ⟨_ | _⟩ <;>
+    cases track <;> cases ignored <;> rcases target with _ | ⟨_ | _⟩ | ⟨_ | _, _ | _⟩ <;>
     simp [classify, readScope] at h ⊢ <;> simp_all
 
 /-! ## Public theorems -/
@@ -359,7 +367,7 @@ theorem no_repository_only_outside_work_tree (facts : RootFacts) (target : ReadT
   rcases facts with ⟨gitRuns, inside, pre, track, ignored⟩
   cases gitRuns <;> cases inside <;> simp [classify] at h ⊢
   rcases pre with _ | _ | ⟨a, rest⟩ <;> cases track <;> cases ignored <;>
-    rcases target with _ | ⟨_ | _⟩ <;> simp [readScope] at h
+    rcases target with _ | ⟨_ | _⟩ | ⟨_ | _, _ | _⟩ <;> simp [readScope] at h
 
 /-- Review finding F1, the lab case: a work tree encloses the root but the
 index cannot be read (`ls-files` exits 128). Nothing is pinned and every
@@ -418,23 +426,20 @@ theorem untracked_copy_never_pins_outer_head (facts : RootFacts) (outerHead : Na
 
 /-- Review finding F7: a root that is not in today's index and not ignored
 (a subtree moved or removed since) is read exactly at the revisions whose
-tree contains it, under its own prefix, and refused for the work tree and
-for any revision that lacks it. -/
+tree contains it, and diffed exactly between revisions at least one of
+which contains it, always under its own prefix; it is refused for the work
+tree and for revisions that lack it. -/
 theorem unindexed_reads_only_revisions_with_root (facts : RootFacts) (pre : Path)
     (h : classify facts = .unindexedSubdir pre) (target : ReadTarget) :
-    (readScope (classify facts) target = .scoped pre ↔ target = .revision true) ∧
+    (readScope (classify facts) target = .scoped pre ↔
+        (target = .revision true ∨ ∃ a b, target = .diff a b ∧ (a || b) = true)) ∧
       (∀ pre', readScope (classify facts) target = .scoped pre' → pre' = pre) ∧
       pinnedCommit (classify facts) none = none := by
   rw [h]
   refine ⟨?_, ?_, rfl⟩
-  · cases target with
-    | workTree => simp [readScope]
-    | revision hasRoot => cases hasRoot <;> simp [readScope]
+  · rcases target with _ | ⟨_ | _⟩ | ⟨_ | _, _ | _⟩ <;> simp [readScope]
   · intro pre' hscope
-    cases target with
-    | workTree => simp [readScope] at hscope
-    | revision hasRoot =>
-      cases hasRoot <;> simp [readScope] at hscope
+    rcases target with _ | ⟨_ | _⟩ | ⟨_ | _, _ | _⟩ <;> simp [readScope] at hscope <;>
       exact hscope.symm
 
 /-- Review finding F8: an uninitialised submodule directory (a gitlink at the
@@ -461,7 +466,7 @@ target is refused. -/
 theorem revision_with_root_most_permissive (location : Location) (target : ReadTarget)
     (pre : Path) (h : readScope location target = .scoped pre) :
     readScope location (.revision true) = .scoped pre := by
-  cases location <;> rcases target with _ | ⟨_ | _⟩ <;> simp [readScope] at h ⊢ <;> exact h
+  cases location <;> rcases target with _ | ⟨_ | _⟩ | ⟨_ | _, _ | _⟩ <;> simp [readScope] at h ⊢ <;> exact h
 
 /-- The target decides nothing except for an unindexed root, so Rust asks
 whether a revision contains the root only for that location. -/
