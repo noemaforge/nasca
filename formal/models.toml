@@ -90,16 +90,31 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RepoScope.lean"
-read_against = "0260553f0f00"
-read_digest = "v1:sha256:ca75197adfbfd6dd3cd60b160f7c9f2c42337fbea8f864317eaf46a8a98a876f"
+read_against = "78de83743798"
+read_digest = "v1:sha256:52a6647f61ca916bde959d937fd36e6062423336a6c2beb2bdc1bf4f450cbab7"
+# The pure decisions, and the Rust that gathers the git facts they decide on
+# (`root_facts`, `track_probe`) and applies them (`GitRepo`: `for_root`,
+# `admit_*`, `to_git_path`). `readPath` is the model's composition of
+# `readScope` and `toGit`; production performs it in those two steps, so
+# `repo_scope::read_path` itself is exercised by the oracle replay only.
 rust = [
   "src/core/repo_scope.rs",
+  "src/io/git_repo.rs#root_facts",
+  "src/io/git_repo.rs#track_probe",
+  "src/io/git_repo.rs#GitRepo",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/ClaimScan.lean"
-read_against = "0260553f0f00"
-read_digest = "v1:sha256:91e735692f27fe25384e4f473ea4b3370db08b4ede1ee56f51f5fc9249747021"
+read_against = "78de83743798"
+read_digest = "v1:sha256:291d3dc52192ad2a65b13dda300f8344b806310753f489161fff2f610c2fbe53"
+# `symbol_scan_eligible` is called by production
+# (`PendingRepoSymbol::may_hit`). `first_symbol_hit` is the per-symbol
+# specification: `verify-citations` resolves every pending symbol in one
+# streaming pass over the tree (each blob read and lexed at most once), which
+# for each symbol stops at the first eligible file, in tree order, whose code
+# contains it; `first_symbol_hit` itself is exercised by the oracle replay.
 rust = [
   "src/core/claim_scan.rs",
+  "src/verify_citations.rs#PendingRepoSymbol",
 ]

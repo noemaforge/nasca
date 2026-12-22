@@ -106,13 +106,15 @@ T2.7 decoder must map:
   4 flag combos including rename), `decideGate` (all 8 priority/exit-signal
   triples), and `gatePass` (25 full-gate cases covering every semantics-table
   row).
-- **RepoScope**: `classify` (every git-runs x inside x 3 prefixes x track
-  probe), `pinnedCommit` / `readScope` (every location shape, with and without
-  a `HEAD`), `toGit` / `fromGit` (prefixes x paths including a `svc`/`svcx`
-  sibling, the prefix itself and the empty path), `scopePaths`, and
-  `readPath`.
+- **RepoScope**: `classify` (every git-runs x inside x unknown/empty/two
+  prefixes x 4 track probes x ignored), `pinnedCommit` (every location
+  shape, with and without a `HEAD`), `readScope` (every location x all 7 read
+  targets: working tree, revision with/without the root, and the four diff
+  combinations), `toGit` / `fromGit` (prefixes x paths including a
+  `svc`/`svcx` sibling, the prefix itself and the empty path), `scopePaths`,
+  and `readPath`.
 - **ClaimScan**: `claimStatus` (both modes x all 16 claim-fact
-  combinations), `summarize` (representative claim lists), `sourceLanguage` /
-  `symbolScanEligible` (every lexer extension plus prose, data, other
-  languages, upper case and none), and `firstSymbolHit` (markdown-only,
+  combinations), `summarize` (representative claim lists),
+  `symbolScanEligible` (lexer languages, other languages, every prose/data
+  extension, none, with and without cited extensions), and `firstSymbolHit` (markdown-only,
   prose-before-source, ineligible-only and multi-hit scans).

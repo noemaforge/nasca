@@ -76,7 +76,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(177 in total), including all supporting lemmas, and
+(190 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -166,21 +166,30 @@ audit or uses an axiom outside Lean's standard set.
 
 ### `RepoScope.lean` (`src/core/repo_scope.rs`)
 
-Written before the Rust it describes (issue #153). Rust asks git whether it
-runs, whether a work tree encloses the root, the root's prefix, and whether
-the enclosing index tracks anything under it; the model decides the rest.
+Written before the Rust it describes (issue #153), and widened before the
+Rust again after the PR #175 review. Rust asks git whether it runs, whether a
+work tree encloses the root, the root's prefix (or that it could not read
+one), what the enclosing index has under the root (a regular entry, a
+gitlink at the root, nothing, or a failed probe) and whether the root is
+ignored; the model decides the location, what each read target (working
+tree, a revision with or without the root, a diff) may read, and the
+refusal.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `classify_total` | Every root is exactly one of own repository, tracked subdirectory (non-empty prefix), untracked inside a repository (non-empty prefix), no repository, or unavailable. |
+| `classify_total` | Every root is exactly one of own repository, tracked subdirectory, unindexed, ignored, uninitialized submodule or tracking unknown (each with a non-empty prefix, or unknown), no repository, or unavailable. |
 | `own_repo_empty_prefix` | An own repository has an empty prefix and is read with paths as given. |
-| `untracked_never_pins` / `untracked_never_reads` | An untracked or ignored root never pins a commit and never reads the enclosing repository, whatever `HEAD` git reports. |
+| `never_reads_unprefixed_inside_work_tree` / `no_repository_only_outside_work_tree` | Review F1: inside a work tree every admitted read applies the prefix git reported; an unreadable index or prefix is never treated as "no repository" (which read the enclosing repository unprefixed). |
+| `tracking_unknown_never_reads` / `ignored_never_reads` | A root whose tracking cannot be read, or that is ignored, never reads the enclosing repository, for any target. |
+| `unindexed_reads_only_revisions_with_root` | Review F7: a root that left the index (not ignored) is read only at revisions, or diffs, where at least one side has it; never the working tree. |
+| `uninitialized_submodule_refused` | Review F8: a gitlink at the root is refused for every target, never read as a superproject subdirectory. |
+| `revision_with_root_most_permissive` / `target_matters_only_for_unindexed` | Any target a location admits, a revision that has the root admits too; only unindexed roots depend on the target. |
 | `untracked_copy_never_pins_outer_head` | Issue #153 `init`: a copy inside another repository that tracks nothing under it pins nothing although git, run from the copy, reports the outer `HEAD`. |
 | `pinned_only_if_tracked` | A pinned commit always comes from an own repository or a tracked subdirectory. |
 | `subdir_claim_read_under_prefix` | Issue #153 `verify-citations`/`citations --changed`: in a tracked subdirectory a claim path is read under the prefix, never at the top level. |
 | `path_round_trip` / `fromGit_rejects_outside` | Root-relative paths round-trip through the repository spelling; repository paths outside the prefix are rejected. |
 | `scope_paths_inside` / `scope_paths_complete` | A scan or diff restricted to the root reports exactly the non-empty paths git listed under the prefix, each translated back, and nothing outside the workspace. |
-| Supporting lemmas (`fromGit_toGit`, `toGit_of_fromGit`, `fromGit_some_iff`, `fromGit_eq_none_iff`, `toGit_ne_self`, `classify_ownRepo_iff`, `classify_trackedSubdir_iff`) | Path-translation inverses and classification characterizations used above; all are audited. |
+| Supporting lemmas (`fromGit_toGit`, `toGit_of_fromGit`, `fromGit_some_iff`, `fromGit_eq_none_iff`, `toGit_ne_self`, `classify_ownRepo_iff`, `classify_trackedSubdir_iff`, `classify_inside`, `readScope_scoped_prefix`) | Path-translation inverses and classification characterizations used above; all are audited. |
 
 ### `ClaimScan.lean` (`src/core/claim_scan.rs`)
 
@@ -189,8 +198,10 @@ the enclosing index tracks anything under it; the model decides the rest.
 | `summary_conservation` | `citations --claims`: every claim is counted once, and `checked = matched + not_comparable + unchanged + filtered`. |
 | `filtered_never_unchanged` / `filtered_changed_claim_not_unchanged` | A claim excluded by `--file`/`--lines` is `filtered`, never `unchanged`, even when its lines changed (the old count's bug). |
 | `unchanged_means_considered` / `file_mode_no_unchanged` | `unchanged` means considered in `--changed` mode, comparable, with no overlap; a `--file` query has none. |
-| `symbol_hit_is_source` / `nonsource_never_hits` | A repository-wide `elsewhere_in_repo` hit is always a source-language file containing the symbol; ineligible files never affect the result. |
-| `prose_not_eligible` / `markdown_only_occurrence_is_absent` | Markdown, text and extensionless files are never eligible: a symbol only in `README.md` prose is `absent`. |
+| `filtered_ignores_rev` | Review F12: a claim excluded by `--file`/`--lines` is `filtered` whether or not its `rev` resolves, so its `rev` is never resolved. |
+| `symbol_hit_is_eligible` / `ineligible_never_hits` | A repository-wide `elsewhere_in_repo` hit is always an eligible file containing the symbol; ineligible files never affect the result. |
+| `prose_never_eligible` / `prose_not_eligible` / `markdown_only_occurrence_is_absent` | Prose/data extensions (unless cited in the query) and extensionless files are never eligible: a symbol only in `README.md` prose is `absent`. |
+| `other_languages_eligible` / `java_sibling_is_found` / `cited_extension_eligible` | Review F6: any extension outside the prose/data denylist is searched (a symbol moved to a Java sibling is found), and so is the cited file's own extension. |
 | Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`) | Fold invariants and hit membership used above; all are audited. |
 
 ## Model boundaries

@@ -82,15 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subdirectory reads the enclosing repository's commits under its prefix,
   restricts tree scans, rename maps, diffs and status to that subtree, and
   reports root-relative paths; a root the enclosing repository does not
-  track (decided from the index with `git ls-files --error-unmatch -- .`)
-  never pins or reads it: `init` pins nothing and warns, `doctor` warns, and
+  track (decided from the index) never pins it or reads its working tree: `init` pins nothing and warns, `doctor` warns, and
   commit-reading commands fail with the new error code `repo_root_untracked`
   (exit `2` for `verify-citations`/`citations --claims`, `1` elsewhere).
   `init`/`nasca_init` report the classification as `git_location`.
   `refresh` and `changes` (both modes) now work from a tracked
   subdirectory instead of failing or reading the wrong paths. The decisions
   are modelled first in `formal/NascaProofs/RepoScope.lean` (theorems
-  including `untracked_never_pins`, `untracked_copy_never_pins_outer_head`,
+  including `untracked_copy_never_pins_outer_head`, `pinned_only_if_tracked`,
   `subdir_claim_read_under_prefix`, `path_round_trip`,
   `scope_paths_inside`) and mirrored by `src/core/repo_scope.rs` with oracle
   replay.
@@ -100,17 +99,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `unchanged` (even when their lines changed), and `unchanged` is
   `0` for a `--file` query (`ClaimScan.lean`, `summary_conservation`,
   `filtered_never_unchanged`).
-- The `verify-citations` repository-wide symbol scan reports
-  `elsewhere_in_repo` only from source files the anchor lexer understands
-  (`.rs`, JavaScript/TypeScript, `.go`, `.py`/`.pyi`); markdown, text, data
-  files and unknown extensions never count, so a symbol mentioned only in
-  `README.md` prose is `absent` (`ClaimScan.lean`, `nonsource_never_hits`).
+- The `verify-citations` repository-wide symbol scan never reports
+  `elsewhere_in_repo` from prose or data files (markdown, text, JSON, YAML,
+  ... unless the cited file has that extension) or extensionless files, so a
+  symbol mentioned only in `README.md` prose is `absent` (`ClaimScan.lean`,
+  `prose_never_eligible`).
 - Security: working-tree git reads (`git diff <rev>` for `refresh` and the
   `verify`/`assemble` touched-file optimization, `git status` for `changes`,
-  and `git worktree add` for `changes` assembly mode) ran
+  and the `changes` assembly checkout) ran
   repository-configured clean/smudge filters, i.e. commands from an
   untrusted repository's `.git/config` and `.gitattributes`. They now run
   with filters neutralized, as `doctor` already did.
+- Review of the issue #153 fix (PR #175), modelled first in `RepoScope.lean`
+  and `ClaimScan.lean`:
+  - A work tree whose index (or prefix) git cannot read is refused with the
+    new code `repo_root_unknown`; it used to fall back to "no repository"
+    and read the enclosing repository's top level unprefixed
+    (`never_reads_unprefixed_inside_work_tree`).
+  - "Untracked" is split by why: an `ignored` root is never read; an
+    `unindexed` root (removed from the index, files moved away) is read at
+    revisions and diffs that contain it, so `verify-citations --rev <old>`
+    and `citations --changed <old>..HEAD` work after a service moves
+    (`unindexed_reads_only_revisions_with_root`); an
+    `uninitialized_submodule` root is refused with a
+    `git submodule update --init` hint instead of being read as a
+    superproject subdirectory (`uninitialized_submodule_refused`).
+  - `refresh` reports a refused root before a missing base, and refusals
+    name the canonical root instead of `.`.
+  - `verify-citations` symbol scan: eligibility is now a case-insensitive
+    denylist of prose/data extensions, plus the cited file's own extension,
+    so a symbol moved to a Java, Kotlin, C#, Ruby, ... sibling is found
+    (`other_languages_eligible`, `prose_never_eligible`).
+  - `citations --claims`: a claim excluded by `--file`/`--lines` no longer
+    has its `rev` resolved, so a bad `rev` there does not abort the query
+    (`filtered_ignores_rev`).
+  - Security: filter drivers whose names contain `=` escaped the `-c`
+    override; drivers are now listed with `git config -z` and overridden
+    through `GIT_CONFIG_COUNT`, with `required=false`. A submodule's own
+    filters no longer run during the superproject's diff/status
+    (`--ignore-submodules=all`). `changes` assembly mode no longer creates
+    linked worktrees (whose `includeIf gitdir:**/worktrees/**` config could
+    enable a smudge filter); it exports only the root's subtree with
+    `ls-tree` + `cat-file --batch`, and refuses a `.scratch` symbolic link.
+    Every git call also sets `--no-pager`, `protocol.allow=never`,
+    `submodule.recurse=false` and `GIT_NO_LAZY_FETCH=1`.
+  - A globally installed LFS-style `process` + `required` driver no longer
+    makes `refresh`/`changes` fail; LFS files read as their pointer text.
+    `refresh` reports git failures as `git_error` with git's stderr instead
+    of `invalid_git_ref`.
 - Inherited `GIT_LITERAL_PATHSPECS`/`GIT_GLOB_PATHSPECS`/
   `GIT_NOGLOB_PATHSPECS`/`GIT_ICASE_PATHSPECS` no longer change how Nasca's
   literal path arguments are matched (a glob mode combined with

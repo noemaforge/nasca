@@ -62,11 +62,16 @@ order:
 1. `nasca_init` if any tool reports `workspace_not_initialized`. Check its
    `git_location`: a monorepo service is `subdirectory` (commits come from the
    enclosing repository; every `file` you cite stays relative to the
-   configured root). `untracked` means the root sits inside another
-   repository that does not track it (a scratch copy): no commit is pinned and
+   configured root). `ignored` means the root sits inside another
+   repository that ignores it (a scratch copy): no commit is pinned and
    commit-reading tools fail with `repo_root_untracked`, so tell the user to
    run `git init` there or point the server at a tracked directory rather than
-   working around it.
+   working around it. `unindexed` (nothing under the root in the index, not
+   ignored) can still be read at revisions that contain it, never the working
+   tree. `uninitialized_submodule` needs `git submodule update --init` in the
+   superproject; `tracking_unknown` (`repo_root_unknown`: git cannot read the
+   index) needs the repository repaired. Never work around a refusal by
+   citing paths from the enclosing repository.
 2. `nasca_discover` with `{"include": [...]}` (empty list scans everything).
 3. Loop on `nasca_next` (optional `lease_secs`, default 300, range
    1..=86400): claim schema tasks before route tasks; read the self-contained
