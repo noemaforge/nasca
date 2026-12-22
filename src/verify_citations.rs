@@ -109,7 +109,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::citation::{DropReason, SourceKind, VerifyResult, verify_element};
-use crate::core::claim_scan::symbol_scan_eligible;
+use crate::core::claim_scan::{normalized_extension, symbol_scan_eligible};
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
@@ -117,7 +117,7 @@ use crate::io::citation_reader::{
     normalized_snippet_lines, relocate_citation_content_with_options,
     verify_citation_content_with_options, verify_citation_location_with_options,
 };
-use crate::io::git_repo::{GitRepo, UntrackedRoot};
+use crate::io::git_repo::{GitRepo, RootRefused};
 
 /// Report mode tag emitted in JSON.
 pub const MODE: &str = "verify_citations";
@@ -330,7 +330,7 @@ pub enum VerifyCitationsError {
     },
     /// The root is inside a git work tree that tracks nothing under it
     /// (issue #153); its commits are never read for this root.
-    RepoRootUntracked(UntrackedRoot),
+    RepoRootUntracked(RootRefused),
     /// A git subprocess failed after input validation.
     Git {
         /// What was being run.
@@ -351,7 +351,7 @@ impl VerifyCitationsError {
             | Self::InvalidPath { .. }
             | Self::InvalidQuery { .. } => "invalid_input",
             Self::InvalidGitRef { .. } => "invalid_git_ref",
-            Self::RepoRootUntracked(_) => "repo_root_untracked",
+            Self::RepoRootUntracked(err) => err.code(),
             Self::Git { .. } => "git_error",
         }
     }
@@ -786,6 +786,24 @@ struct PendingRepoSymbol {
     cited_files: BTreeSet<String>,
     /// `(result index, symbol index)` positions awaiting this repo scan.
     positions: Vec<(usize, usize)>,
+}
+
+impl PendingRepoSymbol {
+    /// Whether the repository-wide scan may report this symbol in `entry`:
+    /// a regular file other than the cited ones, eligible for the cited
+    /// files' extensions ([`symbol_scan_eligible`], `ClaimScan.lean`).
+    fn may_hit(&self, entry: &TreeEntry) -> bool {
+        if !is_scannable_entry(entry) || self.cited_files.contains(&entry.path) {
+            return false;
+        }
+        let cited: Vec<Option<String>> = self
+            .cited_files
+            .iter()
+            .map(|file| normalized_extension(file))
+            .collect();
+        let cited: Vec<Option<&str>> = cited.iter().map(Option::as_deref).collect();
+        symbol_scan_eligible(normalized_extension(&entry.path).as_deref(), &cited)
+    }
 }
 
 /// One persistent `git cat-file --batch` connection for all repo-wide scans.
@@ -1856,19 +1874,13 @@ fn resolve_pending_work(
                     relocation.found != Some(RelocationFound::Rename)
                         && relocation.citation.file != entry.path
                 });
-                let symbol_candidates: Vec<&str> =
-                    if remaining_symbols.is_empty() || !is_symbol_scan_entry(entry) {
-                        Vec::new()
-                    } else {
-                        symbols
-                            .iter()
-                            .filter_map(|(symbol, pending)| {
-                                (remaining_symbols.contains(symbol)
-                                    && !pending.cited_files.contains(&entry.path))
-                                .then_some(symbol.as_str())
-                            })
-                            .collect()
-                    };
+                let symbol_candidates: Vec<&str> = symbols
+                    .iter()
+                    .filter_map(|(symbol, pending)| {
+                        (remaining_symbols.contains(symbol) && pending.may_hit(entry))
+                            .then_some(symbol.as_str())
+                    })
+                    .collect();
                 let needs_symbol = !symbol_candidates.is_empty();
                 if !needs_snippet && !needs_symbol {
                     continue;
@@ -1961,20 +1973,6 @@ fn resolve_pending_work(
 
 fn is_scannable_entry(entry: &TreeEntry) -> bool {
     entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
-}
-
-/// Whether a repo-wide symbol scan may report a hit in `entry`: a regular
-/// file in a language the anchor lexer understands
-/// ([`symbol_scan_eligible`], `ClaimScan.lean`). Markdown, text, data files
-/// and unknown extensions are never `elsewhere_in_repo` hits, so prose that
-/// mentions a symbol cannot stand in for its definition.
-fn is_symbol_scan_entry(entry: &TreeEntry) -> bool {
-    is_scannable_entry(entry)
-        && symbol_scan_eligible(
-            Path::new(&entry.path)
-                .extension()
-                .and_then(|extension| extension.to_str()),
-        )
 }
 
 fn read_scan_content(
@@ -2234,22 +2232,22 @@ fn find_symbols_elsewhere_in_repo(
     let tree = trees.get(commit).expect("tree inserted above");
     let mut unresolved: BTreeSet<&str> = symbols.keys().map(String::as_str).collect();
     let mut found = BTreeMap::new();
-    for entry in tree.iter().filter(|entry| is_symbol_scan_entry(entry)) {
+    for entry in tree.iter().filter(|entry| is_scannable_entry(entry)) {
         if unresolved.is_empty() {
             break;
         }
         // A pending symbol has already been proven absent from every cited
-        // file that requested it. Skip only those known-absent combinations;
-        // other claims may still need this path for the same symbol.
+        // file that requested it. Skip only those known-absent combinations
+        // and files ineligible for that symbol; other claims may still need
+        // this path for the same symbol.
         let candidates: Vec<&str> = unresolved
             .iter()
             .copied()
             .filter(|symbol| {
-                !symbols
+                symbols
                     .get(*symbol)
                     .expect("unresolved symbol is pending")
-                    .cited_files
-                    .contains(&entry.path)
+                    .may_hit(entry)
             })
             .collect();
         if candidates.is_empty() {
@@ -2458,7 +2456,24 @@ pub(crate) fn validate_git_ref_syntax(reference: &str) -> Result<(), VerifyCitat
     Ok(())
 }
 
+/// Resolve `reference` to a commit the root may be read at
+/// ([`GitRepo::admit_revision`]).
 pub(crate) fn resolve_commit(
+    repo: &GitRepo,
+    reference: &str,
+) -> Result<String, VerifyCitationsError> {
+    let commit = resolve_commit_id(repo, reference)?;
+    // An unindexed root is read only at revisions that contain it
+    // (`RepoScope.lean`, `unindexed_reads_only_revisions_with_root`).
+    repo.admit_revision(&commit)
+        .map_err(VerifyCitationsError::RepoRootUntracked)?;
+    Ok(commit)
+}
+
+/// Resolve `reference` to a commit id without admitting a read of the root
+/// at it: for revisions that are only compared (a claim's `rev` against
+/// base `A`) or read as one side of a diff ([`GitRepo::admit_diff`]).
+pub(crate) fn resolve_commit_id(
     repo: &GitRepo,
     reference: &str,
 ) -> Result<String, VerifyCitationsError> {

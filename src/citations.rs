@@ -39,7 +39,7 @@ use crate::core::claim_scan::{ClaimFacts, ClaimStatus, QueryMode, claim_status, 
 use crate::io::git_repo::GitRepo;
 use crate::query::{MAX_NESTED_ITEMS, MAX_QUERY_LIMIT};
 use crate::verify_citations::{
-    CitationClaim, VerifyCitationsError, resolve_commit, validate_claim, validate_git_ref_syntax,
+    CitationClaim, VerifyCitationsError, resolve_commit_id, validate_claim, validate_git_ref_syntax,
 };
 
 /// Report mode tag emitted in JSON.
@@ -938,7 +938,7 @@ fn resolve_cached_rev(
     if let Some(commit) = cache.get(reference) {
         return Ok(commit.clone());
     }
-    let commit = resolve_commit(repo, reference)?;
+    let commit = resolve_commit_id(repo, reference)?;
     cache.insert(reference.to_owned(), commit.clone());
     Ok(commit)
 }
@@ -1012,13 +1012,20 @@ pub fn run_claims(
         // diffs only its own subtree with root-relative paths; an untracked
         // root is refused rather than diffing the enclosing repository.
         let repo = GitRepo::for_root(repo_root).map_err(VerifyCitationsError::RepoRootUntracked)?;
-        let base_commit = resolve_commit(&repo, &from_ref)?;
-        let head_commit = resolve_commit(&repo, &to_ref)?;
+        let base_commit = resolve_commit_id(&repo, &from_ref)?;
+        let head_commit = resolve_commit_id(&repo, &to_ref)?;
+        // An unindexed root (moved or removed since) is diffed when either
+        // side contains it (`RepoScope.lean`).
+        repo.admit_diff(&base_commit, &head_commit)
+            .map_err(VerifyCitationsError::RepoRootUntracked)?;
         rev_cache.insert(from_ref, base_commit.clone());
         rev_cache.insert(to_ref, head_commit.clone());
         rev_cache.insert(base_commit.clone(), base_commit.clone());
         rev_cache.insert(head_commit.clone(), head_commit.clone());
-        for claim in &claims {
+        // Only claims that pass `--file`/`--lines` have their `rev` resolved
+        // (`ClaimScan.lean`, `filtered_ignores_rev`): a bad `rev` on a
+        // filtered claim cannot abort the query.
+        for claim in claims.iter().filter(|claim| passes_filter(claim)) {
             if let Some(rev) = claim.rev.as_deref() {
                 resolve_cached_rev(&repo, rev, &mut rev_cache)?;
             }
@@ -1081,8 +1088,10 @@ pub fn run_claims(
                 ..ClaimFacts::default()
             };
             let claim_commit = match claim.rev.as_deref() {
-                Some(rev) => Some(resolve_cached_rev(&repo, rev, &mut rev_cache)?),
-                None => None,
+                Some(rev) if claim_facts.passes_filter => {
+                    Some(resolve_cached_rev(&repo, rev, &mut rev_cache)?)
+                }
+                _ => None,
             };
             if let Some(commit) = &claim_commit {
                 claim_facts.rev_comparable = *commit == base_commit;
@@ -1121,10 +1130,15 @@ pub fn run_claims(
             }
         }
     } else {
-        if claims.iter().any(|claim| claim.rev.is_some()) {
+        // Claims excluded by the filters never have their `rev` resolved
+        // (`filtered_ignores_rev`).
+        if claims
+            .iter()
+            .any(|claim| claim.rev.is_some() && passes_filter(claim))
+        {
             let repo =
                 GitRepo::for_root(repo_root).map_err(VerifyCitationsError::RepoRootUntracked)?;
-            for claim in &claims {
+            for claim in claims.iter().filter(|claim| passes_filter(claim)) {
                 if let Some(rev) = claim.rev.as_deref() {
                     resolve_cached_rev(&repo, rev, &mut rev_cache)?;
                 }

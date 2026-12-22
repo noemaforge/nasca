@@ -192,10 +192,7 @@ fn init_pins_own_repo_tracked_subdir_and_never_an_untracked_copy() {
     let untracked = stdout_json(&output);
     assert_eq!(untracked["git_commit"], "", "{untracked}");
     assert_eq!(untracked["current_commit"], "", "{untracked}");
-    assert_eq!(
-        untracked["git_location"]["kind"], "untracked",
-        "{untracked}"
-    );
+    assert_eq!(untracked["git_location"]["kind"], "ignored", "{untracked}");
     assert_eq!(untracked["git_location"]["prefix"], "copy/", "{untracked}");
 
     // Human mode warns on stderr.
@@ -204,12 +201,13 @@ fn init_pins_own_repo_tracked_subdir_and_never_an_untracked_copy() {
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.contains("tracks nothing under copy"), "{stderr}");
 
-    // A copy that is neither ignored nor added is untracked too.
+    // A copy that is neither ignored nor added is unindexed: nothing is
+    // pinned either.
     let loose = lab.outer.join("loose");
     write(&loose, "src/lib.rs", LIB_V1);
     let loose_init = stdout_json(&lab.nasca(&loose, &["init", "--json"]));
     assert_eq!(loose_init["git_commit"], "", "{loose_init}");
-    assert_eq!(loose_init["git_location"]["kind"], "untracked");
+    assert_eq!(loose_init["git_location"]["kind"], "unindexed");
 }
 
 #[test]

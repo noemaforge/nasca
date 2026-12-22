@@ -1257,7 +1257,8 @@ impl From<AppError> for CliError {
             AppError::OutputExists { .. } => "output_exists",
             AppError::RefreshBaseMissing { .. } => "refresh_base_missing",
             AppError::InvalidGitRef { .. } => "invalid_git_ref",
-            AppError::RepoRootUntracked(_) => "repo_root_untracked",
+            AppError::RepoRootUntracked(err) => err.code(),
+            AppError::Git { .. } => "git_error",
         };
         Self::new(code, err.to_string())
     }
@@ -2463,15 +2464,14 @@ fn print_init_human(result: &InitResult) -> Result<(), CliError> {
                 top_level.display()
             ));
         }
-        location @ crate::io::git_repo::GitLocation::Untracked { .. } => {
+        location => {
             if let Some(warning) = location.untracked_warning(&result.repo_root) {
                 eprintln!("nasca: warning: {warning}");
+                out.push_str(
+                    "  git repository: (the enclosing repository does not track this root; no commit pinned)\n",
+                );
             }
-            out.push_str(
-                "  git repository: (the enclosing repository does not track this root; no commit pinned)\n",
-            );
         }
-        _ => {}
     }
     if result.drifted {
         let previous = result.previous_commit.as_deref().unwrap_or("(none)");

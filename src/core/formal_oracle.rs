@@ -19,8 +19,8 @@ mod tests {
         filter_batch, verify_element,
     };
     use crate::core::claim_scan::{
-        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, SourceLanguage, claim_status,
-        first_symbol_hit, source_language, summarize, symbol_scan_eligible,
+        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, claim_status,
+        first_symbol_hit, summarize, symbol_scan_eligible,
     };
     use crate::core::discovery::{
         Candidate, DiscoveredRoute, DiscoverySource, GateStatus, Method, RouteKey, Transport,
@@ -50,8 +50,8 @@ mod tests {
         apply_verdict, confirm, emits_task, reconcile, verdict_of,
     };
     use crate::core::repo_scope::{
-        Location, ReadScope, RepoPath, RootFacts, TrackProbe, classify, from_git, pinned_commit,
-        read_path, read_scope, scope_paths, to_git,
+        Location, ReadScope, ReadTarget, Refusal, RepoPath, RootFacts, TrackProbe, classify,
+        from_git, pinned_commit, read_path, read_scope, scope_paths, to_git,
     };
     use serde_json::{Value, json};
 
@@ -981,13 +981,15 @@ mod tests {
                 get(object, "insideWorkTree", "RootFacts"),
                 "RootFacts.insideWorkTree",
             ),
-            path_prefix: parse_repo_path(get(object, "pathPrefix", "RootFacts")),
+            path_prefix: parse_opt_repo_path(get(object, "pathPrefix", "RootFacts")),
             track: match expect_str(get(object, "track", "RootFacts"), "RootFacts.track") {
                 "tracked" => TrackProbe::Tracked,
+                "gitlink" => TrackProbe::Gitlink,
                 "untracked" => TrackProbe::Untracked,
                 "failed" => TrackProbe::Failed,
                 other => panic!("unknown TrackProbe {other:?}"),
             },
+            ignored: expect_bool(get(object, "ignored", "RootFacts"), "RootFacts.ignored"),
         }
     }
 
@@ -996,7 +998,7 @@ mod tests {
             return match name {
                 "ownRepo" => Location::OwnRepo,
                 "noRepo" => Location::NoRepo,
-                "unavailable" => Location::Unavailable,
+                "gitUnavailable" => Location::GitUnavailable,
                 other => panic!("unknown Location {other:?}"),
             };
         }
@@ -1005,7 +1007,10 @@ mod tests {
         let prefix = parse_repo_path(&parts[1]);
         match expect_str(&parts[0], "Location constructor") {
             "trackedSubdir" => Location::TrackedSubdir(prefix),
-            "untrackedInsideRepo" => Location::UntrackedInsideRepo(prefix),
+            "unindexedSubdir" => Location::UnindexedSubdir(prefix),
+            "ignoredInsideRepo" => Location::IgnoredInsideRepo(prefix),
+            "uninitializedSubmodule" => Location::UninitializedSubmodule(prefix),
+            "trackingUnknown" => Location::TrackingUnknown(prefix),
             other => panic!("unknown Location {other:?}"),
         }
     }
@@ -1014,29 +1019,75 @@ mod tests {
         match location {
             Location::OwnRepo => json!("ownRepo"),
             Location::TrackedSubdir(prefix) => json!(["trackedSubdir", prefix]),
-            Location::UntrackedInsideRepo(prefix) => json!(["untrackedInsideRepo", prefix]),
+            Location::UnindexedSubdir(prefix) => json!(["unindexedSubdir", prefix]),
+            Location::IgnoredInsideRepo(prefix) => json!(["ignoredInsideRepo", prefix]),
+            Location::UninitializedSubmodule(prefix) => {
+                json!(["uninitializedSubmodule", prefix])
+            }
+            Location::TrackingUnknown(prefix) => json!(["trackingUnknown", prefix]),
             Location::NoRepo => json!("noRepo"),
-            Location::Unavailable => json!("unavailable"),
+            Location::GitUnavailable => json!("gitUnavailable"),
+        }
+    }
+
+    fn parse_read_target(value: &Value) -> ReadTarget {
+        if let Some(name) = value.as_str() {
+            assert_eq!(name, "workTree", "unknown ReadTarget {name:?}");
+            return ReadTarget::WorkTree;
+        }
+        let parts = expect_array(value, "ReadTarget");
+        match expect_str(&parts[0], "ReadTarget constructor") {
+            "revision" => ReadTarget::Revision {
+                has_root: expect_bool(&parts[1], "ReadTarget.revision"),
+            },
+            "diff" => ReadTarget::Diff {
+                from_has_root: expect_bool(&parts[1], "ReadTarget.diff from"),
+                to_has_root: expect_bool(&parts[2], "ReadTarget.diff to"),
+            },
+            other => panic!("unknown ReadTarget {other:?}"),
+        }
+    }
+
+    fn refusal_name(reason: Refusal) -> &'static str {
+        match reason {
+            Refusal::Ignored => "ignored",
+            Refusal::NotInIndex => "notInIndex",
+            Refusal::AbsentFromRevision => "absentFromRevision",
+            Refusal::UninitializedSubmodule => "uninitializedSubmodule",
+            Refusal::TrackingUnknown => "trackingUnknown",
         }
     }
 
     fn parse_read_scope(value: &Value) -> ReadScope {
         if let Some(name) = value.as_str() {
-            return match name {
-                "refuseUntracked" => ReadScope::RefuseUntracked,
-                "noRepository" => ReadScope::NoRepository,
-                other => panic!("unknown ReadScope {other:?}"),
-            };
+            assert_eq!(name, "noRepository", "unknown ReadScope {name:?}");
+            return ReadScope::NoRepository;
         }
         let parts = expect_array(value, "ReadScope");
-        assert_eq!(expect_str(&parts[0], "ReadScope constructor"), "scoped");
-        ReadScope::Scoped(parse_repo_path(&parts[1]))
+        match expect_str(&parts[0], "ReadScope constructor") {
+            "scoped" => ReadScope::Scoped(parse_repo_path(&parts[1])),
+            "refuse" => {
+                let name = expect_str(&parts[1], "Refusal");
+                let reason = [
+                    Refusal::Ignored,
+                    Refusal::NotInIndex,
+                    Refusal::AbsentFromRevision,
+                    Refusal::UninitializedSubmodule,
+                    Refusal::TrackingUnknown,
+                ]
+                .into_iter()
+                .find(|reason| refusal_name(*reason) == name)
+                .unwrap_or_else(|| panic!("unknown Refusal {name:?}"));
+                ReadScope::Refuse(reason)
+            }
+            other => panic!("unknown ReadScope {other:?}"),
+        }
     }
 
     fn encode_read_scope(scope: &ReadScope) -> Value {
         match scope {
             ReadScope::Scoped(prefix) => json!(["scoped", prefix]),
-            ReadScope::RefuseUntracked => json!("refuseUntracked"),
+            ReadScope::Refuse(reason) => json!(["refuse", refusal_name(*reason)]),
             ReadScope::NoRepository => json!("noRepository"),
         }
     }
@@ -1124,17 +1175,16 @@ mod tests {
         }
     }
 
-    fn source_language_name(language: SourceLanguage) -> &'static str {
-        match language {
-            SourceLanguage::Rust => "rust",
-            SourceLanguage::JavaScript => "javaScript",
-            SourceLanguage::Go => "go",
-            SourceLanguage::Python => "python",
-        }
-    }
-
     fn parse_opt_string(value: &Value) -> Option<String> {
         (!value.is_null()).then(|| expect_str(value, "Option String").to_owned())
+    }
+
+    fn parse_cited(value: &Value) -> Vec<Option<String>> {
+        parse_vec(value, "cited extensions", parse_opt_string)
+    }
+
+    fn cited_refs(cited: &[Option<String>]) -> Vec<Option<&str>> {
+        cited.iter().map(Option::as_deref).collect()
     }
 
     fn parse_scan_entries(value: &Value) -> Vec<ScanEntry<u64>> {
@@ -2068,8 +2118,14 @@ mod tests {
                     model,
                     rust_name,
                     cases,
-                    parse_location,
-                    |location| read_scope(&location),
+                    |value| {
+                        let object = expect_object(value, "readScope input");
+                        (
+                            parse_location(get(object, "location", "readScope input")),
+                            parse_read_target(get(object, "target", "readScope input")),
+                        )
+                    },
+                    |(location, target)| read_scope(&location, target),
                     parse_read_scope,
                     encode_read_scope,
                 ),
@@ -2118,10 +2174,11 @@ mod tests {
                         let object = expect_object(value, "readPath input");
                         (
                             parse_location(get(object, "location", "readPath input")),
+                            parse_read_target(get(object, "target", "readPath input")),
                             parse_repo_path(get(object, "path", "readPath input")),
                         )
                     },
-                    |(location, path)| read_path(&location, &path),
+                    |(location, target, path)| read_path(&location, target, &path),
                     parse_opt_repo_path,
                     encode_opt_repo_path,
                 ),
@@ -2161,33 +2218,20 @@ mod tests {
                     parse_claim_summary,
                     encode_claim_summary,
                 ),
-                ("ClaimScan", "source_language") => replay(
-                    model,
-                    rust_name,
-                    cases,
-                    parse_opt_string,
-                    |extension| source_language(extension.as_deref()),
-                    |value| {
-                        (!value.is_null()).then(|| match expect_str(value, "SourceLanguage") {
-                            "rust" => SourceLanguage::Rust,
-                            "javaScript" => SourceLanguage::JavaScript,
-                            "go" => SourceLanguage::Go,
-                            "python" => SourceLanguage::Python,
-                            other => panic!("unknown SourceLanguage {other:?}"),
-                        })
-                    },
-                    |language| {
-                        language.map_or(Value::Null, |language| {
-                            json!(source_language_name(language))
-                        })
-                    },
-                ),
                 ("ClaimScan", "symbol_scan_eligible") => replay(
                     model,
                     rust_name,
                     cases,
-                    parse_opt_string,
-                    |extension| symbol_scan_eligible(extension.as_deref()),
+                    |value| {
+                        let object = expect_object(value, "symbolScanEligible input");
+                        (
+                            parse_opt_string(get(object, "extension", "symbolScanEligible input")),
+                            parse_cited(get(object, "cited", "symbolScanEligible input")),
+                        )
+                    },
+                    |(extension, cited)| {
+                        symbol_scan_eligible(extension.as_deref(), &cited_refs(&cited))
+                    },
                     |value| expect_bool(value, "symbolScanEligible output"),
                     |value| json!(value),
                 ),
@@ -2195,8 +2239,14 @@ mod tests {
                     model,
                     rust_name,
                     cases,
-                    parse_scan_entries,
-                    |entries| first_symbol_hit(&entries),
+                    |value| {
+                        let object = expect_object(value, "firstSymbolHit input");
+                        (
+                            parse_cited(get(object, "cited", "firstSymbolHit input")),
+                            parse_scan_entries(get(object, "entries", "firstSymbolHit input")),
+                        )
+                    },
+                    |(cited, entries)| first_symbol_hit(&cited_refs(&cited), &entries),
                     |value| parse_opt_u64(value, "firstSymbolHit output"),
                     |value| json!(value),
                 ),
@@ -2331,17 +2381,17 @@ mod tests {
     #[test]
     fn replays_repo_scope_oracle_vectors() {
         let (functions, cases) = replay_model("RepoScope", REPO_SCOPE_JSON);
-        assert_eq!((functions, cases), (7, 157));
+        assert_eq!((functions, cases), (7, 769));
     }
 
     #[test]
     fn replays_claim_scan_oracle_vectors() {
         let (functions, cases) = replay_model("ClaimScan", CLAIM_SCAN_JSON);
-        assert_eq!((functions, cases), (5, 98));
+        assert_eq!((functions, cases), (4, 222));
     }
 
     #[test]
-    fn oracle_files_contain_all_64_function_entries_and_3086_cases() {
+    fn oracle_files_contain_all_63_function_entries_and_3822_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2351,8 +2401,8 @@ mod tests {
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 7, 113),
-            ("RepoScope", REPO_SCOPE_JSON, 7, 157),
-            ("ClaimScan", CLAIM_SCAN_JSON, 5, 98),
+            ("RepoScope", REPO_SCOPE_JSON, 7, 769),
+            ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2366,7 +2416,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 64);
-        assert_eq!(total_cases, 3086);
+        assert_eq!(total_functions, 63);
+        assert_eq!(total_cases, 3822);
     }
 }

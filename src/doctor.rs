@@ -241,6 +241,8 @@ struct GitFacts {
     top_level: Option<PathBuf>,
     /// How the workspace root relates to that work tree (issue #153).
     location: Option<crate::io::git_repo::GitLocation>,
+    /// Why Nasca will not read this root's working tree, if it will not.
+    refusal: Option<crate::io::git_repo::RootRefused>,
     /// Current `HEAD`, when the repository has a commit.
     head: Option<String>,
     /// Porcelain status lines with `.nasca/` entries filtered out, or
@@ -270,20 +272,17 @@ fn git_checks(git: &GitFacts) -> Vec<DoctorCheck> {
         || "(unknown root)".to_owned(),
         |path| path.display().to_string(),
     );
-    if let Some(crate::io::git_repo::GitLocation::Untracked { prefix, .. }) = &git.location {
-        checks.push(
-            DoctorCheck::warn(
-                "git.repository",
-                format!(
-                    "inside the git repository at {root}, which tracks nothing under {}; \
-                     no commit is pinned and commit-reading commands refuse this root",
-                    prefix.trim_end_matches('/')
-                ),
-            )
-            .with_hint(
-                "run `git init` in the workspace root, or add it to the enclosing repository",
-            ),
-        );
+    if let Some(refusal) = &git.refusal {
+        let hint = match refusal.reason {
+            crate::core::repo_scope::Refusal::UninitializedSubmodule => {
+                "run `git submodule update --init` for this path in the superproject"
+            }
+            crate::core::repo_scope::Refusal::TrackingUnknown => {
+                "run `git status` in the enclosing repository and repair its index"
+            }
+            _ => "run `git init` in the workspace root, or add it to the enclosing repository",
+        };
+        checks.push(DoctorCheck::warn("git.repository", refusal.to_string()).with_hint(hint));
         return checks;
     }
     let commit = match &git.head {
@@ -351,7 +350,9 @@ fn git_facts(repo: &Path) -> GitFacts {
         return facts;
     }
     facts.inside_work_tree = true;
-    facts.location = Some(crate::io::git_repo::GitLocation::of(repo));
+    let location = crate::io::git_repo::GitLocation::of(repo);
+    facts.refusal = location.work_tree_refusal(repo);
+    facts.location = Some(location);
     facts.top_level = git_capture(repo, &["rev-parse", "--show-toplevel"])
         .filter(|(success, _)| *success)
         .map(|(_, text)| PathBuf::from(text.trim()));
@@ -377,8 +378,10 @@ fn git_facts(repo: &Path) -> GitFacts {
 }
 
 /// `git status` limited to the repository root, with every content filter
-/// neutralized and index refresh disabled
-/// ([`crate::io::git_repo::neutralize_content_filters`]).
+/// neutralized, index refresh disabled
+/// ([`crate::io::git_repo::neutralize_content_filters`]), and submodules
+/// ignored (git would otherwise run `status` inside each one, under the
+/// submodule's own, un-neutralized filter config).
 fn git_status(repo: &Path) -> Option<(bool, String)> {
     let mut command = crate::app::git_command(repo);
     crate::io::git_repo::neutralize_content_filters(&mut command, repo);
@@ -386,6 +389,7 @@ fn git_status(repo: &Path) -> Option<(bool, String)> {
         "status",
         "--porcelain=v1",
         "--untracked-files=normal",
+        "--ignore-submodules=all",
         "--",
         ".",
     ]);

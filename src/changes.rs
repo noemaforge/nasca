@@ -69,7 +69,7 @@ use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
 };
-use crate::io::git_repo::{GitRepo, UntrackedRoot};
+use crate::io::git_repo::{GitRepo, RootRefused};
 use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
 use crate::io::sha256::sha256_hex;
 use crate::io::store::backup_workspace_read_only;
@@ -313,7 +313,7 @@ pub enum ChangesError {
     },
     /// The root is inside a git work tree that tracks nothing under it
     /// (issue #153); its commits are never read for this root.
-    RepoRootUntracked(UntrackedRoot),
+    RepoRootUntracked(RootRefused),
     /// No workspace database exists for assembly mode.
     WorkspaceMissing {
         /// Repository root searched.
@@ -368,7 +368,7 @@ impl ChangesError {
         match self {
             Self::InvalidGitRef { .. } => "invalid_git_ref",
             Self::Git { .. } => "git_error",
-            Self::RepoRootUntracked(_) => "repo_root_untracked",
+            Self::RepoRootUntracked(err) => err.code(),
             Self::Io(_) => "io_error",
             Self::Json(_) => "json_error",
             Self::Yaml { .. } => "yaml_error",
@@ -1137,6 +1137,10 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
     let repo = GitRepo::for_root(&repo_root).map_err(ChangesError::RepoRootUntracked)?;
     let from_commit = resolve_ref(&repo, &options.from)?;
     let to_commit = resolve_ref(&repo, &options.to)?;
+    // An unindexed root is compared only when one side contains it
+    // (`RepoScope.lean`, `unindexed_reads_only_revisions_with_root`).
+    repo.admit_diff(&from_commit, &to_commit)
+        .map_err(ChangesError::RepoRootUntracked)?;
     let mut warnings = Vec::new();
     if working_tree_dirty(&repo)? {
         warnings.push(
@@ -1840,24 +1844,30 @@ where
 
 /// Whether the root's part of the working tree has uncommitted changes. Runs
 /// with content filters neutralized (a repository-configured clean filter
-/// would otherwise execute) and, for a tracked subdirectory, only over that
-/// subdirectory.
+/// would otherwise execute), with submodules ignored (git would run `status`
+/// inside each, under the submodule's own filter config) and, for a tracked
+/// subdirectory, only over that subdirectory. An unindexed root's working
+/// tree is never read (`RepoScope.lean`): it reports clean.
 fn working_tree_dirty(repo: &GitRepo) -> Result<bool, ChangesError> {
+    let Ok(command) = repo.worktree_command() else {
+        return Ok(false);
+    };
     let mut args = vec![
         "--literal-pathspecs".to_owned(),
         "status".to_owned(),
         "--porcelain".to_owned(),
+        "--ignore-submodules=all".to_owned(),
     ];
     args.extend(repo.pathspec());
-    let output = git_output(repo.worktree_command(), args)?;
+    let output = git_output(command, args)?;
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
-/// Throwaway scratch directory and git worktrees, removed on drop.
+/// Throwaway scratch directory holding one exported tree per side, removed
+/// on drop.
 struct Scratch {
     repo: GitRepo,
     root: PathBuf,
-    worktrees: Vec<PathBuf>,
 }
 
 impl Scratch {
@@ -1866,45 +1876,49 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let root = repo_root
-            .join(SCRATCH_DIR)
-            .join(format!("nasca-changes-{}-{nanos}", std::process::id()));
+        let scratch_dir = repo_root.join(SCRATCH_DIR);
+        // The repository's content is untrusted: a committed `.scratch`
+        // symbolic link must not redirect the export outside the root.
+        if fs::symlink_metadata(&scratch_dir).is_ok_and(|meta| !meta.is_dir()) {
+            return Err(ChangesError::Git {
+                operation: "export",
+                message: format!(
+                    "{} is not a directory; refusing to write the scratch tree through it",
+                    scratch_dir.display()
+                ),
+            });
+        }
+        let root = scratch_dir.join(format!("nasca-changes-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&root)?;
         Ok(Self {
             repo: repo.clone(),
             root,
-            worktrees: Vec::new(),
         })
     }
 
-    fn path(&self, name: &str) -> PathBuf {
-        self.root.join(name)
-    }
-
-    fn add_worktree(&mut self, name: &str, commit: &str) -> Result<PathBuf, ChangesError> {
-        let path = self.path(name);
-        let path_text = path.to_string_lossy().into_owned();
-        // Checkout runs smudge filters: neutralize repository-configured ones.
-        git_output(
-            self.repo.worktree_command(),
-            ["worktree", "add", "--detach", &path_text, commit],
-        )?;
-        self.worktrees.push(path.clone());
+    /// Export the root's subtree of `commit` into `<scratch>/<name>` and
+    /// return that directory, the side's workspace root.
+    ///
+    /// No checkout runs ([`GitRepo::export_tree`]): blobs are copied from the
+    /// object database, so neither `.gitattributes` filters nor configuration
+    /// that only applies in a linked worktree (`includeIf "gitdir:"`,
+    /// `includeIf "onbranch:"`) can run a command, and only the root's
+    /// subtree is written, not the whole enclosing repository.
+    fn export(&mut self, name: &str, commit: &str) -> Result<PathBuf, ChangesError> {
+        let path = self.root.join(name);
+        fs::create_dir_all(&path)?;
+        self.repo
+            .export_tree(commit, &path)
+            .map_err(|message| ChangesError::Git {
+                operation: "export",
+                message,
+            })?;
         Ok(path)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for worktree in &self.worktrees {
-            let path = worktree.to_string_lossy().into_owned();
-            let _ = self
-                .repo
-                .command()
-                .args(["worktree", "remove", "--force", &path])
-                .output();
-        }
-        let _ = self.repo.command().args(["worktree", "prune"]).output();
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -2075,7 +2089,7 @@ fn load_side(
                     message: "assembly mode requires a scratch directory".to_owned(),
                 });
             };
-            load_assembled_side(repo_root, repo, scratch, side, reference, commit, warnings)
+            load_assembled_side(repo_root, scratch, side, reference, commit, warnings)
         }
     }
 }
@@ -2230,7 +2244,6 @@ fn load_committed_side(
 
 fn load_assembled_side(
     repo_root: &Path,
-    repo: &GitRepo,
     scratch: &mut Scratch,
     side: Side,
     reference: &str,
@@ -2242,15 +2255,9 @@ fn load_assembled_side(
             repo_root: repo_root.to_path_buf(),
         });
     }
-    let checkout = scratch.add_worktree(side.as_str(), commit)?;
-    // The worktree is a checkout of the whole repository; the workspace root
-    // is the root's prefix inside it (issue #153).
-    let worktree = if repo.prefix().is_empty() {
-        checkout
-    } else {
-        checkout.join(repo.prefix().trim_end_matches('/'))
-    };
-    fs::create_dir_all(&worktree)?;
+    // Only the root's subtree is exported, with root-relative paths, so the
+    // export is the side's workspace root (issue #153).
+    let worktree = scratch.export(side.as_str(), commit)?;
     let workspace = worktree.join(".nasca");
     fs::create_dir_all(&workspace)?;
     let backup_path = workspace.join("state.db");

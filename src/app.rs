@@ -1573,9 +1573,19 @@ pub enum AppError {
         /// Human-readable detail from git (or the resolution failure).
         detail: String,
     },
-    /// The workspace root lies inside a git work tree that tracks nothing
-    /// under it (issue #153), so its commits cannot be read for this root.
-    RepoRootUntracked(crate::io::git_repo::UntrackedRoot),
+    /// The workspace root lies inside a git work tree that does not track it
+    /// (ignored, unindexed for this read, an uninitialized submodule) or
+    /// whose index could not be read (issue #153), so git is not read for
+    /// this root.
+    RepoRootUntracked(crate::io::git_repo::RootRefused),
+    /// A git command failed for a reason other than an unresolvable
+    /// reference.
+    Git {
+        /// The git operation (`diff`, `ls-files`, ...).
+        operation: String,
+        /// Git's message.
+        message: String,
+    },
 }
 
 impl AppError {
@@ -1697,6 +1707,7 @@ impl fmt::Display for AppError {
                 write!(f, "invalid git reference {reference:?}: {detail}")
             }
             Self::RepoRootUntracked(err) => write!(f, "{err}"),
+            Self::Git { operation, message } => write!(f, "git {operation} failed: {message}"),
         }
     }
 }
@@ -1726,7 +1737,8 @@ impl std::error::Error for AppError {
             | Self::BlankAssembleMetadata { .. }
             | Self::OutputExists { .. }
             | Self::RefreshBaseMissing { .. }
-            | Self::InvalidGitRef { .. } => None,
+            | Self::InvalidGitRef { .. }
+            | Self::Git { .. } => None,
             Self::RepoRootUntracked(err) => Some(err),
             Self::RegisterRoute(err) => Some(err),
             Self::Probe(err) => Some(err),
@@ -7394,7 +7406,8 @@ struct ChangedFiles {
 /// subdirectory and the prefix is stripped (issue #153); a root the
 /// enclosing repository does not track (or no repository at all) disables
 /// the optimization. The working-tree diff runs with content filters
-/// neutralized, so a repository-configured clean filter never executes.
+/// neutralized and submodules ignored, so neither a repository-configured
+/// clean filter nor a submodule's own filters ever execute.
 fn changed_files_since(repo_root: &Path, base: &str) -> Option<ChangedFiles> {
     let repo = GitLocation::of(repo_root).repo()?;
     let pathspec = repo.pathspec();
@@ -7438,9 +7451,10 @@ fn changed_files_since(repo_root: &Path, base: &str) -> Option<ChangedFiles> {
         "-z",
         "--no-ext-diff",
         "--no-textconv",
+        "--ignore-submodules=all",
         base,
     ]);
-    let diff = run_git_command(repo.worktree_command(), &string_refs(&diff_args))?;
+    let diff = run_git_command(repo.worktree_command().ok()?, &string_refs(&diff_args))?;
     let mut changed: BTreeSet<String> = root_paths(&repo, &diff).into_iter().collect();
     let untracked_args = with_pathspec(&[
         "--literal-pathspecs",
@@ -9608,12 +9622,17 @@ const GIT_LOCATION_ENV: &[&str] = &[
 /// A `git -C repo_root` command that cannot execute repository-configured
 /// programs.
 ///
-/// Nasca's own git calls (`rev-parse`, `check-ignore --no-index`) do not read
-/// the index or run hooks, but a repository's `.git/config` is untrusted
-/// input (an agent or an unpacked archive can write it). So every call also
-/// disables `core.fsmonitor` (a command git runs when it reads the index) and
-/// points `core.hooksPath` at `/dev/null`, and the repository-location
-/// variables in [`GIT_LOCATION_ENV`] are removed.
+/// A repository's `.git/config` is untrusted input (an agent or an unpacked
+/// archive can write it). So every call also disables `core.fsmonitor` (a
+/// command git runs when it reads the index), points `core.hooksPath` at
+/// `/dev/null`, never starts a pager, forbids every transport
+/// (`protocol.allow=never`) and lazy fetches from a partial clone's promisor
+/// remote (`GIT_NO_LAZY_FETCH`), so `core.sshCommand`, credential helpers
+/// and remote helpers never run, and keeps `submodule.recurse` off; the
+/// repository-location variables in [`GIT_LOCATION_ENV`] are removed.
+/// Content filters, which only working-tree reads can run, are neutralized
+/// separately ([`crate::io::git_repo::neutralize_content_filters`]); diffs
+/// pass `--no-ext-diff --no-textconv`.
 ///
 /// `git` itself is resolved through the absolute directories of `PATH` only
 /// ([`crate::io::program_path::resolve_program_on_path`]): an empty or `.`
@@ -9629,14 +9648,24 @@ pub(crate) fn git_command(repo_root: &Path) -> Command {
     let mut command = Command::new(git);
     command
         .args([
+            "--no-pager",
             "-c",
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "submodule.recurse=false",
         ])
         .arg("-C")
         .arg(repo_root)
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null())
+        // A partial clone fetches missing objects from its promisor remote on
+        // demand, which runs the transport (`core.sshCommand`, credential
+        // helpers, remote helpers) from repository config. Nasca only reads
+        // local objects; a missing one is an error, not a fetch.
+        .env("GIT_NO_LAZY_FETCH", "1");
     for key in GIT_LOCATION_ENV {
         command.env_remove(key);
     }
@@ -10363,6 +10392,13 @@ impl App {
             .clone()
             .ok_or_else(|| AppError::WorkspaceNotOpen { repo_root: None })?;
         let store = self.require_store()?;
+        // Resolve the repository first (issue #153): a root git will not be
+        // read for is refused as such, not reported as a missing base.
+        // Refresh diffs against the working tree, so it needs work-tree
+        // access, which an unindexed root never has.
+        let repo = GitRepo::for_root(&repo_root).map_err(AppError::RepoRootUntracked)?;
+        repo.admit_work_tree()
+            .map_err(AppError::RepoRootUntracked)?;
         let initial_meta = store.get_meta()?;
         let pinned_commit = initial_meta
             .as_ref()
@@ -10382,7 +10418,6 @@ impl App {
                     repo_root: repo_root.clone(),
                 })?,
         };
-        let repo = GitRepo::for_root(&repo_root).map_err(AppError::RepoRootUntracked)?;
         let head = repo.head().unwrap_or_default();
         if head.is_empty() {
             return Err(AppError::InvalidGitRef {
@@ -10548,10 +10583,6 @@ pub(crate) fn resolve_git_commit(repo_root: &Path, reference: &str) -> Result<St
 /// rename, so a citation to either path is detected. The working-tree diff
 /// runs with content filters neutralized.
 fn changed_files_for_refresh(repo: &GitRepo, base: &str) -> Result<BTreeSet<String>, AppError> {
-    let invalid = |detail: String| AppError::InvalidGitRef {
-        reference: base.to_owned(),
-        detail,
-    };
     let pathspec = repo.pathspec();
     let mut diff_args: Vec<&str> = vec![
         "--literal-pathspecs",
@@ -10561,11 +10592,16 @@ fn changed_files_for_refresh(repo: &GitRepo, base: &str) -> Result<BTreeSet<Stri
         "-z",
         "--no-ext-diff",
         "--no-textconv",
+        "--ignore-submodules=all",
         base,
     ];
     diff_args.extend(pathspec.iter().map(String::as_str));
-    let diff = run_git_command(repo.worktree_command(), &diff_args)
-        .ok_or_else(|| invalid("git diff failed".to_owned()))?;
+    let diff = git_stdout(
+        repo.worktree_command()
+            .map_err(AppError::RepoRootUntracked)?,
+        &diff_args,
+        "diff",
+    )?;
     let mut changed: BTreeSet<String> = root_paths(repo, &diff).into_iter().collect();
     let mut untracked_args: Vec<&str> = vec![
         "--literal-pathspecs",
@@ -10576,10 +10612,34 @@ fn changed_files_for_refresh(repo: &GitRepo, base: &str) -> Result<BTreeSet<Stri
         "-z",
     ];
     untracked_args.extend(pathspec.iter().map(String::as_str));
-    let untracked = run_git_command(repo.command(), &untracked_args)
-        .ok_or_else(|| invalid("git ls-files failed".to_owned()))?;
+    let untracked = git_stdout(repo.command(), &untracked_args, "ls-files")?;
     changed.extend(root_paths(repo, &untracked));
     Ok(changed)
+}
+
+/// Run git and return its stdout, or [`AppError::Git`] with git's own
+/// message: a failing `diff` (for example a filter that cannot run) is not an
+/// invalid reference.
+fn git_stdout(mut command: Command, args: &[&str], operation: &str) -> Result<String, AppError> {
+    let output = command
+        .args(args)
+        .env("GIT_PAGER", "cat")
+        .output()
+        .map_err(|err| AppError::Git {
+            operation: operation.to_owned(),
+            message: format!("could not run git: {err}"),
+        })?;
+    if !output.status.success() {
+        return Err(AppError::Git {
+            operation: operation.to_owned(),
+            message: format!(
+                "git {operation} exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Whether a task (canonical or requeue) is claimed under an unexpired lease.

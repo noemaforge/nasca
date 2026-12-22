@@ -203,7 +203,8 @@ pub fn app_error_code(err: &AppError) -> &'static str {
         AppError::OutputExists { .. } => "output_exists",
         AppError::RefreshBaseMissing { .. } => "refresh_base_missing",
         AppError::InvalidGitRef { .. } => "invalid_git_ref",
-        AppError::RepoRootUntracked(_) => "repo_root_untracked",
+        AppError::RepoRootUntracked(err) => err.code(),
+        AppError::Git { .. } => "git_error",
     }
 }
 
