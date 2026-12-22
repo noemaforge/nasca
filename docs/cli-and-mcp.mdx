@@ -564,10 +564,10 @@ methods, `operationId`, parameter name/in/required/schema, request-body
 `required`, status codes, response headers (case-insensitive, canonical
 lowercase), content types
 (normalized media-type parameters and whitespace), security requirements, and
-schema `type`/`format`/`enum`/`pattern`/bounds/`nullable`/`default`/
-`additionalProperties`/`required`/`items`/`properties` plus `$ref` targets,
-`const`, `oneOf`/`anyOf`/`allOf`/`not`, `patternProperties`, `prefixItems`,
-`discriminator`, and `xml`. Names are structural, and `format`, `default`,
+schema boolean schemas, `type`/`format`/`enum`/`pattern`/bounds/`nullable`/
+`default`/`additionalProperties`/`required`/`items`/`properties`/`uniqueItems`
+plus `$ref` targets, `const`, `oneOf`/`anyOf`/`allOf`/`not`,
+`patternProperties`, `prefixItems`, `discriminator`, and `xml`. Names are structural, and `format`, `default`,
 and `nullable` are structural. Path-item `$ref` targets are recorded
 separately so path-item indirection cannot drift silently. Unknown schema
 keywords are retained verbatim under `x-fingerprint-unsupported` rather than
@@ -582,7 +582,7 @@ fingerprint diff (`engine: "nasca"`) in both git and plain-files modes.
 | Any structural fingerprint delta (added / missing / changed) | **fail** (`PORT-DRIFT` / `PORT-ADDED` / `PORT-MISSING`) | `--allow-added` permits added, `--allow-missing` permits missing; changed always fails |
 | Missing `evidence.json` on either side | **fail** (`EVIDENCE-MISSING`) | `--skip-evidence` downgrades to a loud warning |
 | Fingerprint version skew between sides | **fail** (`FINGERPRINT-SKEW`) | `--accept-fingerprint-skew FROM:TO` warns + best-effort |
-| Prose delta (`summary`, `description`, examples, `externalDocs`, `tags`) | ignored | - |
+| Prose delta (`summary`, `description`, `example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`, `$comment`) | ignored | - |
 | Schema `format` delta | **fail** | none yet; `--relax-format` is deliberately not built |
 
 **Brief-manifest scope (#140).** With `--briefs DIR`, the manifest operation
