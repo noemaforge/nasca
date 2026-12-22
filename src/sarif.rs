@@ -41,7 +41,7 @@
 //! dev-dependency) instead of trusted from a crate.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -809,8 +809,10 @@ impl SarifFinding {
         Self::all_from_port_at(report, Path::new("."))
     }
 
-    /// Port findings with absolute spec paths relativized to `artifact_root`
-    /// when possible. This lets the Action change working directory without
+    /// Port findings with spec paths relativized to `artifact_root` when
+    /// possible. Relative spec paths are resolved against the current
+    /// directory first, then stripped against `artifact_root`. This lets the
+    /// Action change working directory or `--repo` differ from cwd without
     /// losing the checkout-relative code-scanning location.
     #[must_use]
     pub fn all_from_port_at(report: &ChangeReport, artifact_root: &Path) -> Vec<Self> {
@@ -1113,19 +1115,22 @@ pub struct Region {
 }
 
 fn port_artifact_path(path: &str, artifact_root: &Path) -> String {
-    let path_ref = Path::new(path);
-    if !path_ref.is_absolute() {
-        return path.to_owned();
-    }
-    let root = if artifact_root.is_absolute() {
-        artifact_root.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(artifact_root))
-            .unwrap_or_else(|_| artifact_root.to_path_buf())
+    let cwd = std::env::current_dir().ok();
+    let resolve = |candidate: &Path| -> PathBuf {
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else if let Some(cwd) = &cwd {
+            cwd.join(candidate)
+        } else {
+            candidate.to_path_buf()
+        }
     };
-    path_ref
-        .strip_prefix(root)
+    let root = resolve(artifact_root);
+    let resolved = resolve(Path::new(path));
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    resolved
+        .strip_prefix(&root)
         .map(|relative| relative.to_string_lossy().into_owned())
         .unwrap_or_else(|_| path.to_owned())
 }

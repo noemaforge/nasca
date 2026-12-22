@@ -127,7 +127,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Nasca release tag to install (v0.4.0) or `latest`. Default: the action ref when it is a v* tag, else latest."
+    description: "Nasca release tag to install (v0.5.2) or `latest`. Default: the action ref when it is a v* tag, else latest."
     required: false
     default: ""
   install-method:
@@ -149,7 +149,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: "Exit code of the nasca command (1 when fail-on-breaking trips)"
+    description: "Exit code of the nasca command (1 when fail-on-breaking trips; port-gate uses 3/4/5 for drift/missing-evidence/fingerprint-skew)"
     value: ${{ steps.run.outputs.exit-code }}
   exit-code-class:
     description: "Stable failure class: pass, drift, missing-evidence, fingerprint-skew, usage, or error"

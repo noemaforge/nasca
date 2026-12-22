@@ -148,9 +148,15 @@ Start with:
 - **[Framework adapters](https://vimanam.dev/nasca/adapters/)** · **[Support matrix](https://vimanam.dev/nasca/framework-support/)** · **[Live probing](https://vimanam.dev/nasca/probing/)**
 - **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-5-1/)**
 
+## GitHub Action
+
 The [GitHub Action](https://vimanam.dev/nasca/cli-and-mcp/) runs `verify`,
 `changes`, `report --sarif`, `policy`, or any other command in CI; complete
-workflows live in [`examples/action/`](examples/action/).
+workflows live in [`examples/action/`](examples/action/). Set `port-gate: true`
+for the strict cross-language port conformance gate; it preserves the CLI's
+`3`/`4`/`5` exit codes for drift, missing evidence, and fingerprint skew and
+exposes an `exit-code-class` output (`pass`, `drift`, `missing-evidence`,
+`fingerprint-skew`, `usage`, or `error`).
 
 ## How it works
 

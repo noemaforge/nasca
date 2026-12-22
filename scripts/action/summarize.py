@@ -136,7 +136,6 @@ def main():
         "findings": "",
         "spec": "",
         "evidence": "",
-        "exit-code-class": exit_code_class(code),
     }
     rows = []
     record_rows = []
@@ -326,7 +325,7 @@ def main():
             rows.append(("Brief scope", str(gate["briefs"])))
             rows.append(("Scoped operations", str(as_int(gate.get("scope_operations")))))
         for item in changes:
-            grade = str(item.get("grade") or "PORT-DRIFT")
+            grade = str(item.get("grade") or "UNKNOWN-GRADE")
             kind = str(item.get("kind") or "change")
             pointer = str(item.get("pointer") or "?")
             citation = original_citation(item)
@@ -508,7 +507,6 @@ def main():
     if sarif and os.path.isfile(sarif):
         rows.append(("SARIF", sarif))
     effective_code = 1 if fail_reason else code
-    outputs["exit-code-class"] = exit_code_class(effective_code)
     rows.append(("Exit code", str(effective_code)))
 
     # Console view (the JSON itself is kept in the report file).

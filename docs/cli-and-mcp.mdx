@@ -1194,10 +1194,11 @@ is `15` (at most 16 lines), deliberately matching the anti-gaming cap used by
 `submit`, the contract gate, and `nasca verify`. `0` disables the cap for this
 read-only command only. Invalid integers, negative values, and values above
 `u32::MAX` are usage errors (exit `2`). `--ignore-indent` opts into stripping
-leading ASCII whitespace (spaces and tabs, mixed consistently) as well as the
-usual trailing whitespace on every line during snippet comparison and
-relocation. It does not change line order or the one-for-one line count, and it
-applies only to `verify-citations`; submission and verification remain strict.
+leading ASCII whitespace (spaces and tabs are stripped independently from each
+line) as well as the usual trailing whitespace on every line during snippet
+comparison and relocation. It does not change line order or the one-for-one
+line count, and it applies only to `verify-citations`; submission and
+verification remain strict.
 
 **Input shape:**
 
@@ -1240,8 +1241,9 @@ applies only to `verify-citations`; submission and verification remain strict.
   (`id`/`file`/`snippet`/`rev` strings, line numbers non-negative JSON
   integers); unknown fields, empty `file`/`snippet`/`symbols`, empty or
   non-identifier symbols, and negative or non-integer line numbers are rejected
-  as bad input. Symbols contain only alphanumeric characters and `_`, with at
-  least one alphanumeric character. Explicit JSON `null` for `snippet`,
+  as bad input. Symbols contain only Unicode alphanumeric characters and `_`,
+  with at least one letter (Unicode alphabetic) or `_`; digit-only symbols such
+  as `"123"` are rejected. Explicit JSON `null` for `snippet`,
   `symbols`, or `rev` is rejected (omit `rev` instead to inherit `--rev`).
 - `file` must be a repo-relative git tree path using `/` separators. Absolute
   paths, drive-prefixed paths, backslashes, empty/`.`/`..` components, and
@@ -1288,7 +1290,15 @@ array has `symbol` and one `outcome`:
   same commit has one; `file` and `line` identify the first match in sorted
   repo-path order, then ascending line order. The cited file is excluded from
   this fallback because its out-of-span matches are handled above;
-- `absent`: no code occurrence exists in any regular blob at that commit.
+- `absent`: no code occurrence exists in any searched regular blob at that
+  commit. The repo-wide fallback reads each other regular blob at the commit
+  once, skipping binary blobs (those containing a NUL byte) and blobs larger
+  than 1 MiB; a symbol that exists only in a skipped blob is therefore reported
+  `absent`. Scanned blob bytes are dropped after lexing, and only a bounded
+  per-file lexed-text cache (32 MiB / 4096 entries) is retained across symbols
+  and claims. Cost is proportional to the number and size of eligible regular
+  blobs at the commit, so prefer snippet or same-file symbol claims on large
+  repositories.
 
 The claim is valid only when every symbol is `in_span`; otherwise its reason is
 `symbolMismatch` and `summary.by_reason.symbolMismatch` is incremented. Symbol
@@ -2831,8 +2841,9 @@ nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openap
 
 When `PATH` is a file the ordinary report is still printed on stdout
 (including with `--json`); `--sarif -` writes only the SARIF document, and
-combining it with `--json` is rejected as `invalid_arguments` before the
-command runs. With `report --sarif --write-baseline`, policy results use the
+combining it with `--json` is rejected as `invalid_arguments` with exit code
+`1` (not the port gate's exit `2` usage class) before the command runs. With
+`report --sarif --write-baseline`, policy results use the
 baseline as it was before the run: the baseline is written after the export.
 
 | Command | Result families |

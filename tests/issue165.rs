@@ -28,6 +28,9 @@ const CRLF_SOURCE: &[u8] = b"fn crlf() {\r\n    let value = 1;   \r\n}\r\n";
 const SYMBOLS_SOURCE: &str = "fn symbols() {\n    let InSpan = 1;\n    // CommentOnly\n    let text = \"StringOnly\";\n}\nfn elsewhere() {\n    let Elsewhere = 2;\n}\nfn farther() {\n    let Elsewhere = 3;\n}\n";
 const OTHER_SYMBOL_SOURCE: &str = "fn other() {\n    let RepoOnly = 4;\n}\n";
 const INDENT_SOURCE: &str = "fn indent() {\n\tlet first = 1;\n    if first > 0 {\n\t\tlet second = 2;\n    }\n \tlet mixed = 3;\n}\n";
+const MULTILINE_JS_SOURCE: &str =
+    "const t = `line1\nTemplateOnly\nline3`;\n/*\nBlockOnly\n*/\nlet InSpan = 1;\n";
+const MULTILINE_RUST_SOURCE: &str = "fn multiline() {\n    let text = r#\"\nRustStringOnly\n\"#;\n    /*\n    RustBlockOnly\n    */\n    let InSpan = 1;\n}\n";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -116,6 +119,8 @@ fn fixture() -> Fixture {
     write_str(&repo, "src/symbols.rs", SYMBOLS_SOURCE);
     write_str(&repo, "src/other.rs", OTHER_SYMBOL_SOURCE);
     write_str(&repo, "src/indent.rs", INDENT_SOURCE);
+    write_str(&repo, "src/multiline.js", MULTILINE_JS_SOURCE);
+    write_str(&repo, "src/multiline.rs", MULTILINE_RUST_SOURCE);
     write_bytes(&repo, "src/empty.rs", b"");
     git(&repo, &["init", "-q"]);
     let base = commit_all(&repo, "base");
@@ -1324,6 +1329,7 @@ fn symbol_claim_shape_validation_rejects_missing_empty_and_non_identifiers() {
         r#"[{"id":"empty","file":"src/users.rs","start_line":2,"end_line":2,"symbols":[]}]"#,
         r#"[{"id":"empty-name","file":"src/users.rs","start_line":2,"end_line":2,"symbols":[""]}]"#,
         r#"[{"id":"not-ident","file":"src/users.rs","start_line":2,"end_line":2,"symbols":["two words"]}]"#,
+        r#"[{"id":"digit-only","file":"src/users.rs","start_line":2,"end_line":2,"symbols":["123"]}]"#,
         r#"[{"id":"null","file":"src/users.rs","start_line":2,"end_line":2,"symbols":null}]"#,
     ] {
         let path = write_raw_claims(fixture._dir.path(), raw);
@@ -1332,6 +1338,259 @@ fn symbol_claim_shape_validation_rejects_missing_empty_and_non_identifiers() {
         assert!(output.stdout.is_empty());
         assert_eq!(parse_stderr(&output)["error"]["code"], "invalid_input");
     }
+}
+
+#[test]
+fn accepted_symbol_identifiers_are_not_rejected_as_bad_input() {
+    let fixture = fixture();
+    let claims = json!([symbol_claim(
+        "accepted-identifiers",
+        "src/users.rs",
+        1,
+        2,
+        &["users", "id", "_"]
+    )]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["reason"], "symbolMismatch");
+    let outcomes = report["results"][0]["symbols"]
+        .as_array()
+        .expect("symbol outcomes");
+    assert_eq!(outcomes[0]["outcome"], "in_span");
+    assert_eq!(outcomes[1]["outcome"], "in_span");
+    assert_eq!(outcomes[2]["outcome"], "absent");
+}
+
+#[test]
+fn valid_snippet_with_out_of_span_symbols_reports_symbol_mismatch() {
+    let fixture = fixture();
+    let mut claim = claim(
+        "snippet-passes-symbol-fails",
+        "src/symbols.rs",
+        2,
+        2,
+        "    let InSpan = 1;",
+    );
+    claim["symbols"] = json!(["InSpan", "Elsewhere"]);
+    let claims_path = write_claims(fixture._dir.path(), &json!([claim]));
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let result = &report["results"][0];
+    assert_eq!(result["valid"], false);
+    assert_eq!(result["reason"], "symbolMismatch");
+    assert_eq!(result["symbols"][0]["outcome"], "in_span");
+    assert_eq!(result["symbols"][1]["outcome"], "elsewhere_in_file");
+    assert_eq!(result["symbols"][1]["line"], 7);
+    assert!(
+        result["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("Elsewhere")),
+        "{report}"
+    );
+    assert_eq!(report["summary"]["by_reason"]["snippetMismatch"], 0);
+    assert_eq!(report["summary"]["by_reason"]["symbolMismatch"], 1);
+}
+
+#[test]
+fn symbols_inside_multiline_strings_and_block_comments_do_not_count() {
+    let fixture = fixture();
+    let claims = json!([
+        symbol_claim(
+            "js-multiline",
+            "src/multiline.js",
+            7,
+            7,
+            &["InSpan", "TemplateOnly", "BlockOnly"]
+        ),
+        symbol_claim(
+            "rust-multiline",
+            "src/multiline.rs",
+            8,
+            8,
+            &["InSpan", "RustStringOnly", "RustBlockOnly"]
+        ),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    for result in report["results"].as_array().expect("results") {
+        assert_eq!(result["valid"], false);
+        assert_eq!(result["reason"], "symbolMismatch");
+        let outcomes = result["symbols"].as_array().expect("symbol outcomes");
+        assert_eq!(outcomes[0]["outcome"], "in_span");
+        assert_eq!(outcomes[1]["outcome"], "absent");
+        assert_eq!(outcomes[2]["outcome"], "absent");
+    }
+    assert_eq!(report["summary"]["by_reason"]["symbolMismatch"], 2);
+}
+
+#[test]
+fn elsewhere_in_repo_scan_skips_symlinks_and_gitlinks() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join("src")).expect("src dir");
+    write_str(
+        &repo,
+        "src/main.rs",
+        "fn main() {\n    let InSpan = 1;\n}\n",
+    );
+    git(&repo, &["init", "-q"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("SymlinkOnly", repo.join("src/link.rs")).expect("symlink");
+    let commit = commit_all(&repo, "initial");
+    git(
+        &repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{commit},sub"),
+        ],
+    );
+    git(&repo, &["commit", "-q", "-m", "add gitlink"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let claims = json!([symbol_claim(
+        "skip-special",
+        "src/main.rs",
+        1,
+        2,
+        &["InSpan", "SymlinkOnly"]
+    )]);
+    let claims_path = write_claims(dir.path(), &claims);
+    let output = run_claims(&repo, &claims_path, Some(&head), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let outcomes = report["results"][0]["symbols"]
+        .as_array()
+        .expect("symbol outcomes");
+    assert_eq!(outcomes[0]["outcome"], "in_span");
+    assert_eq!(
+        outcomes[1]["outcome"], "absent",
+        "symlink target text must not be searched as source"
+    );
+}
+
+#[test]
+fn max_span_limits_relocation_candidates() {
+    let fixture = fixture();
+    let claims = json!([claim(
+        "wide-relocation",
+        "src/moved.rs",
+        2,
+        2,
+        "fn alpha() {\n    let marker = 1;\n}"
+    )]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let capped = run_claims_flags(&fixture.repo, &claims_path, "HEAD", &["--max-span", "1"]);
+    assert_exit(&capped, 1);
+    let capped_report = parse_stdout(&capped);
+    assert_eq!(capped_report["results"][0]["reason"], "snippetMismatch");
+    assert!(
+        capped_report["results"][0].get("relocation").is_none(),
+        "a 3-line snippet exceeds --max-span 1 and must not relocate"
+    );
+
+    for max_span in ["2", "0"] {
+        let output = run_claims_flags(
+            &fixture.repo,
+            &claims_path,
+            "HEAD",
+            &["--max-span", max_span],
+        );
+        assert_exit(&output, 1);
+        let report = parse_stdout(&output);
+        assert_eq!(
+            report["results"][0]["relocation"]["suggested"],
+            json!({"start_line": 4, "end_line": 6}),
+            "--max-span {max_span}"
+        );
+    }
+}
+
+#[test]
+fn ignore_indent_combines_with_max_span_for_relocation() {
+    let fixture = fixture();
+    let claims = json!([claim(
+        "dedented-wide",
+        "src/moved.rs",
+        2,
+        2,
+        "fn alpha() {\nlet marker = 1;\n}"
+    )]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let too_wide = run_claims_flags(
+        &fixture.repo,
+        &claims_path,
+        "HEAD",
+        &["--ignore-indent", "--max-span", "1"],
+    );
+    assert_exit(&too_wide, 1);
+    let too_wide_report = parse_stdout(&too_wide);
+    assert_eq!(too_wide_report["results"][0]["reason"], "snippetMismatch");
+    assert!(too_wide_report["results"][0].get("relocation").is_none());
+
+    let loose = run_claims_flags(
+        &fixture.repo,
+        &claims_path,
+        "HEAD",
+        &["--ignore-indent", "--max-span", "2"],
+    );
+    assert_exit(&loose, 1);
+    let loose_report = parse_stdout(&loose);
+    assert_eq!(
+        loose_report["results"][0]["relocation"]["suggested"],
+        json!({"start_line": 4, "end_line": 6})
+    );
+}
+
+#[test]
+fn elsewhere_in_repo_skips_binary_and_oversized_blobs() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join("src")).expect("src dir");
+    write_str(
+        &repo,
+        "src/main.rs",
+        "fn main() {\n    let InSpan = 1;\n}\n",
+    );
+    write_str(
+        &repo,
+        "src/other.rs",
+        "fn other() {\n    let NormalOnly = 1;\n}\n",
+    );
+    write_bytes(&repo, "src/binary.bin", b"\x00BinaryOnly\x00");
+    let mut large = b"fn large() {\n    let LargeOnly = 1;\n}\n".to_vec();
+    large.resize(1024 * 1024 + 1, b' ');
+    write_bytes(&repo, "src/large.rs", &large);
+    git(&repo, &["init", "-q"]);
+    let head = commit_all(&repo, "initial");
+
+    let claims = json!([symbol_claim(
+        "scan-limits",
+        "src/main.rs",
+        1,
+        2,
+        &["InSpan", "NormalOnly", "BinaryOnly", "LargeOnly"]
+    )]);
+    let claims_path = write_claims(dir.path(), &claims);
+    let output = run_claims(&repo, &claims_path, Some(&head), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let outcomes = report["results"][0]["symbols"]
+        .as_array()
+        .expect("symbol outcomes");
+    assert_eq!(outcomes[0]["outcome"], "in_span");
+    assert_eq!(outcomes[1]["outcome"], "elsewhere_in_repo");
+    assert_eq!(outcomes[1]["file"], "src/other.rs");
+    assert_eq!(outcomes[2]["outcome"], "absent");
+    assert_eq!(outcomes[3]["outcome"], "absent");
 }
 
 #[test]

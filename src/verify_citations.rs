@@ -30,9 +30,12 @@
 //!
 //! At least one of `snippet` and `symbols` is required. When both are present,
 //! both are validated. `symbols` must be a non-empty array of non-empty plain
-//! identifiers; every one must occur in the cited span outside comments and
-//! strings. Per-symbol results distinguish in-span, nearest same-file,
-//! deterministic other-file, and absent outcomes.
+//! identifiers (alphanumeric characters or `_`, with at least one letter or
+//! `_`); every one must occur in the cited span outside comments and strings.
+//! Per-symbol results distinguish in-span, nearest same-file, deterministic
+//! other-file, and absent outcomes. The other-file fallback scans regular
+//! blobs up to a per-blob size cap, skips binary blobs, and keeps only a
+//! bounded cache of lexed file text.
 //!
 //! `--rev` is an optional default revision. Each claim must have an effective
 //! revision: its own `rev` when present, otherwise `--rev`. `rev` must be a
@@ -65,8 +68,8 @@
 //! pure core gate ([`crate::core::citation::verify_element`]). A symbol claim
 //! whose identifiers are not all in span fails with `symbolMismatch`.
 //! `--max-span` defaults to the gate's 15-line difference and `0` disables the
-//! cap; `--ignore-indent` opts into leading-whitespace normalization. Snippet
-//! normalization and relocation reuse
+//! cap; `--ignore-indent` opts into per-line leading-whitespace normalization.
+//! Snippet normalization and relocation reuse
 //! [`crate::io::citation_reader::verify_citation_content`] and
 //! [`crate::io::citation_reader::relocate_citation_content`]. When a snippet
 //! does not match at the cited lines (or the cited range is invalid) but
@@ -85,11 +88,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::app::git_command;
-use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
+use crate::core::citation::{DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
@@ -99,6 +103,16 @@ use crate::io::citation_reader::{
 
 /// Report mode tag emitted in JSON.
 pub const MODE: &str = "verify_citations";
+
+/// Largest regular blob searched by the repo-wide symbol fallback. Larger
+/// blobs are skipped before `git cat-file` runs.
+const MAX_SCAN_BLOB_BYTES: u64 = 1024 * 1024;
+
+/// Memory budget for the per-file lexed-text cache used by symbol checks.
+const MAX_CODE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Entry cap for the per-file lexed-text cache, in addition to the byte budget.
+const MAX_CODE_CACHE_ENTRIES: usize = 4096;
 
 /// One input citation claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,12 +356,45 @@ pub struct CitationRelocation {
 }
 
 /// Verification outcome for one requested symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolOutcome {
+    /// The identifier occurs in the cited span.
+    InSpan,
+    /// The identifier occurs elsewhere in the cited file.
+    ElsewhereInFile,
+    /// The identifier occurs in another regular file at the commit.
+    ElsewhereInRepo,
+    /// The identifier does not occur in code in any searched blob.
+    Absent,
+}
+
+impl SymbolOutcome {
+    /// Stable snake_case spelling used in JSON and human output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InSpan => "in_span",
+            Self::ElsewhereInFile => "elsewhere_in_file",
+            Self::ElsewhereInRepo => "elsewhere_in_repo",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+impl fmt::Display for SymbolOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Verification outcome for one requested symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolResult {
     /// Symbol spelling from the input claim.
     pub symbol: String,
-    /// `in_span`, `elsewhere_in_file`, `elsewhere_in_repo`, or `absent`.
-    pub outcome: String,
+    /// Where the identifier was found (or not found).
+    pub outcome: SymbolOutcome,
     /// Other file for `elsewhere_in_repo`; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
@@ -462,7 +509,7 @@ struct ValidatedClaim {
 
 #[derive(Clone)]
 enum BlobLookup {
-    Blob(Vec<u8>),
+    Blob(Arc<[u8]>),
     Missing(String),
 }
 
@@ -470,13 +517,44 @@ struct TreeEntry {
     mode: String,
     kind: String,
     object: String,
+    /// Blob size when `ls-tree -l` supplied it.
+    size: Option<u64>,
     path: String,
 }
 
 #[derive(Default)]
 struct GitCache {
+    /// Full bytes for explicitly cited files only (bounded by the claims
+    /// input). Repo-wide scans never insert their blobs here.
     blobs: BTreeMap<(String, String), BlobLookup>,
     trees: BTreeMap<String, Vec<TreeEntry>>,
+    /// Comment-stripped, multiline-string-masked file text keyed by
+    /// `(commit, path)`, bounded by entry count and bytes.
+    code: BTreeMap<(String, String), Arc<str>>,
+    code_bytes: usize,
+}
+
+impl GitCache {
+    fn cache_code_text(&mut self, key: (String, String), text: Arc<str>) {
+        if self.code.contains_key(&key)
+            || self.code.len() >= MAX_CODE_CACHE_ENTRIES
+            || self.code_bytes.saturating_add(text.len()) > MAX_CODE_CACHE_BYTES
+        {
+            return;
+        }
+        self.code_bytes += text.len();
+        self.code.insert(key, text);
+    }
+
+    fn cited_code_text(&mut self, commit: &str, path: &str, content: &[u8]) -> Arc<str> {
+        let key = (commit.to_owned(), path.to_owned());
+        if let Some(text) = self.code.get(&key) {
+            return Arc::clone(text);
+        }
+        let text = Arc::<str>::from(lexed_code_text(Path::new(path), content));
+        self.cache_code_text(key, Arc::clone(&text));
+        text
+    }
 }
 
 /// Verify a JSON list of citations against commits in `repo_root`.
@@ -560,8 +638,7 @@ pub fn run(
             .clone();
         let mut result = match lookup {
             BlobLookup::Missing(detail) => {
-                let facts = CitationFacts::default();
-                let reason = drop_reason(facts).unwrap_or(DropReason::FileMissing);
+                let reason = DropReason::FileMissing;
                 CitationResult {
                     id: claim.id.clone(),
                     rev: rev.clone(),
@@ -579,21 +656,28 @@ pub fn run(
                 }
             }
             BlobLookup::Blob(content) => verify_blob_claim(
-                repo_root, &claim, &rev, &commit, &content, options, &mut cache,
+                repo_root,
+                &claim,
+                &rev,
+                &commit,
+                content.as_ref(),
+                options,
+                &mut cache,
             )?,
         };
         if result.valid
-            && result
-                .symbols
-                .as_ref()
-                .is_some_and(|symbols| symbols.iter().any(|symbol| symbol.outcome != "in_span"))
+            && result.symbols.as_ref().is_some_and(|symbols| {
+                symbols
+                    .iter()
+                    .any(|symbol| symbol.outcome != SymbolOutcome::InSpan)
+            })
         {
             result.valid = false;
             result.reason = Some("symbolMismatch".to_owned());
             result.detail = result.symbols.as_ref().and_then(|symbols| {
                 symbols
                     .iter()
-                    .find(|symbol| symbol.outcome != "in_span")
+                    .find(|symbol| symbol.outcome != SymbolOutcome::InSpan)
                     .map(|symbol| {
                         let location = match (&symbol.file, symbol.line) {
                             (Some(file), Some(line)) => format!(" at {file}:{line}"),
@@ -677,17 +761,7 @@ fn verify_blob_claim(
         claim
             .symbols
             .as_ref()
-            .map(|symbols| {
-                verify_symbols(
-                    repo_root,
-                    claim,
-                    commit,
-                    content,
-                    symbols,
-                    &mut cache.blobs,
-                    &mut cache.trees,
-                )
-            })
+            .map(|symbols| verify_symbols(repo_root, claim, commit, content, symbols, cache))
             .transpose()?
     } else {
         None
@@ -745,33 +819,33 @@ fn verify_symbols(
     commit: &str,
     content: &[u8],
     symbols: &[String],
-    blobs: &mut BTreeMap<(String, String), BlobLookup>,
-    trees: &mut BTreeMap<String, Vec<TreeEntry>>,
+    cache: &mut GitCache,
 ) -> Result<Vec<SymbolResult>, VerifyCitationsError> {
     let path = Path::new(&claim.file);
     let language = anchor_language(path);
-    let full_text = String::from_utf8_lossy(content);
-    let total_lines = source_line_count(content);
-    let code_text = anchor_text_for_span(path, &full_text, 1, total_lines);
+    let code_text = cache.cited_code_text(commit, &claim.file, content);
     let code_lines: Vec<&str> = code_text.split('\n').collect();
-    let mut results = Vec::with_capacity(symbols.len());
-    for symbol in symbols {
+    let mut results: Vec<Option<SymbolResult>> = Vec::with_capacity(symbols.len());
+    let mut pending: Vec<usize> = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
         let matching_lines: Vec<u32> = code_lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| identifier_occurs_in_code(line, symbol, language))
-            .map(|(index, _)| u32::try_from(index + 1).unwrap_or(u32::MAX))
+            .filter(|(_, line)| {
+                line.contains(symbol.as_str()) && identifier_occurs_in_code(line, symbol, language)
+            })
+            .map(|(line_index, _)| u32::try_from(line_index + 1).unwrap_or(u32::MAX))
             .collect();
         if matching_lines
             .iter()
             .any(|line| *line >= claim.start_line && *line <= claim.end_line)
         {
-            results.push(SymbolResult {
+            results.push(Some(SymbolResult {
                 symbol: symbol.clone(),
-                outcome: "in_span".to_owned(),
+                outcome: SymbolOutcome::InSpan,
                 file: None,
                 line: None,
-            });
+            }));
             continue;
         }
         if let Some(line) = matching_lines.into_iter().min_by_key(|line| {
@@ -784,76 +858,148 @@ fn verify_symbols(
                 *line,
             )
         }) {
-            results.push(SymbolResult {
+            results.push(Some(SymbolResult {
                 symbol: symbol.clone(),
-                outcome: "elsewhere_in_file".to_owned(),
+                outcome: SymbolOutcome::ElsewhereInFile,
                 file: None,
                 line: Some(line),
-            });
+            }));
             continue;
         }
-        if let Some((file, line)) =
-            find_symbol_elsewhere_in_repo(repo_root, commit, &claim.file, symbol, blobs, trees)?
-        {
-            results.push(SymbolResult {
-                symbol: symbol.clone(),
-                outcome: "elsewhere_in_repo".to_owned(),
-                file: Some(file),
-                line: Some(line),
-            });
-        } else {
-            results.push(SymbolResult {
-                symbol: symbol.clone(),
-                outcome: "absent".to_owned(),
-                file: None,
-                line: None,
+        results.push(None);
+        pending.push(index);
+    }
+
+    if !pending.is_empty() {
+        let pending_symbols: Vec<String> = pending
+            .iter()
+            .map(|index| symbols[*index].clone())
+            .collect();
+        let found = find_symbols_elsewhere_in_repo(
+            repo_root,
+            commit,
+            &claim.file,
+            &pending_symbols,
+            cache,
+        )?;
+        for index in pending {
+            let symbol = &symbols[index];
+            results[index] = Some(match found.get(symbol) {
+                Some((file, line)) => SymbolResult {
+                    symbol: symbol.clone(),
+                    outcome: SymbolOutcome::ElsewhereInRepo,
+                    file: Some(file.clone()),
+                    line: Some(*line),
+                },
+                None => SymbolResult {
+                    symbol: symbol.clone(),
+                    outcome: SymbolOutcome::Absent,
+                    file: None,
+                    line: None,
+                },
             });
         }
     }
-    Ok(results)
+
+    Ok(results
+        .into_iter()
+        .map(|result| result.expect("every symbol result is filled"))
+        .collect())
 }
 
-fn find_symbol_elsewhere_in_repo(
+fn find_symbols_elsewhere_in_repo(
     repo_root: &Path,
     commit: &str,
     cited_file: &str,
-    symbol: &str,
-    blobs: &mut BTreeMap<(String, String), BlobLookup>,
-    trees: &mut BTreeMap<String, Vec<TreeEntry>>,
-) -> Result<Option<(String, u32)>, VerifyCitationsError> {
+    symbols: &[String],
+    cache: &mut GitCache,
+) -> Result<BTreeMap<String, (String, u32)>, VerifyCitationsError> {
+    let GitCache {
+        trees,
+        code,
+        code_bytes,
+        ..
+    } = cache;
     if !trees.contains_key(commit) {
         trees.insert(commit.to_owned(), list_tree(repo_root, commit)?);
     }
     let tree = trees.get(commit).expect("tree inserted above");
+    let mut unresolved: BTreeSet<&str> = symbols.iter().map(String::as_str).collect();
+    let mut found = BTreeMap::new();
     for entry in tree.iter().filter(|entry| {
         entry.path != cited_file
             && entry.kind == "blob"
             && matches!(entry.mode.as_str(), "100644" | "100755")
     }) {
-        let key = (commit.to_owned(), entry.path.clone());
-        if !blobs.contains_key(&key) {
-            let content = read_blob_object(repo_root, &entry.object)?;
-            blobs.insert(key.clone(), BlobLookup::Blob(content));
+        if unresolved.is_empty() {
+            break;
         }
-        let Some(BlobLookup::Blob(content)) = blobs.get(&key) else {
+        let Some(text) = scanned_code_text(repo_root, commit, entry, code, code_bytes)? else {
             continue;
         };
-        if let Some(line) = first_identifier_line(Path::new(&entry.path), content, symbol) {
-            return Ok(Some((entry.path.clone(), line)));
+        let language = anchor_language(Path::new(&entry.path));
+        let resolved: Vec<(&str, u32)> = unresolved
+            .iter()
+            .copied()
+            .filter_map(|symbol| {
+                first_identifier_line_in_code(&text, language, symbol).map(|line| (symbol, line))
+            })
+            .collect();
+        for (symbol, line) in resolved {
+            unresolved.remove(symbol);
+            found.insert(symbol.to_owned(), (entry.path.clone(), line));
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
-fn first_identifier_line(path: &Path, content: &[u8], symbol: &str) -> Option<u32> {
-    let language = anchor_language(path);
+fn scanned_code_text(
+    repo_root: &Path,
+    commit: &str,
+    entry: &TreeEntry,
+    code: &mut BTreeMap<(String, String), Arc<str>>,
+    code_bytes: &mut usize,
+) -> Result<Option<Arc<str>>, VerifyCitationsError> {
+    let key = (commit.to_owned(), entry.path.clone());
+    if let Some(text) = code.get(&key) {
+        return Ok(Some(Arc::clone(text)));
+    }
+    if entry.size.is_some_and(|size| size > MAX_SCAN_BLOB_BYTES) {
+        return Ok(None);
+    }
+    let content = read_blob_object(repo_root, &entry.object)?;
+    if u64::try_from(content.len()).unwrap_or(u64::MAX) > MAX_SCAN_BLOB_BYTES
+        || content.contains(&0)
+    {
+        return Ok(None);
+    }
+    let text = Arc::<str>::from(lexed_code_text(Path::new(&entry.path), &content));
+    if code.len() < MAX_CODE_CACHE_ENTRIES
+        && code_bytes.saturating_add(text.len()) <= MAX_CODE_CACHE_BYTES
+    {
+        *code_bytes += text.len();
+        code.insert(key, Arc::clone(&text));
+    }
+    Ok(Some(text))
+}
+
+fn lexed_code_text(path: &Path, content: &[u8]) -> String {
     let full_text = String::from_utf8_lossy(content);
     let total_lines = source_line_count(content);
-    let code_text = anchor_text_for_span(path, &full_text, 1, total_lines);
+    anchor_text_for_span(path, &full_text, 1, total_lines)
+}
+
+fn first_identifier_line_in_code(
+    code_text: &str,
+    language: crate::io::citation_reader::AnchorLanguage,
+    symbol: &str,
+) -> Option<u32> {
     code_text
         .split('\n')
         .enumerate()
-        .find(|(_, line)| identifier_occurs_in_code(line, symbol, language))
+        .find(|(_, line)| {
+            line.contains(symbol) && identifier_occurs_in_code(line, symbol, language)
+        })
         .map(|(index, _)| u32::try_from(index + 1).unwrap_or(u32::MAX))
 }
 
@@ -917,7 +1063,7 @@ fn validate_claim(claim: &CitationClaim, index: usize) -> Result<(), VerifyCitat
                     index,
                     id: Some(claim.id.clone()),
                     detail: format!(
-                        "symbol {symbol:?} must be a non-empty identifier containing only alphanumeric characters or '_'"
+                        "symbol {symbol:?} must be a non-empty identifier containing only alphanumeric characters or '_', with at least one letter or '_'"
                     ),
                 });
             }
@@ -934,7 +1080,7 @@ fn validate_claim(claim: &CitationClaim, index: usize) -> Result<(), VerifyCitat
 fn is_valid_symbol(symbol: &str) -> bool {
     !symbol.is_empty()
         && symbol.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
-        && symbol.chars().any(char::is_alphanumeric)
+        && symbol.chars().any(|ch| ch.is_alphabetic() || ch == '_')
 }
 
 /// Validate a citation path against git tree semantics.
@@ -1044,9 +1190,8 @@ fn lookup_blob(
         )));
     };
     match (entry.mode.as_str(), entry.kind.as_str()) {
-        ("100644" | "100755", "blob") => {
-            read_blob_object(repo_root, &entry.object).map(BlobLookup::Blob)
-        }
+        ("100644" | "100755", "blob") => read_blob_object(repo_root, &entry.object)
+            .map(|bytes| BlobLookup::Blob(Arc::from(bytes))),
         ("120000", _) => Ok(BlobLookup::Missing(format!(
             "cited path is a symbolic link at commit {}",
             short_commit(commit)
@@ -1068,7 +1213,7 @@ fn lookup_blob(
 
 fn list_tree(repo_root: &Path, commit: &str) -> Result<Vec<TreeEntry>, VerifyCitationsError> {
     let output = git_command(repo_root)
-        .args(["ls-tree", "-r", "-z", "--full-tree", commit])
+        .args(["ls-tree", "-r", "-l", "-z", "--full-tree", commit])
         .output()
         .map_err(|err| VerifyCitationsError::Git {
             operation: "ls-tree",
@@ -1118,17 +1263,24 @@ fn parse_ls_tree(stdout: &[u8]) -> Vec<TreeEntry> {
             let tab = record.iter().position(|byte| *byte == b'\t')?;
             let header = std::str::from_utf8(&record[..tab]).ok()?;
             let path = String::from_utf8_lossy(&record[tab + 1..]).into_owned();
-            let mut parts = header.split(' ');
+            let mut parts = header.split_whitespace();
             let mode = parts.next()?.to_owned();
             let kind = parts.next()?.to_owned();
             let object = parts.next()?.to_owned();
-            if parts.next().is_some() {
-                return None;
-            }
+            let size = match parts.next() {
+                Some(raw) => {
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    raw.parse::<u64>().ok()
+                }
+                None => None,
+            };
             Some(TreeEntry {
                 mode,
                 kind,
                 object,
+                size,
                 path,
             })
         })
@@ -1165,13 +1317,6 @@ fn relocation_for(
     })
 }
 
-fn drop_reason(facts: CitationFacts) -> Option<DropReason> {
-    match verify_element(SourceKind::LlmDraft, facts) {
-        VerifyResult::Kept(_) => None,
-        VerifyResult::Dropped(reason) => Some(reason),
-    }
-}
-
 fn short_commit(commit: &str) -> &str {
     commit.get(..commit.len().min(7)).unwrap_or(commit)
 }
@@ -1200,5 +1345,41 @@ mod tests {
         let bounded = bound_git_message(long);
         assert_eq!(bounded.chars().count(), 513);
         assert!(bounded.ends_with('…'));
+    }
+
+    #[test]
+    fn blob_lookup_clone_shares_backing_storage() {
+        let lookup = BlobLookup::Blob(Arc::from(vec![1u8, 2, 3]));
+        let cloned = lookup.clone();
+        let (BlobLookup::Blob(left), BlobLookup::Blob(right)) = (lookup, cloned) else {
+            panic!("expected blob variants");
+        };
+        assert!(Arc::ptr_eq(&left, &right));
+    }
+
+    #[test]
+    fn symbol_validation_requires_a_letter_or_underscore() {
+        assert!(is_valid_symbol("foo"));
+        assert!(is_valid_symbol("foo_2"));
+        assert!(is_valid_symbol("_private"));
+        assert!(is_valid_symbol("_"));
+        assert!(is_valid_symbol("café2"));
+        assert!(!is_valid_symbol("123"));
+        assert!(!is_valid_symbol(""));
+        assert!(!is_valid_symbol("two words"));
+        assert!(!is_valid_symbol("a-b"));
+    }
+
+    #[test]
+    fn ls_tree_parser_reads_optional_size_column() {
+        let plain = parse_ls_tree(b"100644 blob abc123\tpath/a.rs\0");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].size, None);
+        let sized = parse_ls_tree(b"100644 blob abc123     17\tpath/a.rs\0");
+        assert_eq!(sized.len(), 1);
+        assert_eq!(sized[0].size, Some(17));
+        let gitlink = parse_ls_tree(b"160000 commit abc123 -\tsub\0");
+        assert_eq!(gitlink.len(), 1);
+        assert_eq!(gitlink[0].size, None);
     }
 }

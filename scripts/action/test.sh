@@ -279,7 +279,7 @@ cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
 cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
 mkdir -p "$case_repo/briefs"
 cat >"$case_repo/briefs/manifest.json" <<'BRIEF_MANIFEST'
-{"brief_version":1,"fingerprint_version":1,"nasca_version":"test","commit":"fixture","spec_sha256":"0000000000000000000000000000000000000000000000000000000000000000","operations":[{"method":"GET","path":"/nodes/{id}","operation_id":"getNode","slug":"get-node","pointer":"/paths/GET ~1nodes~1{id}"}]}
+{"brief_version":1,"fingerprint_version":1,"nasca_version":"test","commit":"fixture","spec_sha256":"ed0c883dbf78ddb7ae3a8e0ee88747491acf2b738bb7225a1914d7cddf49540b","operations":[{"method":"GET","path":"/nodes/{id}","operation_id":"getNode","slug":"get-node","pointer":"/paths/GET ~1nodes~1{id}"}]}
 BRIEF_MANIFEST
 run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
   INPUT_BRIEFS=briefs INPUT_WORKING_DIRECTORY=src INPUT_SARIF=true
@@ -381,6 +381,24 @@ done
 run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
   INPUT_JSON=false PATH="$case_dir/bin"
 end_case
+expect_in "$case_dir/outputs" "exit-code-class=drift"
+expect_in "$case_dir/outputs" "findings=3"
+expect_in "$case_dir/stdout" "python3 not found"
+expect_in "$case_dir/stdout" "::error::nasca port gate failed with exit 3"
+
+# 8h2. Without python3, the JSON-mode shell fallback still counts records.
+begin_case port-gate-no-python-json 3
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+replace_text "$case_repo/port/openapi.yaml" 'format: "uuid"' 'format: "int64"'
+mkdir -p "$case_dir/bin"
+for tool in bash dirname basename mkdir tee cat head grep wc tr rm; do
+  ln -s "$(command -v "$tool")" "$case_dir/bin/$tool"
+done
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  PATH="$case_dir/bin"
+end_case
+expect_in "$case_dir/outputs" "exit-code=3"
 expect_in "$case_dir/outputs" "exit-code-class=drift"
 expect_in "$case_dir/outputs" "findings=3"
 expect_in "$case_dir/stdout" "python3 not found"
@@ -556,6 +574,27 @@ GITHUB_OUTPUT="$case_dir/outputs" GITHUB_STEP_SUMMARY="$case_dir/summary" \
 end_case
 expect_in "$case_dir/stdout" "bad | value 50%25 second line"
 expect_in "$case_dir/summary" 'GET /x\|y'
+
+# 23b. A port record without a grade is not mislabeled as PORT-DRIFT.
+case_name=summary-unknown-grade
+case_dir="$tmp/cases/$case_name"
+mkdir -p "$case_dir"
+cat >"$case_dir/report.json" <<'JSON'
+{"profile":"port","port_gate":{"passed":false,"added":0,"missing":0,"changed":1},"changes":[{"kind":"mystery_change","pointer":"/p"}]}
+JSON
+if GITHUB_OUTPUT="$case_dir/outputs" GITHUB_STEP_SUMMARY="$case_dir/summary" \
+  NASCA_CMD=changes NASCA_EXIT=3 NASCA_JSON="$case_dir/report.json" \
+  NASCA_EMIT_JSON=true NASCA_OUTDIR="$case_dir" NASCA_PORT_GATE=true \
+  python3 "${root}/scripts/action/summarize.py" >"$case_dir/stdout" 2>"$case_dir/stderr"; then
+  echo "ok   $case_name (exit 0)"
+else
+  failures=$((failures + 1))
+  echo "FAIL $case_name: summarize.py failed" >&2
+  cat "$case_dir/stderr" >&2
+fi
+expect_in "$case_dir/summary" "| UNKNOWN-GRADE | mystery_change |"
+expect_not_in "$case_dir/summary" "PORT-DRIFT"
+expect_not_in "$case_dir/stdout" "PORT-DRIFT"
 
 # 24. The installer rejects an unsupported platform when prebuilt is forced.
 case_name=install-unsupported

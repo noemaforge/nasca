@@ -7050,7 +7050,15 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         return lines.join("\n");
     }
 
-    let normalized = normalized_lines(full_text.as_bytes());
+    let is_rust = language == AnchorLanguage::Rust;
+    let masked_rust;
+    let effective_full_text = if is_rust {
+        masked_rust = mask_rust_block_comments_preserve_len(full_text);
+        masked_rust.as_str()
+    } else {
+        full_text
+    };
+    let normalized = normalized_lines(effective_full_text.as_bytes());
     if start == 0 || end < start || end as usize > normalized.len() {
         return String::new();
     }
@@ -7059,15 +7067,50 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         .map(|line| String::from_utf8_lossy(line))
         .collect::<Vec<_>>()
         .join("\n");
-    let is_rust = language == AnchorLanguage::Rust;
     let stripped = strip_comments(&span_text, is_rust);
     if is_rust {
-        let initial_state = string_line_state_before(full_text, start);
+        let initial_state = string_line_state_before(effective_full_text, start);
         mask_multiline_raw_strings(&stripped, &span_text, initial_state)
     } else {
         let initial_state = python_line_state_before(full_text, start);
         mask_multiline_python_strings(&stripped, &span_text, initial_state)
     }
+}
+
+/// Blank Rust `/* ... */` block comments (including nested ones) while
+/// preserving byte length and line positions. String, raw-string, and char
+/// literals and `//` line comments are skipped so comment markers inside them
+/// are not treated as block-comment delimiters. Unterminated block comments
+/// mask through the end of the text (fail closed).
+fn mask_rust_block_comments_preserve_len(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = rust_block_comment_end(source, i).unwrap_or(bytes.len());
+            for byte in &mut out[i..end] {
+                if *byte != b'\n' && *byte != b'\r' {
+                    *byte = b' ';
+                }
+            }
+            i = end;
+            continue;
+        }
+        if let Some(after) = skip_string_literal_at(source, i, AnchorLanguage::Rust) {
+            i = after.max(i + 1);
+            continue;
+        }
+        i = next_char_boundary(source, i);
+    }
+    String::from_utf8(out).unwrap_or_else(|_| source.to_owned())
 }
 
 /// Strip comments using the lexical rules of `language`.

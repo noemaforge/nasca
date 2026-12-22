@@ -299,6 +299,56 @@ fn git_mode_sarif_locates_the_to_spec() {
 }
 
 #[test]
+fn plain_mode_sarif_relativizes_spec_when_cwd_differs_from_repo() {
+    let root = TempDir::new().expect("root fixture");
+    let repo = root.path().join("repo");
+    copy_side("axum", &repo.join("original"));
+    copy_side("fastapi", &repo.join("port"));
+    let port_spec = repo.join("port/openapi.yaml");
+    let mut spec: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(&port_spec).expect("read port spec"))
+            .expect("parse port spec");
+    spec["components"]["schemas"]["Node"]["properties"]["id"]["format"] = json!("int64");
+    fs::write(
+        &port_spec,
+        serde_yaml_ng::to_string(&spec).expect("serialize drift"),
+    )
+    .expect("drift");
+    let cwd = root.path().join("work");
+    fs::create_dir_all(&cwd).expect("cwd dir");
+
+    let output = Command::new(BIN)
+        .current_dir(&cwd)
+        .args([
+            "changes",
+            "--repo",
+            "../repo",
+            "--profile",
+            "port",
+            "--spec-a",
+            "../repo/original/openapi.yaml",
+            "--spec-b",
+            "../repo/port/openapi.yaml",
+            "--sarif",
+            "out.sarif",
+        ])
+        .env("GIT_CEILING_DIRECTORIES", "/nonexistent")
+        .output()
+        .expect("run port gate");
+    assert_eq!(output.status.code(), Some(PORT_EXIT_DRIFT));
+    let document: Value =
+        serde_json::from_slice(&fs::read(repo.join("out.sarif")).expect("read SARIF"))
+            .expect("SARIF JSON");
+    assert_valid_sarif(&document);
+    let results = document["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "port/openapi.yaml"
+    );
+}
+
+#[test]
 fn sarif_stdout_suppresses_markdown_and_stdout_conflicts_are_rejected() {
     let fixture = fixture_pair(true);
     let output = run(fixture.path(), &["--sarif", "-"]);

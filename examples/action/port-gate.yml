@@ -21,7 +21,7 @@ jobs:
 
       # Strict by default: added, missing, or changed structure fails the job.
       # For a staged port, set `briefs: port-briefs` to use its manifest scope.
-      - uses: noemaforge/nasca@v1
+      - uses: noemaforge/nasca@v0.5.2
         id: port
         with:
           port-gate: true

@@ -23,8 +23,8 @@ jobs:
       # summary table, and fails the step on policy violations.
       # Add `baseline: .github/nasca-baseline.json` to fail only on regressions
       # against a committed baseline.
-      - uses: noemaforge/nasca@v0.4.0
+      - uses: noemaforge/nasca@v0.5.2
         with:
-          version: v0.4.0
+          version: v0.5.2
           command: verify
           policy: nasca.toml

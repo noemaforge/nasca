@@ -20,9 +20,9 @@ jobs:
           # Both revisions are assembled, so the base commit must be present.
           fetch-depth: 0
 
-      - uses: noemaforge/nasca@v0.4.0
+      - uses: noemaforge/nasca@v0.5.2
         with:
-          version: v0.4.0
+          version: v0.5.2
           command: changes
           from: origin/${{ github.base_ref }}
           to: HEAD
