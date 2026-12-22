@@ -46,5 +46,8 @@ install-updater = false
 "actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
 "actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6"
 
+# Pin both macOS targets to macOS 26 images permanently (the macos-15 arm64
+# pool proved unavailable during the v0.6.0 release).
 [dist.github-custom-runners]
 aarch64-apple-darwin = "macos-26"
+x86_64-apple-darwin = "macos-26-intel"
