@@ -6,14 +6,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use nasca::app::{App, RouteTaskInput, SchemaTaskInput, build_route_task, build_schema_task};
+use nasca::app::{
+    App, FragmentEvidence, RouteTaskInput, SchemaTaskInput, build_route_task, build_schema_task,
+};
 use nasca::citations::{MAX_CHANGED_LINES, MAX_CHANGED_RANGES};
 use nasca::core::discovery::{DiscoverySource, Method, Transport};
 use nasca::core::fragment::{
     Citation, DraftFragment, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
     SchemaFragment, SchemaType, SourceKind,
 };
-use nasca::io::store::TaskKind;
+use nasca::io::probe_runner::{ProbeRunSummary, StepSummary};
+use nasca::io::store::{ProbeRun, TaskKind};
 use nasca::mcp::tools::{
     CitationsArgs, FindSchemaArgs, UsagesArgs, run_citations, run_find_schema, run_usages,
 };
@@ -809,6 +812,145 @@ fn citations_inverts_evidence_and_filters_lines() {
     )
     .expect_err("blank file");
     assert_eq!(blank.code, "invalid_arguments");
+}
+
+#[test]
+fn observed_evidence_inverts_exactly_with_route_identities() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    seed_models_workspace(repo);
+    let mut app = App::open(repo).expect("open");
+
+    let probe_run = ProbeRun {
+        id: None,
+        base_url: "http://127.0.0.1:9090".to_owned(),
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        finished_at: Some("2026-01-01T00:00:01Z".to_owned()),
+        summary_json: Some(
+            serde_json::to_string(&ProbeRunSummary {
+                base_url: "http://127.0.0.1:9090".to_owned(),
+                auth_configured: false,
+                steps: vec![StepSummary {
+                    name: "get-api-users".to_owned(),
+                    method: "GET".to_owned(),
+                    path_template: "/api/users".to_owned(),
+                    status: Some(200),
+                    status_matched: true,
+                    expected_status: vec![200],
+                    unauthenticated_status: None,
+                    saved_variables: Vec::new(),
+                    response_json_present: true,
+                    response_content_type: Some("application/json".to_owned()),
+                    error: None,
+                }],
+                all_statuses_matched: true,
+                has_errors: false,
+            })
+            .expect("summary json"),
+        ),
+    };
+    let probe_run_id = app
+        .store_mut()
+        .expect("store")
+        .insert_probe_run(&probe_run)
+        .expect("insert probe run");
+
+    let route_pointer = "/paths/GET ~1api~1users/responses/200";
+    let email_pointer = "/components/schemas/User/properties/email";
+    for (task_id, pointer, grade) in [
+        ("route:GET /api/users", route_pointer, "observed:2"),
+        ("schema:User", email_pointer, "observed:1"),
+    ] {
+        let store = app.store_mut().expect("store");
+        let mut row = store
+            .get_verified_fragment(task_id)
+            .expect("get fragment")
+            .expect("fragment row");
+        let mut evidence: FragmentEvidence =
+            serde_json::from_str(&row.evidence_json).expect("evidence json");
+        let record = evidence
+            .kept
+            .iter_mut()
+            .find(|record| record.pointer == pointer)
+            .unwrap_or_else(|| panic!("missing kept pointer {pointer}"));
+        record.evidence = grade.to_owned();
+        row.evidence_json = serde_json::to_string(&evidence).expect("serialize evidence");
+        store
+            .upsert_verified_fragment(&row)
+            .expect("store observed evidence");
+    }
+
+    let route_evidence = evidence(
+        &app,
+        &EvidenceQuery {
+            target: "route:GET /api/users".to_owned(),
+            element_kind: None,
+            limit: 200,
+            offset: 0,
+        },
+    )
+    .expect("route evidence");
+    let route_entry = route_evidence
+        .evidence
+        .iter()
+        .find(|entry| entry.pointer == route_pointer)
+        .unwrap_or_else(|| panic!("missing route evidence: {route_evidence:?}"));
+    assert_eq!(route_entry.grade, "observed:2");
+    assert_eq!(route_entry.source_stage, "probe");
+    assert_eq!(route_entry.observed_runs.len(), 1);
+    assert_eq!(
+        route_entry.observed_runs[0].probe_run_id,
+        Some(probe_run_id)
+    );
+    assert_eq!(route_entry.observed_runs[0].steps, vec!["get-api-users"]);
+
+    let schema_evidence = evidence(
+        &app,
+        &EvidenceQuery {
+            target: "schema:User".to_owned(),
+            element_kind: None,
+            limit: 200,
+            offset: 0,
+        },
+    )
+    .expect("schema evidence");
+    let email_entry = schema_evidence
+        .evidence
+        .iter()
+        .find(|entry| entry.pointer == email_pointer)
+        .unwrap_or_else(|| panic!("missing schema evidence: {schema_evidence:?}"));
+    assert_eq!(email_entry.grade, "observed:1");
+    assert_eq!(email_entry.source_stage, "probe");
+    assert_eq!(email_entry.observed_runs.len(), 1);
+    assert_eq!(
+        email_entry.observed_runs[0].probe_run_id,
+        Some(probe_run_id)
+    );
+    assert_eq!(email_entry.observed_runs[0].steps, vec!["get-api-users"]);
+
+    let cited = citations(
+        &app,
+        &CitationsQuery {
+            file: "src/models.rs".to_owned(),
+            line_start: None,
+            line_end: None,
+            limit: 200,
+            offset: 0,
+        },
+    )
+    .expect("citations");
+    let cited_route = cited
+        .matches
+        .iter()
+        .find(|entry| entry.pointer == route_pointer)
+        .unwrap_or_else(|| panic!("route not cited: {cited:?}"));
+    let cited_email = cited
+        .matches
+        .iter()
+        .find(|entry| entry.pointer == email_pointer)
+        .unwrap_or_else(|| panic!("email not cited: {cited:?}"));
+    assert_eq!(cited_route, route_entry);
+    assert_eq!(cited_email, email_entry);
 }
 
 fn assert_eq_sorted(matches: &[nasca::explain::ElementExplanation]) {

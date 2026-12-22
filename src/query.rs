@@ -2491,8 +2491,6 @@ pub fn citations(app: &App, query: &CitationsQuery) -> Result<CitationsResult, A
     Ok(citations_in(query, &inputs.inputs()))
 }
 
-/// Pure [`citations`] over loaded rows.
-#[must_use]
 fn task_route_identities(
     task_id: &str,
     tasks_by_id: &BTreeMap<&str, &Task>,
@@ -2524,6 +2522,8 @@ fn task_route_identities(
     }
 }
 
+/// Pure [`citations`] over loaded rows.
+#[must_use]
 pub fn citations_in(query: &CitationsQuery, inputs: &QueryInputs<'_>) -> CitationsResult {
     let range = match (query.line_start, query.line_end) {
         (Some(start), Some(end)) => Some((start, end)),

@@ -31,8 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifications are file-level `binary` hits; absent `rev` compares at A, a
   different `rev` is reported as `not_comparable`, and malformed/unresolvable
   present `rev` is bad input), with direct vs `nearby` context hits and
-  overlap-only reporting. Claims are validated with the same shape/symbol/
-  path/range rules as `verify-citations`; nested lists are bounded
+  overlap-only reporting. Claims use the shared shape/symbol/path validation
+  from `verify-citations` plus stricter claims-mode line-range sanity
+  (`1 <= start_line <= end_line`; zero/reversed ranges are rejected as bad
+  input); nested lists are bounded
   (`matched_properties`/`changed_ranges` at 200, `changed_lines` at 10,000)
   with total/truncation metadata, and workspace citations are built directly
   from loaded kept evidence. Docs include the tools, CLI modes,

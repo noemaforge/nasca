@@ -1559,13 +1559,14 @@ substring, `--property` is a case-insensitive property-name/path substring,
 `--type` is an exact JSON schema type (`string`, `integer`, `number`,
 `boolean`, `array`, `object`, `null`), `--format` is an exact format spelling
 (for example `uuid`), `--grade` matches an evidence grade (`static`, `cited`,
-`inferred`, `observed`, `observed:<n>`, or `unknown`; `unknown` matches
-missing grades on dropped/unverified/pending elements and unrecognized grade
-spellings), and `--observed` requires a present grade (`true` requires
-`observed:<n>`; `false` requires a present non-observed grade, so missing
-grades match neither). Only elements present in stored kept evidence are
-returned: dropped/unverified draft properties and declaration citations are
-excluded, and kept citations/grades come from `evidence_json`. `--limit`
+`inferred`, `observed`, `observed:<n>`, or `unknown`; `unknown` matches a
+missing schema/declaration grade on pending or unverified schema tasks and
+unrecognized stored grade spellings), and `--observed` requires a present
+grade (`true` requires `observed:<n>`; `false` requires a present non-observed
+grade, so missing grades match neither). Only elements present in stored kept
+evidence are returned: dropped/unverified draft properties and declaration
+citations are excluded (so `unknown` does not surface dropped properties), and
+kept citations/grades come from `evidence_json`. `--limit`
 defaults to `20`, rejects `0` as a usage error, and clamps values above `200`;
 `--offset` pages through results. Results are sorted deterministically by
 `(schema, task_id)` and each match carries the canonical schema pointer,
