@@ -2,6 +2,7 @@
 //! the external Vimanam CLI.
 
 pub mod citation_reader;
+pub mod git_repo;
 pub(crate) mod go_lex;
 pub(crate) mod js_lex;
 pub mod openapi_emit;

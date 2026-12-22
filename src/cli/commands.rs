@@ -1252,6 +1252,7 @@ impl From<AppError> for CliError {
             AppError::OutputExists { .. } => "output_exists",
             AppError::RefreshBaseMissing { .. } => "refresh_base_missing",
             AppError::InvalidGitRef { .. } => "invalid_git_ref",
+            AppError::RepoRootUntracked(_) => "repo_root_untracked",
         };
         Self::new(code, err.to_string())
     }
