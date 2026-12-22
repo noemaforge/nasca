@@ -1179,6 +1179,11 @@ pub struct InitResult {
     pub created_at: String,
     /// Whether `.nasca/` was added to the git `info/exclude` file.
     pub git_exclude: GitExcludeStatus,
+    /// How the root relates to the enclosing git work tree: `top_level`,
+    /// `subdirectory` (a tracked directory of a larger repository, with its
+    /// `prefix`), `untracked` (inside a repository that tracks nothing under
+    /// it: no commit is pinned), `not_a_repository`, or `unavailable`.
+    pub git_location: crate::io::git_repo::GitLocation,
 }
 
 /// Runtime (non-usage) CLI failure with a stable machine-readable code.
@@ -2075,6 +2080,7 @@ fn run_init(repo: &Path, repin: bool) -> Result<InitResult, CliError> {
     let current_commit = outcome.current_commit;
     let drifted = outcome.drifted;
     let repinned = outcome.repinned;
+    let git_location = outcome.git_location;
     let app = outcome.app;
     let repo_root = app
         .repo_root()
@@ -2100,6 +2106,7 @@ fn run_init(repo: &Path, repin: bool) -> Result<InitResult, CliError> {
         adapters,
         created_at: meta.created_at,
         git_exclude,
+        git_location,
     })
 }
 
@@ -2449,6 +2456,23 @@ fn print_init_human(result: &InitResult) -> Result<(), CliError> {
         result.repo_root.display(),
         result.workspace_path.display(),
     );
+    match &result.git_location {
+        crate::io::git_repo::GitLocation::Subdirectory { top_level, prefix } => {
+            out.push_str(&format!(
+                "  git repository: {} (tracked subdirectory {prefix})\n",
+                top_level.display()
+            ));
+        }
+        location @ crate::io::git_repo::GitLocation::Untracked { .. } => {
+            if let Some(warning) = location.untracked_warning(&result.repo_root) {
+                eprintln!("nasca: warning: {warning}");
+            }
+            out.push_str(
+                "  git repository: (the enclosing repository does not track this root; no commit pinned)\n",
+            );
+        }
+        _ => {}
+    }
     if result.drifted {
         let previous = result.previous_commit.as_deref().unwrap_or("(none)");
         if result.repinned {

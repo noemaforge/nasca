@@ -14,17 +14,13 @@ mod tests {
     use crate::core::brief::{
         acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
     };
-    use crate::core::claim_scan::{
-        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, SourceLanguage,
-        claim_status, first_symbol_hit, source_language, summarize, symbol_scan_eligible,
-    };
-    use crate::core::repo_scope::{
-        Location, ReadScope, RepoPath, RootFacts, TrackProbe, classify, from_git, pinned_commit,
-        read_path, read_scope, scope_paths, to_git,
-    };
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
+    };
+    use crate::core::claim_scan::{
+        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, SourceLanguage, claim_status,
+        first_symbol_hit, source_language, summarize, symbol_scan_eligible,
     };
     use crate::core::discovery::{
         Candidate, DiscoveredRoute, DiscoverySource, GateStatus, Method, RouteKey, Transport,
@@ -52,6 +48,10 @@ mod tests {
     use crate::core::probe::{
         Observation, ObservedPresence, PrimType, ProbeOutcome, ProbeState, ProbeVerdict,
         apply_verdict, confirm, emits_task, reconcile, verdict_of,
+    };
+    use crate::core::repo_scope::{
+        Location, ReadScope, RepoPath, RootFacts, TrackProbe, classify, from_git, pinned_commit,
+        read_path, read_scope, scope_paths, to_git,
     };
     use serde_json::{Value, json};
 
@@ -956,7 +956,9 @@ mod tests {
     // ---------------------------------------------------------------------
 
     fn parse_repo_path(value: &Value) -> RepoPath {
-        parse_vec(value, "Path", |part| expect_str(part, "path component").to_owned())
+        parse_vec(value, "Path", |part| {
+            expect_str(part, "path component").to_owned()
+        })
     }
 
     fn encode_repo_path(path: &RepoPath) -> Value {
@@ -2166,14 +2168,12 @@ mod tests {
                     parse_opt_string,
                     |extension| source_language(extension.as_deref()),
                     |value| {
-                        (!value.is_null()).then(|| {
-                            match expect_str(value, "SourceLanguage") {
-                                "rust" => SourceLanguage::Rust,
-                                "javaScript" => SourceLanguage::JavaScript,
-                                "go" => SourceLanguage::Go,
-                                "python" => SourceLanguage::Python,
-                                other => panic!("unknown SourceLanguage {other:?}"),
-                            }
+                        (!value.is_null()).then(|| match expect_str(value, "SourceLanguage") {
+                            "rust" => SourceLanguage::Rust,
+                            "javaScript" => SourceLanguage::JavaScript,
+                            "go" => SourceLanguage::Go,
+                            "python" => SourceLanguage::Python,
+                            other => panic!("unknown SourceLanguage {other:?}"),
                         })
                     },
                     |language| {

@@ -69,6 +69,7 @@ use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
 };
+use crate::io::git_repo::{GitRepo, UntrackedRoot};
 use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
 use crate::io::sha256::sha256_hex;
 use crate::io::store::backup_workspace_read_only;
@@ -310,6 +311,9 @@ pub enum ChangesError {
         /// Parser message.
         message: String,
     },
+    /// The root is inside a git work tree that tracks nothing under it
+    /// (issue #153); its commits are never read for this root.
+    RepoRootUntracked(UntrackedRoot),
     /// No workspace database exists for assembly mode.
     WorkspaceMissing {
         /// Repository root searched.
@@ -364,6 +368,7 @@ impl ChangesError {
         match self {
             Self::InvalidGitRef { .. } => "invalid_git_ref",
             Self::Git { .. } => "git_error",
+            Self::RepoRootUntracked(_) => "repo_root_untracked",
             Self::Io(_) => "io_error",
             Self::Json(_) => "json_error",
             Self::Yaml { .. } => "yaml_error",
@@ -388,6 +393,7 @@ impl fmt::Display for ChangesError {
             Self::Git { operation, message } => {
                 write!(f, "git {operation} failed: {message}")
             }
+            Self::RepoRootUntracked(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "{err}"),
             Self::Json(err) => write!(f, "JSON error: {err}"),
             Self::Yaml { source, message } => {
@@ -430,6 +436,7 @@ impl std::error::Error for ChangesError {
         match self {
             Self::Io(err) => Some(err),
             Self::Json(err) => Some(err),
+            Self::RepoRootUntracked(err) => Some(err),
             Self::InvalidGitRef { .. }
             | Self::Git { .. }
             | Self::Yaml { .. }
@@ -1124,10 +1131,14 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
         return run_plain(options);
     }
     let repo_root = fs::canonicalize(repo_root)?;
-    let from_commit = resolve_ref(&repo_root, &options.from)?;
-    let to_commit = resolve_ref(&repo_root, &options.to)?;
+    // Resolve the repository once (issue #153): a tracked subdirectory reads
+    // its own subtree of the enclosing repository's commits; an untracked
+    // root is refused instead of reading the enclosing repository.
+    let repo = GitRepo::for_root(&repo_root).map_err(ChangesError::RepoRootUntracked)?;
+    let from_commit = resolve_ref(&repo, &options.from)?;
+    let to_commit = resolve_ref(&repo, &options.to)?;
     let mut warnings = Vec::new();
-    if working_tree_dirty(&repo_root)? {
+    if working_tree_dirty(&repo)? {
         warnings.push(
             "working tree has uncommitted changes; only committed revisions are compared"
                 .to_owned(),
@@ -1137,8 +1148,8 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
     if let Some(spec) = &options.spec {
         validate_spec_path(spec)?;
         let spec = normalize_relative(spec);
-        let from_present = read_blob(&repo_root, &from_commit, &spec)?.is_some();
-        let to_present = read_blob(&repo_root, &to_commit, &spec)?.is_some();
+        let from_present = read_blob(&repo, &from_commit, &spec)?.is_some();
+        let to_present = read_blob(&repo, &to_commit, &spec)?.is_some();
         if !from_present && !to_present {
             return Err(ChangesError::SpecPath {
                 path: spec,
@@ -1150,12 +1161,13 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
     // Only assembly needs scratch worktrees; --spec mode is read-only and
     // must work in a read-only repository.
     let mut scratch = if options.spec.is_none() {
-        Some(Scratch::new(&repo_root)?)
+        Some(Scratch::new(&repo_root, &repo)?)
     } else {
         None
     };
     let from_side = load_side(
         &repo_root,
+        &repo,
         scratch.as_mut(),
         Side::From,
         &options.from,
@@ -1165,6 +1177,7 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
     )?;
     let to_side = load_side(
         &repo_root,
+        &repo,
         scratch.as_mut(),
         Side::To,
         &options.to,
@@ -1785,8 +1798,8 @@ impl Side {
     }
 }
 
-fn resolve_ref(repo: &Path, reference: &str) -> Result<String, ChangesError> {
-    crate::app::resolve_git_commit(repo, reference).map_err(|err| match err {
+fn resolve_ref(repo: &GitRepo, reference: &str) -> Result<String, ChangesError> {
+    crate::app::resolve_git_commit(repo.top_level(), reference).map_err(|err| match err {
         AppError::InvalidGitRef { reference, detail } => {
             ChangesError::InvalidGitRef { reference, detail }
         }
@@ -1797,12 +1810,15 @@ fn resolve_ref(repo: &Path, reference: &str) -> Result<String, ChangesError> {
     })
 }
 
-fn git_output<I, S>(repo: &Path, args: I) -> Result<std::process::Output, ChangesError>
+fn git_output<I, S>(
+    mut command: std::process::Command,
+    args: I,
+) -> Result<std::process::Output, ChangesError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let output = crate::app::git_command(repo)
+    let output = command
         .args(args)
         .output()
         .map_err(|err| ChangesError::Git {
@@ -1822,20 +1838,30 @@ where
     Ok(output)
 }
 
-fn working_tree_dirty(repo: &Path) -> Result<bool, ChangesError> {
-    let output = git_output(repo, ["status", "--porcelain"])?;
+/// Whether the root's part of the working tree has uncommitted changes. Runs
+/// with content filters neutralized (a repository-configured clean filter
+/// would otherwise execute) and, for a tracked subdirectory, only over that
+/// subdirectory.
+fn working_tree_dirty(repo: &GitRepo) -> Result<bool, ChangesError> {
+    let mut args = vec![
+        "--literal-pathspecs".to_owned(),
+        "status".to_owned(),
+        "--porcelain".to_owned(),
+    ];
+    args.extend(repo.pathspec());
+    let output = git_output(repo.worktree_command(), args)?;
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
 /// Throwaway scratch directory and git worktrees, removed on drop.
 struct Scratch {
-    repo_root: PathBuf,
+    repo: GitRepo,
     root: PathBuf,
     worktrees: Vec<PathBuf>,
 }
 
 impl Scratch {
-    fn new(repo_root: &Path) -> Result<Self, ChangesError> {
+    fn new(repo_root: &Path, repo: &GitRepo) -> Result<Self, ChangesError> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -1845,7 +1871,7 @@ impl Scratch {
             .join(format!("nasca-changes-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&root)?;
         Ok(Self {
-            repo_root: repo_root.to_path_buf(),
+            repo: repo.clone(),
             root,
             worktrees: Vec::new(),
         })
@@ -1858,8 +1884,9 @@ impl Scratch {
     fn add_worktree(&mut self, name: &str, commit: &str) -> Result<PathBuf, ChangesError> {
         let path = self.path(name);
         let path_text = path.to_string_lossy().into_owned();
+        // Checkout runs smudge filters: neutralize repository-configured ones.
         git_output(
-            &self.repo_root,
+            self.repo.worktree_command(),
             ["worktree", "add", "--detach", &path_text, commit],
         )?;
         self.worktrees.push(path.clone());
@@ -1871,13 +1898,13 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         for worktree in &self.worktrees {
             let path = worktree.to_string_lossy().into_owned();
-            let _ = crate::app::git_command(&self.repo_root)
+            let _ = self
+                .repo
+                .command()
                 .args(["worktree", "remove", "--force", &path])
                 .output();
         }
-        let _ = crate::app::git_command(&self.repo_root)
-            .args(["worktree", "prune"])
-            .output();
+        let _ = self.repo.command().args(["worktree", "prune"]).output();
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -2020,8 +2047,10 @@ fn load_plain_side(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_side(
     repo_root: &Path,
+    repo: &GitRepo,
     scratch: Option<&mut Scratch>,
     side: Side,
     reference: &str,
@@ -2031,7 +2060,7 @@ fn load_side(
 ) -> Result<LoadedSide, ChangesError> {
     match &options.spec {
         Some(spec) => load_committed_side(
-            repo_root,
+            repo,
             side,
             reference,
             commit,
@@ -2046,7 +2075,7 @@ fn load_side(
                     message: "assembly mode requires a scratch directory".to_owned(),
                 });
             };
-            load_assembled_side(repo_root, scratch, side, reference, commit, warnings)
+            load_assembled_side(repo_root, repo, scratch, side, reference, commit, warnings)
         }
     }
 }
@@ -2085,10 +2114,11 @@ fn normalize_relative(path: &Path) -> PathBuf {
         .collect()
 }
 
-fn read_blob(repo_root: &Path, commit: &str, path: &Path) -> Result<Option<Vec<u8>>, ChangesError> {
+fn read_blob(repo: &GitRepo, commit: &str, path: &Path) -> Result<Option<Vec<u8>>, ChangesError> {
     // Git tree paths are '/'-separated on every platform; joining with the
-    // OS separator would miss nested paths on Windows.
-    let mut object = OsString::from(format!("{commit}:"));
+    // OS separator would miss nested paths on Windows. `path` is relative to
+    // the workspace root, so it is read under the root's prefix (issue #153).
+    let mut object = OsString::from(format!("{commit}:{}", repo.prefix()));
     let mut first = true;
     for component in path.components() {
         let Component::Normal(part) = component else {
@@ -2100,7 +2130,8 @@ fn read_blob(repo_root: &Path, commit: &str, path: &Path) -> Result<Option<Vec<u
         object.push(part);
         first = false;
     }
-    let kind = crate::app::git_command(repo_root)
+    let kind = repo
+        .command()
         .args(["cat-file", "-t"])
         .arg(&object)
         .output()
@@ -2111,12 +2142,12 @@ fn read_blob(repo_root: &Path, commit: &str, path: &Path) -> Result<Option<Vec<u
     if !kind.status.success() || String::from_utf8_lossy(&kind.stdout).trim() != "blob" {
         return Ok(None);
     }
-    let output = git_output(repo_root, [OsStr::new("show"), object.as_os_str()])?;
+    let output = git_output(repo.command(), [OsStr::new("show"), object.as_os_str()])?;
     Ok(Some(output.stdout))
 }
 
 fn load_committed_side(
-    repo_root: &Path,
+    repo: &GitRepo,
     _side: Side,
     reference: &str,
     commit: &str,
@@ -2127,7 +2158,7 @@ fn load_committed_side(
     validate_spec_path(spec_path)?;
     let spec_path = &normalize_relative(spec_path);
     let label = format!("{reference} ({})", short_commit(commit));
-    let spec_bytes = read_blob(repo_root, commit, spec_path)?;
+    let spec_bytes = read_blob(repo, commit, spec_path)?;
     let spec = match &spec_bytes {
         Some(bytes) => parse_spec(bytes, &format!("{label}:{}", spec_path.display()))?,
         None => {
@@ -2142,7 +2173,7 @@ fn load_committed_side(
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(EVIDENCE_FILENAME);
-    let (evidence, evidence_present) = match read_blob(repo_root, commit, &evidence_path)? {
+    let (evidence, evidence_present) = match read_blob(repo, commit, &evidence_path)? {
         Some(bytes) => (
             parse_evidence(&bytes, &format!("{label}:{}", evidence_path.display()))?,
             true,
@@ -2160,7 +2191,7 @@ fn load_committed_side(
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .join(FINGERPRINT_FILENAME);
-        match read_blob(repo_root, commit, &fingerprint_path)? {
+        match read_blob(repo, commit, &fingerprint_path)? {
             Some(bytes) => {
                 let sidecar_label = format!("{label}:{}", fingerprint_path.display());
                 warnings.push(format!(
@@ -2199,6 +2230,7 @@ fn load_committed_side(
 
 fn load_assembled_side(
     repo_root: &Path,
+    repo: &GitRepo,
     scratch: &mut Scratch,
     side: Side,
     reference: &str,
@@ -2210,7 +2242,15 @@ fn load_assembled_side(
             repo_root: repo_root.to_path_buf(),
         });
     }
-    let worktree = scratch.add_worktree(side.as_str(), commit)?;
+    let checkout = scratch.add_worktree(side.as_str(), commit)?;
+    // The worktree is a checkout of the whole repository; the workspace root
+    // is the root's prefix inside it (issue #153).
+    let worktree = if repo.prefix().is_empty() {
+        checkout
+    } else {
+        checkout.join(repo.prefix().trim_end_matches('/'))
+    };
+    fs::create_dir_all(&worktree)?;
     let workspace = worktree.join(".nasca");
     fs::create_dir_all(&workspace)?;
     let backup_path = workspace.join("state.db");

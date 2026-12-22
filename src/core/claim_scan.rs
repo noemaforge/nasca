@@ -123,9 +123,11 @@ impl ClaimSummary {
 /// Summarise a claims file.
 #[must_use]
 pub fn summarize(mode: QueryMode, claims: &[ClaimFacts]) -> ClaimSummary {
-    claims.iter().fold(ClaimSummary::default(), |summary, claim| {
-        summary.add(claim_status(mode, *claim))
-    })
+    claims
+        .iter()
+        .fold(ClaimSummary::default(), |summary, claim| {
+            summary.add(claim_status(mode, *claim))
+        })
 }
 
 /// Languages the anchor lexer has a dedicated mode for.

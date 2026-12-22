@@ -1114,6 +1114,7 @@ fn init_result_from_app(outcome: crate::app::InitOutcome) -> Result<InitResult, 
     let current_commit = outcome.current_commit;
     let drifted = outcome.drifted;
     let repinned = outcome.repinned;
+    let git_location = outcome.git_location;
     let app = outcome.app;
     let repo_root = app
         .repo_root()
@@ -1140,6 +1141,7 @@ fn init_result_from_app(outcome: crate::app::InitOutcome) -> Result<InitResult, 
         adapters,
         created_at: meta.created_at,
         git_exclude,
+        git_location,
     })
 }
 

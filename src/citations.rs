@@ -35,7 +35,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::git_command;
+use crate::core::claim_scan::{ClaimFacts, ClaimStatus, QueryMode, claim_status, summarize};
+use crate::io::git_repo::GitRepo;
 use crate::query::{MAX_NESTED_ITEMS, MAX_QUERY_LIMIT};
 use crate::verify_citations::{
     CitationClaim, VerifyCitationsError, resolve_commit, validate_claim, validate_git_ref_syntax,
@@ -204,11 +205,16 @@ pub struct ClaimCitationResult {
 }
 
 /// Counts for a claims citation report.
+///
+/// Every claim is counted once:
+/// `checked = matched + not_comparable + unchanged + filtered`
+/// (`ClaimScan.lean`, `summary_conservation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ClaimsCitationsSummary {
     /// Total claims read from the claims file.
     pub checked: usize,
-    /// Claims matching the file filter or changed-range direct/nearby hits.
+    /// Claims reported as hits: file-query matches, or changed-range direct
+    /// and nearby hits.
     pub matched: usize,
     /// Claims with a direct changed/removed/renamed hit.
     pub direct: usize,
@@ -216,8 +222,12 @@ pub struct ClaimsCitationsSummary {
     pub nearby: usize,
     /// Claims whose explicit `rev` could not be compared with `A`.
     pub not_comparable: usize,
-    /// Claims with no reported overlap/change.
+    /// `--changed` only: claims that passed the filters, were comparable, and
+    /// overlap no change. Always `0` for a `--file` query.
     pub unchanged: usize,
+    /// Claims excluded by `--file`/`--lines` (never counted as unchanged,
+    /// whatever the diff says about their lines).
+    pub filtered: usize,
 }
 
 /// Full claims citation query report.
@@ -566,6 +576,29 @@ fn parse_diff(stdout: &[u8]) -> Result<BTreeMap<String, FileDiff>, VerifyCitatio
     Ok(diffs)
 }
 
+/// Re-key a repository diff by root-relative paths (issue #153). The diff
+/// ran with the root's pathspec, so every path is under the prefix; any that
+/// is not is dropped rather than reported.
+fn root_relative_diffs(
+    repo: &GitRepo,
+    diffs: BTreeMap<String, FileDiff>,
+) -> BTreeMap<String, FileDiff> {
+    if repo.prefix().is_empty() {
+        return diffs;
+    }
+    diffs
+        .into_values()
+        .filter_map(|mut diff| {
+            diff.old_path = repo.to_root_path(&diff.old_path)?;
+            diff.new_path = match diff.new_path.take() {
+                Some(new_path) => Some(repo.to_root_path(&new_path)?),
+                None => None,
+            };
+            Some((diff.old_path.clone(), diff))
+        })
+        .collect()
+}
+
 fn read_claims(path: &Path) -> Result<Vec<CitationClaim>, VerifyCitationsError> {
     let bytes = fs::read(path).map_err(|source| VerifyCitationsError::ReadClaims {
         path: path.to_path_buf(),
@@ -898,14 +931,14 @@ fn evaluate_changed_claim(
 }
 
 fn resolve_cached_rev(
-    repo_root: &Path,
+    repo: &GitRepo,
     reference: &str,
     cache: &mut BTreeMap<String, String>,
 ) -> Result<String, VerifyCitationsError> {
     if let Some(commit) = cache.get(reference) {
         return Ok(commit.clone());
     }
-    let commit = resolve_commit(repo_root, reference)?;
+    let commit = resolve_commit(repo, reference)?;
     cache.insert(reference.to_owned(), commit.clone());
     Ok(commit)
 }
@@ -939,13 +972,18 @@ pub fn run_claims(
     let effective_context = options.context.unwrap_or(0);
 
     let claims = read_claims(&options.claims)?;
+    let mode = if options.changed.is_some() {
+        QueryMode::Changed
+    } else {
+        QueryMode::File
+    };
     let mut results = Vec::new();
     let mut query = ClaimsCitationsQuery {
-        kind: if options.changed.is_some() {
-            "changed".to_owned()
-        } else {
-            "file".to_owned()
-        },
+        kind: match mode {
+            QueryMode::Changed => "changed",
+            QueryMode::File => "file",
+        }
+        .to_owned(),
         file: file_filter.clone(),
         line_start: options.lines.map(|(start, _)| start),
         line_end: options.lines.map(|(_, end)| end),
@@ -956,18 +994,33 @@ pub fn run_claims(
     };
     let mut notes = Vec::new();
     let mut rev_cache: BTreeMap<String, String> = BTreeMap::new();
+    let passes_filter = |claim: &CitationClaim| {
+        file_filter
+            .as_deref()
+            .is_none_or(|filter| file_matches(&claim.file, filter))
+            && options.lines.is_none_or(|(line_start, line_end)| {
+                ranges_overlap(claim.start_line, claim.end_line, line_start, line_end)
+            })
+    };
+    // One status per claim (`ClaimScan.lean`): the facts are computed here,
+    // the status and the summary by `core::claim_scan`.
+    let mut facts: Vec<ClaimFacts> = Vec::with_capacity(claims.len());
 
     if let Some(changed) = options.changed.as_deref() {
         let (from_ref, to_ref) = parse_changed_range(changed)?;
-        let base_commit = resolve_commit(repo_root, &from_ref)?;
-        let head_commit = resolve_commit(repo_root, &to_ref)?;
+        // Resolve the repository once (issue #153): a tracked subdirectory
+        // diffs only its own subtree with root-relative paths; an untracked
+        // root is refused rather than diffing the enclosing repository.
+        let repo = GitRepo::for_root(repo_root).map_err(VerifyCitationsError::RepoRootUntracked)?;
+        let base_commit = resolve_commit(&repo, &from_ref)?;
+        let head_commit = resolve_commit(&repo, &to_ref)?;
         rev_cache.insert(from_ref, base_commit.clone());
         rev_cache.insert(to_ref, head_commit.clone());
         rev_cache.insert(base_commit.clone(), base_commit.clone());
         rev_cache.insert(head_commit.clone(), head_commit.clone());
         for claim in &claims {
             if let Some(rev) = claim.rev.as_deref() {
-                resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
+                resolve_cached_rev(&repo, rev, &mut rev_cache)?;
             }
         }
         query.base_commit = Some(base_commit.clone());
@@ -985,8 +1038,10 @@ pub fn run_claims(
                 .to_owned(),
         );
 
-        let output = git_command(repo_root)
+        let output = repo
+            .command()
             .args([
+                "--literal-pathspecs",
                 "-c",
                 "core.quotePath=false",
                 "diff",
@@ -1001,6 +1056,7 @@ pub fn run_claims(
                 &base_commit,
                 &head_commit,
             ])
+            .args(repo.pathspec())
             .output()
             .map_err(|err| VerifyCitationsError::Git {
                 operation: "diff",
@@ -1016,22 +1072,35 @@ pub fn run_claims(
                 )),
             });
         }
-        let diffs = parse_diff(&output.stdout)?;
+        let diffs = root_relative_diffs(&repo, parse_diff(&output.stdout)?);
 
         for (index, claim) in claims.iter().enumerate() {
-            if let Some(filter) = file_filter.as_deref()
-                && !file_matches(&claim.file, filter)
-            {
-                continue;
+            let mut claim_facts = ClaimFacts {
+                passes_filter: passes_filter(claim),
+                rev_comparable: true,
+                ..ClaimFacts::default()
+            };
+            let claim_commit = match claim.rev.as_deref() {
+                Some(rev) => Some(resolve_cached_rev(&repo, rev, &mut rev_cache)?),
+                None => None,
+            };
+            if let Some(commit) = &claim_commit {
+                claim_facts.rev_comparable = *commit == base_commit;
             }
-            if let Some((line_start, line_end)) = options.lines
-                && !ranges_overlap(claim.start_line, claim.end_line, line_start, line_end)
-            {
-                continue;
+            let evaluated = if claim_facts.passes_filter && claim_facts.rev_comparable {
+                evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
+            } else {
+                None
+            };
+            if let Some(result) = &evaluated {
+                claim_facts.direct = result.direct;
+                claim_facts.nearby = result.nearby;
             }
-            if let Some(rev) = claim.rev.as_deref() {
-                let commit = resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
-                if commit != base_commit {
+            facts.push(claim_facts);
+            match claim_status(mode, claim_facts) {
+                ClaimStatus::NotComparable => {
+                    let commit = claim_commit.expect("only a claim rev can be not comparable");
+                    let rev = claim.rev.as_deref().unwrap_or_default();
                     let mut result = base_result(index, claim, Some(&base_commit));
                     result.comparable = false;
                     result.not_comparable = true;
@@ -1042,37 +1111,34 @@ pub fn run_claims(
                         "claim rev {rev:?} resolves to {commit}, but base A resolves to {base_commit}"
                     ));
                     results.push(result);
-                    continue;
                 }
-                if let Some(result) =
-                    evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
-                {
-                    let mut result = result;
-                    result.claim_commit = Some(commit);
+                ClaimStatus::Direct | ClaimStatus::Nearby => {
+                    let mut result = evaluated.expect("a hit has an evaluated result");
+                    result.claim_commit = claim_commit;
                     results.push(result);
                 }
-            } else if let Some(result) =
-                evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
-            {
-                results.push(result);
+                ClaimStatus::Filtered | ClaimStatus::Unchanged | ClaimStatus::Matched => {}
             }
         }
     } else {
-        for claim in &claims {
-            if let Some(rev) = claim.rev.as_deref() {
-                resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
+        if claims.iter().any(|claim| claim.rev.is_some()) {
+            let repo =
+                GitRepo::for_root(repo_root).map_err(VerifyCitationsError::RepoRootUntracked)?;
+            for claim in &claims {
+                if let Some(rev) = claim.rev.as_deref() {
+                    resolve_cached_rev(&repo, rev, &mut rev_cache)?;
+                }
             }
         }
         notes.push("results match claims by cited file and optional line-range overlap".to_owned());
         for (index, claim) in claims.iter().enumerate() {
-            if let Some(filter) = file_filter.as_deref()
-                && !file_matches(&claim.file, filter)
-            {
-                continue;
-            }
-            if let Some((line_start, line_end)) = options.lines
-                && !ranges_overlap(claim.start_line, claim.end_line, line_start, line_end)
-            {
+            let claim_facts = ClaimFacts {
+                passes_filter: passes_filter(claim),
+                rev_comparable: true,
+                ..ClaimFacts::default()
+            };
+            facts.push(claim_facts);
+            if claim_status(mode, claim_facts) != ClaimStatus::Matched {
                 continue;
             }
             let mut result = base_result(index, claim, None);
@@ -1094,21 +1160,17 @@ pub fn run_claims(
             .then_with(|| left.id.cmp(&right.id))
             .then_with(|| left.index.cmp(&right.index))
     });
+    let counts = summarize(mode, &facts);
     let summary = ClaimsCitationsSummary {
-        checked: claims.len(),
-        matched: results
-            .iter()
-            .filter(|result| result.direct || result.nearby || result.status == "matched")
-            .count(),
-        direct: results.iter().filter(|result| result.direct).count(),
-        nearby: results.iter().filter(|result| result.nearby).count(),
-        not_comparable: results.iter().filter(|result| !result.comparable).count(),
-        unchanged: 0,
+        checked: counts.checked,
+        matched: counts.matched,
+        direct: counts.direct,
+        nearby: counts.nearby,
+        not_comparable: counts.not_comparable,
+        unchanged: counts.unchanged,
+        filtered: counts.filtered,
     };
-    let mut summary = summary;
-    summary.unchanged = summary
-        .checked
-        .saturating_sub(summary.matched.saturating_add(summary.not_comparable));
+    debug_assert_eq!(summary.matched + summary.not_comparable, results.len());
     let total = results.len();
     let offset = options.offset.min(total);
     let limit = options.limit.clamp(1, MAX_QUERY_LIMIT);

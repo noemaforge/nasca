@@ -60,9 +60,14 @@
 //! path: absolute paths, backslashes, empty/`.`/`..` components, control
 //! characters, and drive-prefixed paths are rejected as bad input. At the
 //! resolved commit, `git --literal-pathspecs ls-tree -z --full-tree` resolves
-//! the cited path from the repository root (even when `repo_root` is a
-//! subdirectory of the work tree) and must find exactly that path as a regular
-//! blob (`100644`/`100755`). Directories, symlinks
+//! the cited path relative to the workspace root and must find exactly that
+//! path as a regular blob (`100644`/`100755`). The root is resolved once with
+//! [`GitRepo::for_root`] (issue #153): when it is a tracked subdirectory of a
+//! larger repository, cited paths are read under its prefix
+//! (`commit:prefix/path`), repo-wide scans and rename maps are restricted to
+//! that subtree, and reported paths are relative to the root again; a root
+//! that the enclosing repository does not track is refused with
+//! `repo_root_untracked` instead of reading that repository. Directories, symlinks
 //! (`120000`), submodules/gitlinks (`160000`), and missing paths fail that
 //! citation with `fileMissing`. Cited blob content is read by object id with
 //! `git cat-file blob`; repo-wide scans use object ids through `git cat-file
@@ -103,8 +108,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::git_command;
 use crate::core::citation::{DropReason, SourceKind, VerifyResult, verify_element};
+use crate::core::claim_scan::symbol_scan_eligible;
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
@@ -112,6 +117,7 @@ use crate::io::citation_reader::{
     normalized_snippet_lines, relocate_citation_content_with_options,
     verify_citation_content_with_options, verify_citation_location_with_options,
 };
+use crate::io::git_repo::{GitRepo, UntrackedRoot};
 
 /// Report mode tag emitted in JSON.
 pub const MODE: &str = "verify_citations";
@@ -322,6 +328,9 @@ pub enum VerifyCitationsError {
         /// Human-readable detail.
         detail: String,
     },
+    /// The root is inside a git work tree that tracks nothing under it
+    /// (issue #153); its commits are never read for this root.
+    RepoRootUntracked(UntrackedRoot),
     /// A git subprocess failed after input validation.
     Git {
         /// What was being run.
@@ -342,6 +351,7 @@ impl VerifyCitationsError {
             | Self::InvalidPath { .. }
             | Self::InvalidQuery { .. } => "invalid_input",
             Self::InvalidGitRef { .. } => "invalid_git_ref",
+            Self::RepoRootUntracked(_) => "repo_root_untracked",
             Self::Git { .. } => "git_error",
         }
     }
@@ -356,7 +366,8 @@ impl VerifyCitationsError {
             | Self::InvalidClaim { .. }
             | Self::InvalidPath { .. }
             | Self::InvalidQuery { .. }
-            | Self::InvalidGitRef { .. } => 2,
+            | Self::InvalidGitRef { .. }
+            | Self::RepoRootUntracked(_) => 2,
             Self::Git { .. } => 1,
         }
     }
@@ -388,6 +399,7 @@ impl fmt::Display for VerifyCitationsError {
                 write!(f, "invalid git reference {reference:?}: {detail}")
             }
             Self::InvalidQuery { detail } => f.write_str(detail),
+            Self::RepoRootUntracked(err) => write!(f, "{err}"),
             Self::Git { operation, message } => {
                 write!(f, "git {operation} failed: {message}")
             }
@@ -405,6 +417,7 @@ impl std::error::Error for VerifyCitationsError {
             | Self::InvalidGitRef { .. }
             | Self::InvalidQuery { .. }
             | Self::Git { .. } => None,
+            Self::RepoRootUntracked(err) => Some(err),
         }
     }
 }
@@ -785,8 +798,9 @@ struct BatchBlobReader {
 }
 
 impl BatchBlobReader {
-    fn spawn(repo_root: &Path) -> Result<Self, VerifyCitationsError> {
-        let mut child = git_command(repo_root)
+    fn spawn(repo: &GitRepo) -> Result<Self, VerifyCitationsError> {
+        let mut child = repo
+            .command()
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -952,6 +966,7 @@ pub fn run(
     repo_root: &Path,
     options: &VerifyCitationsOptions,
 ) -> Result<VerifyCitationsReport, VerifyCitationsError> {
+    let repo = &GitRepo::for_root(repo_root).map_err(VerifyCitationsError::RepoRootUntracked)?;
     let bytes = fs::read(&options.claims).map_err(|source| VerifyCitationsError::ReadClaims {
         path: options.claims.clone(),
         source,
@@ -960,11 +975,11 @@ pub fn run(
     let (entries, from_commit) = if options.per_claim_errors {
         let raw_claims = parse_raw_claim_array(&bytes, &options.claims)?;
         if let Some(rev) = options.rev.as_deref() {
-            let commit = resolve_commit(repo_root, rev)?;
+            let commit = resolve_commit(repo, rev)?;
             resolved.insert(rev.to_owned(), commit);
         }
-        let from_commit = resolve_from(repo_root, options)?;
-        let entries = build_per_claim_entries(repo_root, options, raw_claims, &mut resolved)?;
+        let from_commit = resolve_from(repo, options)?;
+        let entries = build_per_claim_entries(repo, options, raw_claims, &mut resolved)?;
         (entries, from_commit)
     } else {
         let claims: Vec<CitationClaim> =
@@ -979,11 +994,11 @@ pub fn run(
             });
         }
         if let Some(rev) = options.rev.as_deref() {
-            let commit = resolve_commit(repo_root, rev)?;
+            let commit = resolve_commit(repo, rev)?;
             resolved.insert(rev.to_owned(), commit);
         }
-        let from_commit = resolve_from(repo_root, options)?;
-        let entries = build_strict_entries(repo_root, options, claims, &mut resolved)?;
+        let from_commit = resolve_from(repo, options)?;
+        let entries = build_strict_entries(repo, options, claims, &mut resolved)?;
         (entries, from_commit)
     };
 
@@ -1011,7 +1026,7 @@ pub fn run(
         };
         let key = (commit.clone(), claim.file.clone());
         if !cache.blobs.contains_key(&key) {
-            let lookup = lookup_blob(repo_root, &commit, &claim.file)?;
+            let lookup = lookup_blob(repo, &commit, &claim.file)?;
             cache.blobs.insert(key.clone(), lookup);
         }
         let lookup = cache
@@ -1096,7 +1111,7 @@ pub fn run(
     }
 
     resolve_pending_work(
-        repo_root,
+        repo,
         from_commit.as_deref(),
         pending_symbols,
         pending_relocations,
@@ -1333,20 +1348,20 @@ fn json_value_type(value: &serde_json::Value) -> &'static str {
 }
 
 fn resolve_from(
-    repo_root: &Path,
+    repo: &GitRepo,
     options: &VerifyCitationsOptions,
 ) -> Result<Option<String>, VerifyCitationsError> {
     if !options.relocate_across_files {
         return Ok(None);
     }
     match options.from.as_deref() {
-        Some(rev) => resolve_commit(repo_root, rev).map(Some),
+        Some(rev) => resolve_commit(repo, rev).map(Some),
         None => Ok(None),
     }
 }
 
 fn build_strict_entries(
-    repo_root: &Path,
+    repo: &GitRepo,
     options: &VerifyCitationsOptions,
     claims: Vec<CitationClaim>,
     resolved: &mut BTreeMap<String, String>,
@@ -1375,7 +1390,7 @@ fn build_strict_entries(
         let commit = match resolved.get(&rev) {
             Some(commit) => commit.clone(),
             None => {
-                let commit = resolve_commit(repo_root, &rev)?;
+                let commit = resolve_commit(repo, &rev)?;
                 resolved.insert(rev.clone(), commit.clone());
                 commit
             }
@@ -1391,7 +1406,7 @@ fn build_strict_entries(
 }
 
 fn build_per_claim_entries(
-    repo_root: &Path,
+    repo: &GitRepo,
     options: &VerifyCitationsOptions,
     raw_claims: Vec<RawClaimElement>,
     resolved: &mut BTreeMap<String, String>,
@@ -1473,7 +1488,7 @@ fn build_per_claim_entries(
         };
         let commit = match resolved.get(&rev) {
             Some(commit) => commit.clone(),
-            None => match resolve_commit(repo_root, &rev) {
+            None => match resolve_commit(repo, &rev) {
                 Ok(commit) => {
                     resolved.insert(rev.clone(), commit.clone());
                     commit
@@ -1744,7 +1759,7 @@ fn verify_symbols(
 }
 
 fn resolve_pending_work(
-    repo_root: &Path,
+    repo: &GitRepo,
     from_commit: Option<&str>,
     mut pending_symbols: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>>,
     mut pending_relocations: BTreeMap<String, Vec<PendingRelocation>>,
@@ -1755,7 +1770,7 @@ fn resolve_pending_work(
         return Ok(());
     }
     if pending_relocations.is_empty() {
-        return resolve_pending_symbols(repo_root, pending_symbols, results, cache);
+        return resolve_pending_symbols(repo, pending_symbols, results, cache);
     }
     let mut commits: BTreeSet<String> = BTreeSet::new();
     commits.extend(pending_symbols.keys().cloned());
@@ -1766,7 +1781,7 @@ fn resolve_pending_work(
         .map(|pending| pending.positions.len())
         .sum();
     let mut overwritten_positions = 0usize;
-    let mut batch = BatchBlobReader::spawn(repo_root)?;
+    let mut batch = BatchBlobReader::spawn(repo)?;
     for commit in commits {
         let symbols = pending_symbols.remove(&commit).unwrap_or_default();
         let mut relocations = pending_relocations.remove(&commit).unwrap_or_default();
@@ -1776,12 +1791,12 @@ fn resolve_pending_work(
         if !cache.trees.contains_key(&commit) {
             cache
                 .trees
-                .insert(commit.clone(), list_tree(repo_root, &commit)?);
+                .insert(commit.clone(), list_tree(repo, &commit)?);
         }
         let rename_map = if relocations.is_empty() {
             BTreeMap::new()
         } else if let Some(from) = from_commit {
-            rename_map_between(repo_root, from, &commit)?
+            rename_map_between(repo, from, &commit)?
         } else {
             BTreeMap::new()
         };
@@ -1841,18 +1856,19 @@ fn resolve_pending_work(
                     relocation.found != Some(RelocationFound::Rename)
                         && relocation.citation.file != entry.path
                 });
-                let symbol_candidates: Vec<&str> = if remaining_symbols.is_empty() {
-                    Vec::new()
-                } else {
-                    symbols
-                        .iter()
-                        .filter_map(|(symbol, pending)| {
-                            (remaining_symbols.contains(symbol)
-                                && !pending.cited_files.contains(&entry.path))
-                            .then_some(symbol.as_str())
-                        })
-                        .collect()
-                };
+                let symbol_candidates: Vec<&str> =
+                    if remaining_symbols.is_empty() || !is_symbol_scan_entry(entry) {
+                        Vec::new()
+                    } else {
+                        symbols
+                            .iter()
+                            .filter_map(|(symbol, pending)| {
+                                (remaining_symbols.contains(symbol)
+                                    && !pending.cited_files.contains(&entry.path))
+                                .then_some(symbol.as_str())
+                            })
+                            .collect()
+                    };
                 let needs_symbol = !symbol_candidates.is_empty();
                 if !needs_snippet && !needs_symbol {
                     continue;
@@ -1947,6 +1963,20 @@ fn is_scannable_entry(entry: &TreeEntry) -> bool {
     entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
 }
 
+/// Whether a repo-wide symbol scan may report a hit in `entry`: a regular
+/// file in a language the anchor lexer understands
+/// ([`symbol_scan_eligible`], `ClaimScan.lean`). Markdown, text, data files
+/// and unknown extensions are never `elsewhere_in_repo` hits, so prose that
+/// mentions a symbol cannot stand in for its definition.
+fn is_symbol_scan_entry(entry: &TreeEntry) -> bool {
+    is_scannable_entry(entry)
+        && symbol_scan_eligible(
+            Path::new(&entry.path)
+                .extension()
+                .and_then(|extension| extension.to_str()),
+        )
+}
+
 fn read_scan_content(
     batch: &mut BatchBlobReader,
     entry: &TreeEntry,
@@ -1997,14 +2027,15 @@ fn apply_pending_relocation(results: &mut [CitationResult], relocation: PendingR
 }
 
 fn rename_map_between(
-    repo_root: &Path,
+    repo: &GitRepo,
     from: &str,
     target: &str,
 ) -> Result<BTreeMap<String, String>, VerifyCitationsError> {
     if from == target {
         return Ok(BTreeMap::new());
     }
-    let ancestry = git_command(repo_root)
+    let ancestry = repo
+        .command()
         .args(["merge-base", "--is-ancestor", from, target])
         .output()
         .map_err(|err| VerifyCitationsError::Git {
@@ -2024,15 +2055,20 @@ fn rename_map_between(
             }),
         };
     }
-    let output = git_command(repo_root)
+    let output = repo
+        .command()
         .args([
+            "--literal-pathspecs",
             "diff",
             "--find-renames",
             "--name-status",
             "-z",
+            "--no-ext-diff",
+            "--no-textconv",
             from,
             target,
         ])
+        .args(repo.pathspec())
         .output()
         .map_err(|err| VerifyCitationsError::Git {
             operation: "diff",
@@ -2048,7 +2084,12 @@ fn rename_map_between(
             )),
         });
     }
-    parse_rename_status(&output.stdout)
+    // Both sides lie under the prefix (the pathspec restricts the diff);
+    // translate them to root-relative paths.
+    Ok(parse_rename_status(&output.stdout)?
+        .into_iter()
+        .filter_map(|(old, new)| Some((repo.to_root_path(&old)?, repo.to_root_path(&new)?)))
+        .collect())
 }
 
 fn malformed_rename_status(detail: impl Into<String>) -> VerifyCitationsError {
@@ -2124,7 +2165,7 @@ fn parse_rename_status(stdout: &[u8]) -> Result<BTreeMap<String, String>, Verify
 }
 
 fn resolve_pending_symbols(
-    repo_root: &Path,
+    repo: &GitRepo,
     pending: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>>,
     results: &mut [CitationResult],
     cache: &mut GitCache,
@@ -2138,10 +2179,9 @@ fn resolve_pending_symbols(
         .map(|pending| pending.positions.len())
         .sum();
     let mut overwritten_positions = 0usize;
-    let mut batch = BatchBlobReader::spawn(repo_root)?;
+    let mut batch = BatchBlobReader::spawn(repo)?;
     for (commit, symbols) in pending {
-        let found =
-            find_symbols_elsewhere_in_repo(repo_root, &commit, &symbols, &mut batch, cache)?;
+        let found = find_symbols_elsewhere_in_repo(repo, &commit, &symbols, &mut batch, cache)?;
         for (symbol, pending) in symbols {
             for (result_index, symbol_index) in pending.positions {
                 let result = results[result_index]
@@ -2176,7 +2216,7 @@ fn resolve_pending_symbols(
 }
 
 fn find_symbols_elsewhere_in_repo(
-    repo_root: &Path,
+    repo: &GitRepo,
     commit: &str,
     symbols: &BTreeMap<String, PendingRepoSymbol>,
     batch: &mut BatchBlobReader,
@@ -2189,15 +2229,12 @@ fn find_symbols_elsewhere_in_repo(
         ..
     } = cache;
     if !trees.contains_key(commit) {
-        trees.insert(commit.to_owned(), list_tree(repo_root, commit)?);
+        trees.insert(commit.to_owned(), list_tree(repo, commit)?);
     }
     let tree = trees.get(commit).expect("tree inserted above");
     let mut unresolved: BTreeSet<&str> = symbols.keys().map(String::as_str).collect();
     let mut found = BTreeMap::new();
-    for entry in tree
-        .iter()
-        .filter(|entry| entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755"))
-    {
+    for entry in tree.iter().filter(|entry| is_symbol_scan_entry(entry)) {
         if unresolved.is_empty() {
             break;
         }
@@ -2422,11 +2459,12 @@ pub(crate) fn validate_git_ref_syntax(reference: &str) -> Result<(), VerifyCitat
 }
 
 pub(crate) fn resolve_commit(
-    repo_root: &Path,
+    repo: &GitRepo,
     reference: &str,
 ) -> Result<String, VerifyCitationsError> {
     validate_git_ref_syntax(reference)?;
-    let output = git_command(repo_root)
+    let output = repo
+        .command()
         .args([
             "rev-parse",
             "--verify",
@@ -2448,11 +2486,13 @@ pub(crate) fn resolve_commit(
 }
 
 fn lookup_blob(
-    repo_root: &Path,
+    repo: &GitRepo,
     commit: &str,
     path: &str,
 ) -> Result<BlobLookup, VerifyCitationsError> {
-    let output = git_command(repo_root)
+    let git_path = repo.to_git_path(path);
+    let output = repo
+        .command()
         .args([
             "--literal-pathspecs",
             "ls-tree",
@@ -2460,7 +2500,7 @@ fn lookup_blob(
             "--full-tree",
             commit,
             "--",
-            path,
+            &git_path,
         ])
         .output()
         .map_err(|err| VerifyCitationsError::Git {
@@ -2478,15 +2518,16 @@ fn lookup_blob(
         });
     }
     let entries = parse_ls_tree(&output.stdout);
-    let Some(entry) = entries.iter().find(|entry| entry.path == path) else {
+    let Some(entry) = entries.iter().find(|entry| entry.path == git_path) else {
         return Ok(BlobLookup::Missing(format!(
             "cited file does not exist at commit {}",
             short_commit(commit)
         )));
     };
     match (entry.mode.as_str(), entry.kind.as_str()) {
-        ("100644" | "100755", "blob") => read_blob_object(repo_root, &entry.object)
-            .map(|bytes| BlobLookup::Blob(Arc::from(bytes))),
+        ("100644" | "100755", "blob") => {
+            read_blob_object(repo, &entry.object).map(|bytes| BlobLookup::Blob(Arc::from(bytes)))
+        }
         ("120000", _) => Ok(BlobLookup::Missing(format!(
             "cited path is a symbolic link at commit {}",
             short_commit(commit)
@@ -2506,9 +2547,22 @@ fn lookup_blob(
     }
 }
 
-fn list_tree(repo_root: &Path, commit: &str) -> Result<Vec<TreeEntry>, VerifyCitationsError> {
-    let output = git_command(repo_root)
-        .args(["ls-tree", "-r", "-l", "-z", "--full-tree", commit])
+/// Every entry of `commit`'s tree under the workspace root, with paths
+/// relative to the root (issue #153: a tracked-subdirectory root never
+/// scans, or reports, paths outside its prefix).
+fn list_tree(repo: &GitRepo, commit: &str) -> Result<Vec<TreeEntry>, VerifyCitationsError> {
+    let output = repo
+        .command()
+        .args([
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-l",
+            "-z",
+            "--full-tree",
+            commit,
+        ])
+        .args(repo.pathspec())
         .output()
         .map_err(|err| VerifyCitationsError::Git {
             operation: "ls-tree",
@@ -2524,13 +2578,21 @@ fn list_tree(repo_root: &Path, commit: &str) -> Result<Vec<TreeEntry>, VerifyCit
             )),
         });
     }
-    let mut entries = parse_ls_tree(&output.stdout);
+    let mut entries: Vec<TreeEntry> = parse_ls_tree(&output.stdout)
+        .into_iter()
+        .filter_map(|mut entry| {
+            let path = repo.scope_paths([entry.path.as_str()]).pop()?;
+            entry.path = path;
+            Some(entry)
+        })
+        .collect();
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(entries)
 }
 
-fn read_blob_object(repo_root: &Path, object: &str) -> Result<Vec<u8>, VerifyCitationsError> {
-    let blob = git_command(repo_root)
+fn read_blob_object(repo: &GitRepo, object: &str) -> Result<Vec<u8>, VerifyCitationsError> {
+    let blob = repo
+        .command()
         .args(["cat-file", "blob", object])
         .output()
         .map_err(|err| VerifyCitationsError::Git {

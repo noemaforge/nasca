@@ -57,6 +57,7 @@ use crate::io::citation_reader::{
     DependencyStaleReason, DroppedElement, ElementRequest, ElementResult, VerifiedElement,
     citation_to_json_string,
 };
+use crate::io::git_repo::{GitLocation, GitRepo};
 use crate::io::openapi_emit::{
     EmitError, EmitInput, EvidenceProvenance, PointerEvidence, SecurityScheme, emit,
     validate_server_url,
@@ -73,7 +74,6 @@ use crate::io::probe_runner::{
     ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run,
     validate_base_url,
 };
-use crate::io::git_repo::{GitLocation, GitRepo};
 use crate::io::sha256::sha256_hex;
 use crate::io::store::{
     DEFAULT_LEASE_TTL_SECS, DropRecord, Meta, ProbeRun, Store, StoreError, StoreTx, Task, TaskKind,
@@ -7371,12 +7371,7 @@ fn string_refs(args: &[String]) -> Vec<&str> {
 /// NUL-separated repository paths from `stdout`, translated to root-relative
 /// paths; paths outside the root are dropped.
 fn root_paths(repo: &GitRepo, stdout: &str) -> Vec<String> {
-    stdout
-        .split('\0')
-        .filter_map(|path| repo.to_root_path(path))
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-        .collect()
+    repo.scope_paths(stdout.split('\0'))
 }
 
 /// Changed paths plus the tracked paths present in the base commit tree.

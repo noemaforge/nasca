@@ -567,19 +567,12 @@ fn resolve_against(repo_root: &Path, path: &Path) -> PathBuf {
     }
 }
 
-/// Current git `HEAD` for `repo`, or an empty string when git is unavailable
-/// or `repo` is not a git work tree.
+/// Current git `HEAD` of the repository that tracks `repo`, or an empty
+/// string when git is unavailable, `repo` is not in a work tree, or `repo`
+/// is inside a repository that does not track it (issue #153).
 #[must_use]
 pub fn git_head(repo: &Path) -> String {
-    let output = crate::app::git_command(repo)
-        .args(["rev-parse", "HEAD"])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        }
-        _ => String::new(),
-    }
+    crate::io::git_repo::GitLocation::of(repo).head()
 }
 
 /// Where a baseline document would be read from or written to.
