@@ -15,7 +15,7 @@
 //! - `nasca verify [--policy PATH [--baseline PATH]] [--sarif [PATH]]`
 //! - `nasca verify --spec PATH [--evidence PATH] [--strict] [--sarif [PATH]]` (portable
 //!   verification of an assembled pair without a workspace)
-//! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`
+//! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`
 //!   (read-only verification of a citation list against git commits, without a
 //!   workspace)
 //! - `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`
@@ -563,7 +563,7 @@ pub struct VerifyArgs {
     pub sarif: Option<PathBuf>,
 }
 
-/// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`.
+/// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`.
 #[derive(Debug, Args)]
 pub struct VerifyCitationsArgs {
     /// JSON array of citations (`id`, `file`, `start_line`, `end_line`,
@@ -586,6 +586,34 @@ pub struct VerifyCitationsArgs {
     /// Also strip leading ASCII whitespace when matching and relocating snippets.
     #[arg(long = "ignore-indent")]
     pub ignore_indent: bool,
+
+    /// Report malformed claims as per-claim `invalidClaim` results instead of
+    /// rejecting the whole claims list. Invalid JSON, a non-array top level,
+    /// an empty array, an invalid `--rev`, and an invalid `--from` still exit 2.
+    #[arg(long = "per-claim-errors")]
+    pub per_claim_errors: bool,
+
+    /// Suggest relocation candidates in other files for failed snippet claims.
+    /// The citation still fails; rename matches are checked first, then all
+    /// eligible regular blobs at the target commit share one batch scan.
+    #[arg(long = "relocate-across-files")]
+    pub relocate_across_files: bool,
+
+    /// Base revision where cited files were last valid, used with
+    /// `--relocate-across-files` for git rename detection (`git diff
+    /// --find-renames`). Ignored for targets where it is not an ancestor.
+    #[arg(long = "from", value_name = "REV", requires = "relocate_across_files")]
+    pub from: Option<String>,
+
+    /// Maximum cross-file relocation candidates returned per claim (default
+    /// 20); the total match count is still reported.
+    #[arg(
+        long = "relocation-limit",
+        value_name = "N",
+        default_value_t = crate::verify_citations::DEFAULT_RELOCATION_CANDIDATE_LIMIT as u32,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub relocation_limit: u32,
 }
 
 /// Arguments for `nasca assemble`.
@@ -1405,7 +1433,11 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             let options =
                 crate::verify_citations::VerifyCitationsOptions::new(args.claims, args.rev)
                     .with_max_span(args.max_span)
-                    .with_ignore_indent(args.ignore_indent);
+                    .with_ignore_indent(args.ignore_indent)
+                    .with_per_claim_errors(args.per_claim_errors)
+                    .with_relocate_across_files(args.relocate_across_files)
+                    .with_from(args.from)
+                    .with_relocation_limit(args.relocation_limit as usize);
             let report = crate::verify_citations::run(&repo, &options).map_err(|err| {
                 CliError::with_exit_code(err.code(), err.to_string(), err.exit_code())
             })?;
@@ -2561,16 +2593,46 @@ fn print_verify_citations_human(
         report.summary.checked, report.summary.valid, report.summary.failed
     ));
     for result in &report.results {
-        let range = format_line_range(result.start_line, result.end_line);
+        let index_prefix = result
+            .index
+            .map(|index| format!("[{index}] "))
+            .unwrap_or_default();
+        if result.reason.as_deref() == Some("invalidClaim") {
+            let label = match (&result.id, result.index) {
+                (Some(id), _) => format!("{index_prefix}{}", escape_human_id(id)),
+                (None, Some(index)) => format!("[{index}]"),
+                (None, None) => "claim".to_owned(),
+            };
+            out.push_str(&format!("  {label}: invalidClaim"));
+            if let Some(detail) = &result.detail {
+                out.push_str(&format!(" - {detail}"));
+            }
+            out.push('\n');
+            continue;
+        }
+        let range = match (result.start_line, result.end_line) {
+            (Some(start), Some(end)) => format_line_range(start, end),
+            _ => "?".to_owned(),
+        };
         let commit = result
             .commit
-            .get(..result.commit.len().min(7))
-            .unwrap_or(&result.commit);
-        let id = escape_human_id(&result.id);
+            .as_deref()
+            .map(|commit| commit.get(..commit.len().min(7)).unwrap_or(commit))
+            .unwrap_or("?");
+        let id = result
+            .id
+            .as_deref()
+            .map(escape_human_id)
+            .unwrap_or_else(|| "?".to_owned());
+        let file = result
+            .file
+            .as_deref()
+            .map(escape_human_id)
+            .unwrap_or_else(|| "?".to_owned());
+        let rev = result.rev.as_deref().unwrap_or("?");
         if result.valid {
             out.push_str(&format!(
-                "  {} {}:{} @ {} ({}): valid",
-                id, result.file, range, result.rev, commit
+                "  {index_prefix}{id} {file}:{range} @ {rev} ({commit}): valid"
             ));
             if let Some(matched_with) = &result.matched_with {
                 out.push_str(&format!(" (matched_with {matched_with})"));
@@ -2580,12 +2642,7 @@ fn print_verify_citations_human(
             continue;
         }
         out.push_str(&format!(
-            "  {} {}:{} @ {} ({}): {}",
-            id,
-            result.file,
-            range,
-            result.rev,
-            commit,
+            "  {index_prefix}{id} {file}:{range} @ {rev} ({commit}): {}",
             result.reason.as_deref().unwrap_or("failed")
         ));
         if let Some(detail) = &result.detail {
@@ -2593,24 +2650,52 @@ fn print_verify_citations_human(
         }
         out.push('\n');
         if let Some(relocation) = &result.relocation {
-            let spans: Vec<String> = relocation
+            let has_cross = relocation
                 .candidates
                 .iter()
-                .map(|span| format_line_range(span.start_line, span.end_line))
-                .collect();
-            let status = if relocation.ambiguous {
-                "ambiguous"
+                .any(|span| span.file.is_some() || span.found_by.is_some());
+            if !has_cross && relocation.total.is_none() {
+                let spans: Vec<String> = relocation
+                    .candidates
+                    .iter()
+                    .map(|span| format_line_range(span.start_line, span.end_line))
+                    .collect();
+                let status = if relocation.ambiguous {
+                    "ambiguous"
+                } else {
+                    "unique"
+                };
+                out.push_str(&format!(
+                    "    relocation candidates ({status}, nearest first): {}\n",
+                    spans.join(", ")
+                ));
             } else {
-                "unique"
-            };
-            out.push_str(&format!(
-                "    relocation candidates ({status}, nearest first): {}\n",
-                spans.join(", ")
-            ));
+                let spans: Vec<String> = relocation
+                    .candidates
+                    .iter()
+                    .map(format_relocation_candidate)
+                    .collect();
+                let status = if relocation.ambiguous {
+                    "ambiguous"
+                } else {
+                    "unique"
+                };
+                let total = match relocation.total {
+                    Some(total) if total > relocation.candidates.len() => {
+                        format!(", showing {} of {total}", relocation.candidates.len())
+                    }
+                    Some(total) => format!(", total {total}"),
+                    None => String::new(),
+                };
+                out.push_str(&format!(
+                    "    relocation candidates ({status}{total}): {}\n",
+                    spans.join(", ")
+                ));
+            }
             if let Some(suggested) = &relocation.suggested {
                 out.push_str(&format!(
                     "    suggested: {}\n",
-                    format_line_range(suggested.start_line, suggested.end_line)
+                    format_relocation_candidate(suggested)
                 ));
             }
         }
@@ -2623,6 +2708,18 @@ fn print_verify_citations_human(
     };
     out.push_str(&format!("result: {label} (exit {})\n", report.exit_code));
     write_stdout(&out)
+}
+
+fn format_relocation_candidate(span: &crate::verify_citations::RelocatedSpan) -> String {
+    let range = format_line_range(span.start_line, span.end_line);
+    match (&span.file, &span.found_by) {
+        (Some(file), Some(found_by)) => {
+            format!("{}:{range} ({found_by})", escape_human_id(file))
+        }
+        (Some(file), None) => format!("{}:{range}", escape_human_id(file)),
+        (None, Some(found_by)) => format!("{range} ({found_by})"),
+        (None, None) => range,
+    }
 }
 
 fn print_symbol_results(

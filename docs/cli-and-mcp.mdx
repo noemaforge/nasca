@@ -1173,7 +1173,7 @@ default stale claims, missing/orphan evidence, and a provenance mismatch are
 reported with exit `0` (matching workspace verify); `--strict` exits `1` on
 any of them.
 
-### `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent]`
+### `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`
 
 Check a JSON list of citations against git commits **without a workspace, spec,
 adapter, or working-tree read** (issue #165).
@@ -1184,6 +1184,9 @@ nasca verify-citations claims.json --rev v0.5.0
 nasca verify-citations claims.json --rev HEAD --max-span 40
 nasca verify-citations claims.json --rev HEAD --max-span 0  # no span cap
 nasca verify-citations claims.json --rev HEAD --ignore-indent
+nasca verify-citations claims.json --rev HEAD --per-claim-errors --json
+nasca verify-citations claims.json --rev v2 --relocate-across-files --from v1 --json
+nasca verify-citations claims.json --rev HEAD --relocate-across-files --relocation-limit 5 --json
 ```
 
 `CLAIMS` is a path to a JSON array; an empty array (or empty file) is bad
@@ -1206,6 +1209,45 @@ line) as well as the usual trailing whitespace on every line during snippet
 comparison and relocation. It does not change line order or the one-for-one
 line count, and it applies only to `verify-citations`; submission and
 verification remain strict.
+
+By default a malformed claim rejects the whole list with exit `2`, prints the
+first error on stderr, and produces no results. `--per-claim-errors` opts into
+agent-friendly per-claim handling: every input element gets a result, and a
+malformed claim becomes `valid: false` with `reason: "invalidClaim"` and the
+error message in `detail`. Every result then carries its zero-based `index`
+(omitted without the flag); a bad claim's `id` is omitted when it is missing,
+non-string, or empty. All claims sharing a duplicate `id` fail as
+`invalidClaim` because the caller cannot distinguish them, and a malformed or
+unresolvable per-claim `rev` fails only that claim. `--per-claim-errors` still
+exits `2` for invalid JSON, a non-array top level, an empty array, an invalid
+`--rev`, or an invalid `--from`; unsafe paths are still never read. The default
+(without the flag) is unchanged.
+
+`--relocate-across-files` opts into cross-file relocation suggestions for failed
+snippet claims (`fileMissing`, `rangeInvalid`, or `snippetMismatch`). The
+citation still fails with exit `1`; only suggestions are added. `--from REV`
+requires `--relocate-across-files` and names the base commit where the cited
+file was last valid. For each target commit (the claim's resolved commit, so
+per-entry `rev` overrides apply), Nasca asks git
+`diff --find-renames --name-status` between `--from` and that target commit. If
+the cited path was renamed (including a rename chain or a rename with edits),
+the new path is searched first and matches are reported with
+`found_by: "rename"`. Rename hints are used only when `--from` is an ancestor
+of the target commit; if it is not an ancestor/comparable, the hint is skipped
+and whole-tree search is used instead. An invalid `--from` is bad input (exit
+`2`). If no rename match is found, all other eligible regular files at the
+target commit are searched for the snippet with `found_by: "search"`. The cited
+file itself is excluded from cross-file search. Cross-file search uses the same
+1 MiB size cap, binary NUL-byte skip, and symlink/gitlink/directory exclusion
+as the symbol fallback, honors `--max-span` and `--ignore-indent`, and shares
+one path-sorted tree pass and one persistent `git cat-file --batch` process
+with unresolved symbol scans at the same commit (no per-file git process).
+Cross-file candidates follow any same-file candidates in path/line order and
+are capped by `--relocation-limit N` (default `20`, minimum `1`); the
+`relocation.total` field reports the total match count before the cap.
+`relocation.suggested` is present only for a unique same-file candidate or a
+unique rename match; a search match is never suggested, even when it is the
+only match. Without the flag the output is unchanged.
 
 **Input shape:**
 
@@ -1237,10 +1279,13 @@ verification remain strict.
 ```
 
 - `id` is an opaque non-empty string, unique within the claims array
-  (duplicate ids are bad input), and echoed byte-for-byte unchanged in each
-  JSON result; input order is preserved. Human output escapes control
-  characters in ids so newlines or escape sequences cannot break or spoof
-  report lines.
+  (duplicate ids are bad input by default; with `--per-claim-errors` every
+  claim sharing the duplicate id becomes `invalidClaim`), and echoed
+  byte-for-byte unchanged in each JSON result; input order is preserved. Human
+  output escapes control characters in ids so newlines or escape sequences
+  cannot break or spoof report lines. With `--per-claim-errors`, results carry
+  `index` (0-based), and an invalid claim without a usable id omits `id`
+  rather than inventing one.
 - `file`, `start_line`, and `end_line` are required, together with at least one
   of `snippet` (a string) and `symbols` (an array of identifier strings); `rev`
   is optional. When both `snippet` and `symbols` are present, **both** must
@@ -1254,7 +1299,9 @@ verification remain strict.
   `symbols`, or `rev` is rejected (omit `rev` instead to inherit `--rev`).
 - `file` must be a repo-relative git tree path using `/` separators. Absolute
   paths, drive-prefixed paths, backslashes, empty/`.`/`..` components, and
-  control characters are rejected as bad input (exit `2`). At the resolved
+  control characters are rejected as bad input (exit `2`; or a per-claim
+  `invalidClaim` result with `--per-claim-errors`, without reading the path).
+  At the resolved
   commit, the path must be a regular blob (`100644` or `100755`); missing
   paths, directories, symlinks (`120000`), and submodules/gitlinks (`160000`)
   fail that citation with `fileMissing`. Git lookup uses
@@ -1324,9 +1371,26 @@ cited end was wrong), the failure reason is unchanged (`snippetMismatch` or
 relative to the cited `start_line`. `relocation.ambiguous` is `true` when
 more than one candidate exists; `relocation.suggested` is present only for a
 unique candidate. `summary.relocated` counts failed `snippetMismatch` and
-`rangeInvalid` claims with at least one candidate. Relocation uses the selected
-`--max-span` and `--ignore-indent` policy, so a dedented snippet can relocate
-when the option is enabled. Symbol-only claims do not have snippet relocation.
+`rangeInvalid` claims with at least one candidate (and with
+`--relocate-across-files`, failed snippet claims with cross-file candidates).
+Relocation uses the selected `--max-span` and `--ignore-indent` policy, so a
+dedented snippet can relocate when the option is enabled. Symbol-only claims do
+not have snippet relocation. With `--relocate-across-files`, cross-file
+candidates are appended after same-file candidates and carry `file` and
+`found_by` (`"rename"` or `"search"`); `relocation.total` gives the count before
+the `--relocation-limit` cap. `relocation.ambiguous` is true when the total is
+greater than one; `relocation.suggested` is omitted for any search match or
+multiple candidates, and is present only for a unique same-file candidate or a
+unique rename match. Example cross-file relocation:
+
+```json
+{
+  "file": "src/new.go",
+  "start_line": 4,
+  "end_line": 4,
+  "found_by": "rename"
+}
+```
 
 **Read-only / no workspace:** content is read from git objects at the resolved
 commit, never from the working tree. The command does not open, require, or
@@ -1392,7 +1456,28 @@ failures. `reason`, `detail`, and `relocation` are omitted for valid results
 (and `relocation` is omitted when no candidate exists). `suggested` is omitted
 when `ambiguous` is true. `matched_with: "ignore_indent"` appears only when a
 snippet passes solely because `--ignore-indent` was used; exact matches and
-symbol-only claims omit it. For example, an out-of-span symbol result is:
+symbol-only claims omit it. `index` appears on every result only with
+`--per-claim-errors`, and `by_reason.invalidClaim` is present only with that
+flag; an `invalidClaim` result has `valid: false`, `reason: "invalidClaim"`,
+and the error in `detail`, omitting unavailable identity fields such as `id`,
+`rev`, `commit`, `file`, and line numbers. For example, with
+`--per-claim-errors` a malformed claim at index 1 yields:
+
+```json
+{
+  "index": 1,
+  "id": "bad-path",
+  "file": "./old.go",
+  "start_line": 4,
+  "end_line": 4,
+  "span_lines": 1,
+  "valid": false,
+  "reason": "invalidClaim",
+  "detail": "invalid citation path for claim \"bad-path\" at index 1 (\"./old.go\"): path must not contain `.` components"
+}
+```
+
+An out-of-span symbol result is:
 
 ```json
 {
@@ -1420,13 +1505,24 @@ result: fail (exit 1)
 A missing/unusable `git` binary is a runtime `git_error` (exit `1`), while a
 revision that git cannot resolve is `invalid_git_ref` (exit `2`).
 
+Cross-file human relocation candidates include the file and how they were found:
+
+```text
+  renamed src/old.go:4 @ v2 (1a2b3c4): fileMissing - cited file does not exist at commit 1a2b3c4
+    relocation candidates (unique, total 1): src/new.go:4 (rename)
+    suggested: src/new.go:4 (rename)
+```
+
+With `--per-claim-errors`, human output prefixes results with `[index]` and
+prints invalid claims as `[index] id: invalidClaim - <detail>`.
+
 **Exit codes:**
 
 | Code | Meaning |
 |---|---|
 | `0` | Every citation is valid. |
-| `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
-| `2` | Bad input: clap usage error (including an invalid `--max-span`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it), or unsafe citation path. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
+| `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. With `--per-claim-errors`, claims that fail validation are counted as failed `invalidClaim` results and exit `1` (with an empty claims list still exit `2`). A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
+| `2` | Bad input: clap usage error (including an invalid `--max-span`, `--relocation-limit`, or `--from` without `--relocate-across-files`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it, and `--from` when `--relocate-across-files` is used), or unsafe citation path. With `--per-claim-errors`, claim-shape/path/duplicate-id/per-claim-rev problems become per-claim `invalidClaim` results instead, but malformed JSON, a non-array top level, an empty claims array, an invalid `--rev`, and an invalid `--from` still exit `2`. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
 
 **Limits:** a valid snippet citation proves only that the quoted code exists at
 that commit (after normalization) within the cited range and span cap. A valid

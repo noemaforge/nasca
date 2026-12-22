@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `verify-citations --per-claim-errors` (issue #173): malformed claims no
+  longer reject the whole list; every claim gets a result with its zero-based
+  `index`, and bad claims fail with `reason: "invalidClaim"` and the error in
+  `detail` (duplicate ids fail every claim sharing them; malformed or unknown
+  per-claim `rev` fails only that claim). Counts appear in `summary.failed` and
+  `by_reason.invalidClaim`, exit code is `1`, and invalid JSON, a non-array top
+  level, an empty array, or an invalid `--rev` still exit `2`. Default behavior
+  and output are unchanged.
+- `verify-citations --relocate-across-files` with optional `--from REV` and
+  `--relocation-limit N` (issue #174): failed snippet citations still fail but
+  gain cross-file relocation candidates naming `file`, line range, and
+  `found_by` (`rename` or `search`), with a total count and a configurable cap
+  (default 20). `--from` uses `git diff --find-renames` per target commit
+  (falling back to search when not an ancestor/comparable), then whole-tree
+  search shares one batch `git cat-file --batch` process and one tree pass with
+  unresolved symbol scans. `suggested` appears only for a unique rename match
+  (or existing unique same-file candidate); search matches are never suggested.
+  Default output is unchanged.
+
 ### Fixed
 
 - `verify-citations` repository-wide symbol fallback now collects all

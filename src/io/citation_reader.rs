@@ -7678,6 +7678,50 @@ pub fn relocate_citation_content_with_options(
     relocate_in_lines(citation, &normalized, max_span_line_diff, ignore_indent)
 }
 
+/// Find every matching span in `content` for this citation's exact normalized
+/// snippet, sorted by ascending start line and including the cited range
+/// itself.
+///
+/// This is used by `verify-citations --relocate-across-files` to search other
+/// files at a commit. It applies the same snippet normalization, `--max-span`
+/// cap, and `--ignore-indent` policy as [`relocate_citation_content_with_options`],
+/// but does not exclude the cited range because the match is in another file.
+/// An empty snippet, an empty file, or a snippet wider than the span cap yields
+/// no spans.
+#[must_use]
+pub fn citation_content_spans_with_options(
+    citation: &Citation,
+    content: &[u8],
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> Vec<(u32, u32)> {
+    let normalized = normalized_lines(content);
+    let snippet_lines = normalized_lines(citation.snippet.as_bytes());
+    if snippet_lines.is_empty() || snippet_lines.len() > normalized.len() {
+        return Vec::new();
+    }
+    let span_lines = snippet_lines.len();
+    let span_diff = u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX);
+    if max_span_line_diff != 0 && span_diff > max_span_line_diff {
+        return Vec::new();
+    }
+    (0..=normalized.len() - span_lines)
+        .filter(|start| {
+            lines_match(
+                &normalized[*start..*start + span_lines],
+                &snippet_lines,
+                ignore_indent,
+            )
+        })
+        .map(|start| {
+            let start_line = u32::try_from(start + 1).unwrap_or(u32::MAX);
+            let end_line = start_line
+                .saturating_add(u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX));
+            (start_line, end_line)
+        })
+        .collect()
+}
+
 /// Shared relocation scan over normalized lines.
 fn relocate_in_lines(
     citation: &Citation,
