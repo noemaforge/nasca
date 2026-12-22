@@ -4,6 +4,10 @@ A small node service implemented in axum (`axum/`) and FastAPI (`fastapi/`).
 Both sides have a committed deterministic `openapi.yaml` and `evidence.json`
 for end-to-end gate tests and the porting walkthrough.
 
+The axum manifest ships as `Cargo.toml.fixture` (so Cargo does not package the
+fixture as a nested workspace package); copy it to `Cargo.toml` before running
+`nasca init`/`nasca discover` inside that directory.
+
 The contract exercises:
 
 - `GET /nodes`, `POST /nodes`, and `GET /nodes/{id}`;

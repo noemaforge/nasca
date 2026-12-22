@@ -256,7 +256,11 @@ fn copy_source(side: &str, destination: &Path) {
     fs::create_dir_all(destination).expect("destination");
     if side == "axum" {
         fs::create_dir_all(destination.join("src")).expect("src");
-        fs::copy(source.join("Cargo.toml"), destination.join("Cargo.toml")).expect("cargo");
+        fs::copy(
+            source.join("Cargo.toml.fixture"),
+            destination.join("Cargo.toml"),
+        )
+        .expect("cargo");
         fs::copy(source.join("src/main.rs"), destination.join("src/main.rs")).expect("source");
     } else {
         fs::copy(
@@ -271,7 +275,19 @@ fn copy_source(side: &str, destination: &Path) {
 #[test]
 fn committed_evidence_reverifies_cleanly_against_both_sources() {
     for side in ["axum", "fastapi"] {
-        let root = fixture(side);
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path().join(side);
+        copy_source(side, &root);
+        fs::copy(
+            fixture(side).join("openapi.yaml"),
+            root.join("openapi.yaml"),
+        )
+        .expect("copy fixture spec");
+        fs::copy(
+            fixture(side).join("evidence.json"),
+            root.join("evidence.json"),
+        )
+        .expect("copy fixture evidence");
         let output = Command::new(BIN)
             .args([
                 "verify",

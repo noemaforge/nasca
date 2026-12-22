@@ -20,8 +20,13 @@ claim and submit typed fragments, then `assemble`. Brief generation re-verifies
 the same workspace data and fails rather than exporting stale or uncited
 structure.
 
+The axum fixture manifest ships as `Cargo.toml.fixture` so Cargo does not treat
+the fixture as a nested workspace package; materialize it before running the
+walkthrough:
+
 ```bash
 cd examples/port-conformance/axum
+cp Cargo.toml.fixture Cargo.toml
 nasca init
 nasca discover --schemas all
 # Claim and submit the schema/route fragments with your coding agent.
