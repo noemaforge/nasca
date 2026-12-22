@@ -31,10 +31,14 @@
 //!   `nasca: <message>` to stderr; `--json` mode writes one structured JSON
 //!   object `{"error":{"code":"<kind>","message":"..."}}` to stderr and keeps
 //!   stdout empty.
+//! - `2` — `verify-citations` bad input (malformed claims, unsafe paths,
+//!   missing input file, invalid revision), reported through the same error
+//!   envelope; clap usage errors also exit `2`.
 //!
-//! `doctor` is the one command that can exit `1` without an error: when one of
-//! its checks is a hard failure it prints the full report (human or `--json`)
-//! and exits `1`; warnings never change the exit code.
+//! `doctor` and `verify-citations` are commands that can exit `1` without an
+//! error envelope: `doctor` prints its full report when a check is a hard
+//! failure, and `verify-citations` prints its report when any citation fails
+//! (warnings never change `doctor`'s exit code).
 
 use std::ffi::OsString;
 
@@ -89,7 +93,7 @@ where
         Ok(code) => code,
         Err(err) => {
             report_error(&err, json);
-            1
+            err.exit_code
         }
     }
 }

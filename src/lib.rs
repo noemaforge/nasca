@@ -33,3 +33,4 @@ pub mod sarif;
 pub mod semantic_checks;
 pub mod standalone;
 pub mod type_mismatch;
+pub mod verify_citations;

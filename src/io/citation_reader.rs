@@ -6674,35 +6674,7 @@ impl CitationReader {
             return Vec::new();
         };
         let file_lines: Vec<&[u8]> = cached.normalized.iter().map(Vec::as_slice).collect();
-        let snippet_lines = normalized_lines(citation.snippet.as_bytes());
-        if snippet_lines.is_empty() || snippet_lines.len() > file_lines.len() {
-            return Vec::new();
-        }
-        let span_lines = snippet_lines.len();
-        if u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX) > MAX_SPAN_LINE_DIFF {
-            return Vec::new();
-        }
-        let mut starts: Vec<u32> = (0..=file_lines.len() - span_lines)
-            .filter(|start| file_lines[*start..*start + span_lines] == snippet_lines[..])
-            .map(|start| u32::try_from(start + 1).unwrap_or(u32::MAX))
-            .collect();
-        let original = citation.start_line;
-        starts.sort_by_key(|start| (start.abs_diff(original), *start));
-        starts
-            .into_iter()
-            .filter(|start| {
-                *start != citation.start_line
-                    || u32::try_from(span_lines).map_or(true, |len| {
-                        citation.end_line != citation.start_line.saturating_add(len - 1)
-                    })
-            })
-            .map(|start| Citation {
-                file: citation.file.clone(),
-                start_line: start,
-                end_line: start.saturating_add(span_lines as u32 - 1),
-                snippet: citation.snippet.clone(),
-            })
-            .collect()
+        relocate_in_lines(citation, &file_lines)
     }
 
     /// Re-verify one declared dependency span against the working tree
@@ -6900,69 +6872,15 @@ impl CitationReader {
         let resolved = &cached.resolved;
         let content = &cached.content;
 
-        // Rule 2: range validity and anti-gaming span cap.
+        // Rules 2 and 3: range validity, anti-gaming span cap, and snippet
+        // normalization/verbatim comparison.
         let file_lines: Vec<&[u8]> = cached.normalized.iter().map(Vec::as_slice).collect();
-        let total_lines = file_lines.len();
+        if let Err(check) = check_range_and_snippet(citation, &file_lines, verify_snippet) {
+            return check;
+        }
         let start = citation.start_line;
         let end = citation.end_line;
-        let range_valid = start >= 1 && end >= start && end as usize <= total_lines;
-        let span_within_cap = end >= start && end - start <= MAX_SPAN_LINE_DIFF;
-
-        if !range_valid {
-            return CitationCheck {
-                facts: CitationFacts {
-                    file_exists: true,
-                    range_valid: false,
-                    span_within_cap,
-                    snippet_matches: false,
-                    anchor_matches: false,
-                },
-                failure: Some(CitationFailure::RangeInvalid {
-                    start_line: start,
-                    end_line: end,
-                    total_lines,
-                }),
-            };
-        }
-        if !span_within_cap {
-            return CitationCheck {
-                facts: CitationFacts {
-                    file_exists: true,
-                    range_valid: true,
-                    span_within_cap: false,
-                    snippet_matches: false,
-                    anchor_matches: false,
-                },
-                failure: Some(CitationFailure::SpanTooWide {
-                    start_line: start,
-                    end_line: end,
-                    diff: end - start,
-                }),
-            };
-        }
-
-        // Rule 3: snippet normalization and verbatim comparison. Portable
-        // verification has no snippet (the sidecar omits it), so it skips
-        // this rule and reports `snippet_matches` vacuously true.
         let span = &file_lines[(start - 1) as usize..end as usize];
-        if verify_snippet {
-            let snippet_lines = normalized_lines(citation.snippet.as_bytes());
-            if span != snippet_lines.as_slice() {
-                return CitationCheck {
-                    facts: CitationFacts {
-                        file_exists: true,
-                        range_valid: true,
-                        span_within_cap: true,
-                        snippet_matches: false,
-                        anchor_matches: false,
-                    },
-                    failure: Some(CitationFailure::SnippetMismatch {
-                        start_line: start,
-                        end_line: end,
-                    }),
-                };
-            }
-        }
 
         // Rule 5 extension point (owned by the anchor layer): evaluate the
         // anchor predicate over the comment-stripped span text. With no
@@ -7579,6 +7497,149 @@ fn rust_attribute_len(text: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// Verify citation-gate rules 2–4 (line range, span cap, snippet match)
+/// against already-loaded file bytes, without a rule-5 element anchor.
+///
+/// `file_exists` and `anchor_matches` are reported as `true` (the caller has
+/// already established that the file exists, and no anchor predicate is
+/// evaluated). The snippet comparison uses the same normalization contract as
+/// [`CitationReader::verify_citation`]. This is the in-memory counterpart of
+/// the filesystem reader for callers that read content from git objects.
+#[must_use]
+pub fn verify_citation_content(citation: &Citation, content: &[u8]) -> CitationCheck {
+    let normalized = normalized_lines(content);
+    match check_range_and_snippet(citation, &normalized, true) {
+        Ok(()) => CitationCheck {
+            facts: CitationFacts {
+                file_exists: true,
+                range_valid: true,
+                span_within_cap: true,
+                snippet_matches: true,
+                anchor_matches: true,
+            },
+            failure: None,
+        },
+        Err(check) => check,
+    }
+}
+
+/// Find other positions in `content` where this citation's exact normalized
+/// snippet text still appears.
+///
+/// This is the in-memory counterpart of [`CitationReader::relocate_citation`]
+/// for callers that already hold the file bytes (for example a git blob).
+/// Candidates are returned nearest-first relative to the original `start_line`,
+/// then by ascending line. A snippet wider than the citation gate's span cap
+/// or a missing/empty file yields no candidates.
+#[must_use]
+pub fn relocate_citation_content(citation: &Citation, content: &[u8]) -> Vec<Citation> {
+    let normalized = normalized_lines(content);
+    relocate_in_lines(citation, &normalized)
+}
+
+/// Shared relocation scan over normalized lines.
+fn relocate_in_lines(citation: &Citation, file_lines: &[&[u8]]) -> Vec<Citation> {
+    let snippet_lines = normalized_lines(citation.snippet.as_bytes());
+    if snippet_lines.is_empty() || snippet_lines.len() > file_lines.len() {
+        return Vec::new();
+    }
+    let span_lines = snippet_lines.len();
+    if u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX) > MAX_SPAN_LINE_DIFF {
+        return Vec::new();
+    }
+    let mut starts: Vec<u32> = (0..=file_lines.len() - span_lines)
+        .filter(|start| file_lines[*start..*start + span_lines] == snippet_lines[..])
+        .map(|start| u32::try_from(start + 1).unwrap_or(u32::MAX))
+        .collect();
+    let original = citation.start_line;
+    starts.sort_by_key(|start| (start.abs_diff(original), *start));
+    starts
+        .into_iter()
+        .filter(|start| {
+            *start != citation.start_line
+                || u32::try_from(span_lines).map_or(true, |len| {
+                    citation.end_line != citation.start_line.saturating_add(len - 1)
+                })
+        })
+        .map(|start| Citation {
+            file: citation.file.clone(),
+            start_line: start,
+            end_line: start.saturating_add(span_lines as u32 - 1),
+            snippet: citation.snippet.clone(),
+        })
+        .collect()
+}
+
+/// Check rules 2–4 against normalized file lines.
+///
+/// Returns `Ok(())` when the range, span cap, and (when requested) snippet
+/// match hold, or the failed [`CitationCheck`] on failure. The caller computes
+/// the rule-5 anchor over the cited span.
+fn check_range_and_snippet(
+    citation: &Citation,
+    file_lines: &[&[u8]],
+    verify_snippet: bool,
+) -> Result<(), CitationCheck> {
+    let total_lines = file_lines.len();
+    let start = citation.start_line;
+    let end = citation.end_line;
+    let range_valid = start >= 1 && end >= start && end as usize <= total_lines;
+    let span_within_cap = end >= start && end - start <= MAX_SPAN_LINE_DIFF;
+
+    if !range_valid {
+        return Err(CitationCheck {
+            facts: CitationFacts {
+                file_exists: true,
+                range_valid: false,
+                span_within_cap,
+                snippet_matches: false,
+                anchor_matches: false,
+            },
+            failure: Some(CitationFailure::RangeInvalid {
+                start_line: start,
+                end_line: end,
+                total_lines,
+            }),
+        });
+    }
+    if !span_within_cap {
+        return Err(CitationCheck {
+            facts: CitationFacts {
+                file_exists: true,
+                range_valid: true,
+                span_within_cap: false,
+                snippet_matches: false,
+                anchor_matches: false,
+            },
+            failure: Some(CitationFailure::SpanTooWide {
+                start_line: start,
+                end_line: end,
+                diff: end - start,
+            }),
+        });
+    }
+    let span = &file_lines[(start - 1) as usize..end as usize];
+    if verify_snippet {
+        let snippet_lines = normalized_lines(citation.snippet.as_bytes());
+        if span != snippet_lines.as_slice() {
+            return Err(CitationCheck {
+                facts: CitationFacts {
+                    file_exists: true,
+                    range_valid: true,
+                    span_within_cap: true,
+                    snippet_matches: false,
+                    anchor_matches: false,
+                },
+                failure: Some(CitationFailure::SnippetMismatch {
+                    start_line: start,
+                    end_line: end,
+                }),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Split content into normalized lines for snippet comparison (rule 3);

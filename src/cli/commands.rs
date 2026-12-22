@@ -15,6 +15,8 @@
 //! - `nasca verify [--policy PATH [--baseline PATH]] [--sarif [PATH]]`
 //! - `nasca verify --spec PATH [--evidence PATH] [--strict] [--sarif [PATH]]` (portable
 //!   verification of an assembled pair without a workspace)
+//! - `nasca verify-citations CLAIMS [--rev REF]` (read-only verification of a
+//!   citation list against git commits, without a workspace)
 //! - `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`
 //! - `nasca check [--spec PATH] [--vimanam PATH] [--sarif [PATH]]`
 //! - `nasca register-route --method M --path P --file F --start-line N --end-line N --snippet S ...`
@@ -123,6 +125,8 @@ pub enum Command {
     Next(NextArgs),
     /// Verify citations for a DraftFragment JSON payload and store kept elements.
     Submit(SubmitArgs),
+    /// Verify a JSON list of citations against git commits without a workspace.
+    VerifyCitations(VerifyCitationsArgs),
     /// Refresh `claimed_at` for tasks still claimed under a claim id.
     Renew(RenewArgs),
     /// Re-verify stored citations, or an assembled spec/evidence pair, without writing.
@@ -399,6 +403,22 @@ pub struct VerifyArgs {
         default_missing_value = "-"
     )]
     pub sarif: Option<PathBuf>,
+}
+
+/// Arguments for `nasca verify-citations CLAIMS [--rev REF]`.
+#[derive(Debug, Args)]
+pub struct VerifyCitationsArgs {
+    /// JSON array of citations (`id`, `file`, `start_line`, `end_line`,
+    /// `snippet`, and optional per-entry `rev`).
+    #[arg(value_name = "CLAIMS")]
+    pub claims: PathBuf,
+
+    /// Default git revision (commit, branch, tag, or remote ref) for claims
+    /// without their own `rev`. Each claim needs an effective revision from
+    /// this flag or its own `rev`; content is read from git, never the
+    /// working tree.
+    #[arg(long = "rev", value_name = "REF")]
+    pub rev: Option<String>,
 }
 
 /// Arguments for `nasca assemble`.
@@ -842,14 +862,22 @@ pub struct CliError {
     pub code: &'static str,
     /// Human-readable message (never includes submitted payloads/secrets).
     pub message: String,
+    /// Process exit code for this error (default `1`; bad input may use `2`).
+    pub exit_code: i32,
 }
 
 impl CliError {
-    /// Construct a CLI error with the given code and message.
+    /// Construct a CLI error with the given code and message (exit code `1`).
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self::with_exit_code(code, message, 1)
+    }
+
+    /// Construct a CLI error with an explicit process exit code.
+    pub fn with_exit_code(code: &'static str, message: impl Into<String>, exit_code: i32) -> Self {
         Self {
             code,
             message: message.into(),
+            exit_code,
         }
     }
 }
@@ -1139,6 +1167,20 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     }
                 }
             }
+        }
+        Command::VerifyCitations(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let options =
+                crate::verify_citations::VerifyCitationsOptions::new(args.claims, args.rev);
+            let report = crate::verify_citations::run(&repo, &options).map_err(|err| {
+                CliError::with_exit_code(err.code(), err.to_string(), err.exit_code())
+            })?;
+            if json {
+                print_json(&report)?;
+            } else {
+                print_verify_citations_human(&report)?;
+            }
+            return Ok(report.exit_code);
         }
         Command::Assemble(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
@@ -2241,6 +2283,81 @@ fn print_standalone_human(report: &crate::standalone::StandaloneReport) -> Resul
     };
     out.push_str(&format!("result: {result} (exit {})\n", report.exit_code));
     write_stdout(&out)
+}
+
+fn print_verify_citations_human(
+    report: &crate::verify_citations::VerifyCitationsReport,
+) -> Result<(), CliError> {
+    let mut out = String::new();
+    out.push_str("verify-citations (no workspace)\n");
+    out.push_str(&format!(
+        "checked citations: {}\nvalid: {}\nfailed: {}\n",
+        report.summary.checked, report.summary.valid, report.summary.failed
+    ));
+    for result in &report.results {
+        let range = format_line_range(result.start_line, result.end_line);
+        let commit = result
+            .commit
+            .get(..result.commit.len().min(7))
+            .unwrap_or(&result.commit);
+        if result.valid {
+            out.push_str(&format!(
+                "  {} {}:{} @ {} ({}): valid\n",
+                result.id, result.file, range, result.rev, commit
+            ));
+            continue;
+        }
+        out.push_str(&format!(
+            "  {} {}:{} @ {} ({}): {}",
+            result.id,
+            result.file,
+            range,
+            result.rev,
+            commit,
+            result.reason.as_deref().unwrap_or("failed")
+        ));
+        if let Some(detail) = &result.detail {
+            out.push_str(&format!(" - {detail}"));
+        }
+        out.push('\n');
+        if let Some(relocation) = &result.relocation {
+            let spans: Vec<String> = relocation
+                .candidates
+                .iter()
+                .map(|span| format_line_range(span.start_line, span.end_line))
+                .collect();
+            let status = if relocation.ambiguous {
+                "ambiguous"
+            } else {
+                "unique"
+            };
+            out.push_str(&format!(
+                "    relocation candidates ({status}, nearest first): {}\n",
+                spans.join(", ")
+            ));
+            if let Some(suggested) = &relocation.suggested {
+                out.push_str(&format!(
+                    "    suggested: {}\n",
+                    format_line_range(suggested.start_line, suggested.end_line)
+                ));
+            }
+        }
+    }
+    let label = if report.exit_code == 0 {
+        "pass"
+    } else {
+        "fail"
+    };
+    out.push_str(&format!("result: {label} (exit {})\n", report.exit_code));
+    write_stdout(&out)
+}
+
+fn format_line_range(start: u32, end: u32) -> String {
+    if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    }
 }
 
 fn print_verify_human(result: &VerifyResult) -> Result<(), CliError> {
