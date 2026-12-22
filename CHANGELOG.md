@@ -71,6 +71,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Git repository resolution for workspace roots (issue #153). Every
+  git-reading command used `git -C <root>`, so git read the nearest
+  enclosing repository: `init` in an untracked copy inside another
+  repository pinned that repository's `HEAD`, and `verify-citations`,
+  `citations --claims --changed`, `refresh` and `changes` run from a
+  monorepo subdirectory read claim paths at the repository top level
+  (`fileMissing`, or every claim silently "unchanged"). The root is now
+  resolved once, centrally: its own repository is read as before; a tracked
+  subdirectory reads the enclosing repository's commits under its prefix,
+  restricts tree scans, rename maps, diffs and status to that subtree, and
+  reports root-relative paths; a root the enclosing repository does not
+  track (decided from the index with `git ls-files --error-unmatch -- .`)
+  never pins or reads it: `init` pins nothing and warns, `doctor` warns, and
+  commit-reading commands fail with the new error code `repo_root_untracked`
+  (exit `2` for `verify-citations`/`citations --claims`, `1` elsewhere).
+  `init`/`nasca_init` report the classification as `git_location`.
+  `refresh` and `changes` (both modes) now work from a tracked
+  subdirectory instead of failing or reading the wrong paths. The decisions
+  are modelled first in `formal/NascaProofs/RepoScope.lean` (theorems
+  including `untracked_never_pins`, `untracked_copy_never_pins_outer_head`,
+  `subdir_claim_read_under_prefix`, `path_round_trip`,
+  `scope_paths_inside`) and mirrored by `src/core/repo_scope.rs` with oracle
+  replay.
+- `citations --claims` summary counts now add up:
+  `checked = matched + not_comparable + unchanged + filtered`. Claims
+  excluded by `--file`/`--lines` are counted in the new `filtered` field
+  instead of `unchanged` (even when their lines changed), and `unchanged` is
+  `0` for a `--file` query (`ClaimScan.lean`, `summary_conservation`,
+  `filtered_never_unchanged`).
+- The `verify-citations` repository-wide symbol scan reports
+  `elsewhere_in_repo` only from source files the anchor lexer understands
+  (`.rs`, JavaScript/TypeScript, `.go`, `.py`/`.pyi`); markdown, text, data
+  files and unknown extensions never count, so a symbol mentioned only in
+  `README.md` prose is `absent` (`ClaimScan.lean`, `nonsource_never_hits`).
+- Security: working-tree git reads (`git diff <rev>` for `refresh` and the
+  `verify`/`assemble` touched-file optimization, `git status` for `changes`,
+  and `git worktree add` for `changes` assembly mode) ran
+  repository-configured clean/smudge filters, i.e. commands from an
+  untrusted repository's `.git/config` and `.gitattributes`. They now run
+  with filters neutralized, as `doctor` already did.
+- Inherited `GIT_LITERAL_PATHSPECS`/`GIT_GLOB_PATHSPECS`/
+  `GIT_NOGLOB_PATHSPECS`/`GIT_ICASE_PATHSPECS` no longer change how Nasca's
+  literal path arguments are matched (a glob mode combined with
+  `--literal-pathspecs` made git fail outright).
+- `verify-citations` symbol results previously reported
+  `elsewhere_in_repo` paths relative to the repository top level even when
+  `--repo` named a subdirectory; they are root-relative now.
 - `verify-citations` repository-wide symbol fallback now collects all
   unresolved symbols per resolved commit into one path-sorted scan and reads
   blobs through a persistent `git cat-file --batch` process (issue #172).

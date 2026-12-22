@@ -833,27 +833,29 @@ fn existing_state_db_sentinel_is_not_opened_or_modified() {
 }
 
 #[test]
-fn subdirectory_repo_uses_repo_relative_paths() {
+fn subdirectory_repo_uses_root_relative_paths() {
+    // Issue #153: when `--repo` names a tracked subdirectory of the work
+    // tree, claim paths are relative to that root (the workspace), and are
+    // read under its prefix in the enclosing repository's commits.
     let fixture = fixture();
     let subdir = fixture.repo.join("src");
     let claims = json!([
         claim("repo-relative", "src/users.rs", 2, 2, "    let id = 42;"),
-        claim("cwd-relative", "users.rs", 2, 2, "    let id = 42;"),
+        claim("root-relative", "users.rs", 2, 2, "    let id = 42;"),
     ]);
     let claims_path = write_claims(fixture._dir.path(), &claims);
 
-    // `--repo` names a subdirectory of the work tree while cwd is that same
-    // subdirectory: paths still resolve from the repository root.
     let output = run_claims_with(&subdir, &claims_path, Some(&subdir), Some("HEAD"), true);
     assert_exit(&output, 1);
     let report = parse_stdout(&output);
     assert_eq!(report["results"][0]["id"], "repo-relative");
-    assert_eq!(report["results"][0]["valid"], true, "{report}");
-    assert_eq!(report["results"][1]["id"], "cwd-relative");
-    assert_eq!(report["results"][1]["valid"], false, "{report}");
-    assert_eq!(report["results"][1]["reason"], "fileMissing", "{report}");
+    assert_eq!(report["results"][0]["valid"], false, "{report}");
+    assert_eq!(report["results"][0]["reason"], "fileMissing", "{report}");
+    assert_eq!(report["results"][1]["id"], "root-relative");
+    assert_eq!(report["results"][1]["valid"], true, "{report}");
 
-    // Running from a subdirectory with `--repo` pointing at the root also works.
+    // Running from a subdirectory with `--repo` pointing at the top level
+    // resolves paths from the top level: the cwd never matters.
     let root_output = run_claims_with(
         &subdir,
         &claims_path,

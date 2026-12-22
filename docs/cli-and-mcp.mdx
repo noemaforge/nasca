@@ -33,7 +33,7 @@ Exit codes:
 |---|---|
 | `0` | Success, including clean degradation from `nasca check` and probe mismatch results from `nasca probe`. `nasca doctor` also exits `0` when every check is `ok` or `warn`; `nasca verify-citations` exits `0` when every citation is valid; `nasca citations --claims` exits `0` whenever a report is produced (including `not_comparable` entries, which are reported, not errors). |
 | `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); with `--per-claim-errors`, invalid claim shape, duplicate ids, duplicate JSON object keys, missing or invalid per-claim `rev` values, and unsafe citation paths become failed `invalidClaim` results and exit `1`. Cross-file and same-file relocation suggestions from `--relocate-across-files` leave the citation failed (exit `1`). A git runtime failure after input validation exits `1` as an error: human mode prints `nasca: <message>` to stderr, and `--json` mode emits the structured error envelope with code `git_error` on stderr (stdout stays empty). |
-| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, non-array top level, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, invalid `--from`, or unsafe citation path), using the same error envelope; `--per-claim-errors` moves claim shape, duplicate id, duplicate JSON key, per-claim `rev`, and unsafe-path failures into exit `1` results, while malformed JSON, non-array/empty arrays, invalid `--rev`, and invalid `--from` remain exit `2`. `nasca citations --claims` also exits `2` for bad claims input (same claim shape/snippet-or-symbols/symbols/path/duplicate-id validation plus `1 <= start_line <= end_line` line-range sanity, invalid/unresolvable present `rev`, invalid `--lines`, or invalid `A..B`), using `invalid_input`, `invalid_git_ref`, or `usage_error`. See the `verify-citations` and `citations` sections for the full flag and exit-code tables. |
+| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, non-array top level, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, invalid `--from`, or unsafe citation path), using the same error envelope; `--per-claim-errors` moves claim shape, duplicate id, duplicate JSON key, per-claim `rev`, and unsafe-path failures into exit `1` results, while malformed JSON, non-array/empty arrays, invalid `--rev`, and invalid `--from` remain exit `2`. `nasca citations --claims` also exits `2` for bad claims input (same claim shape/snippet-or-symbols/symbols/path/duplicate-id validation plus `1 <= start_line <= end_line` line-range sanity, invalid/unresolvable present `rev`, invalid `--lines`, or invalid `A..B`), using `invalid_input`, `invalid_git_ref`, or `usage_error`. Both commands also exit `2` with `repo_root_untracked` when they must read commits and the root is inside a git repository that does not track it. See the `verify-citations` and `citations` sections for the full flag and exit-code tables. |
 | `3` | `nasca changes --profile port` structural fingerprint drift: any changed fingerprint delta, or an added/missing delta not relaxed by `--allow-added`/`--allow-missing`. The full report is still printed (no error envelope). |
 | `4` | `nasca changes --profile port` missing `evidence.json` on either side (without `--skip-evidence`). The full report is still printed (no error envelope). |
 | `5` | `nasca changes --profile port` fingerprint version skew between sides (without a matching `--accept-fingerprint-skew FROM:TO`). The full report is still printed (no error envelope), and the failure message names the changed fields from the fingerprint version changelog. |
@@ -59,7 +59,10 @@ With `--json`, usage errors use the code `usage_error` alongside exit code
 `invalid_stored_fragment`, `register_route_error`, `probe_error`,
 `probe_run_error`, `check_error`, `stale_citations`, `concurrent_modification`,
 `foreign_output`, `output_exists`, `invalid_server_url`, `refresh_base_missing`,
-`invalid_git_ref`, `git_error`, `task_retired`, `policy_io`, `invalid_policy`,
+`invalid_git_ref`, `repo_root_untracked` (the root is inside a git repository
+that does not track it; see
+[Workspace roots inside git repositories](#workspace-roots-inside-git-repositories)),
+`git_error`, `task_retired`, `policy_io`, `invalid_policy`,
 `invalid_baseline`, `invalid_arguments` (blank
 `--title`/`--api-version` on assemble), and `invalid_input` (bad
 `verify-citations` input and bad claims-mode `nasca citations --claims`
@@ -77,8 +80,14 @@ fragment payloads or environment secrets.
 Initialize or refresh the workspace at `REPO` (or `--repo`, or `.`).
 
 **Behavior:** creates `.nasca/state.db` and pins the canonical repository root,
-current git commit (empty string when not a git repository or `git` is
-unavailable), detected adapter ids, and a creation timestamp. Re-running `init`
+current git commit (empty string when not a git repository, when `git` is
+unavailable, or when the root is inside a repository that does not track it;
+see [Workspace roots inside git repositories](#workspace-roots-inside-git-repositories)),
+detected adapter ids, and a creation timestamp. The result's `git_location`
+reports how the root was classified (`kind`: `top_level`, `subdirectory`
+with its `prefix`, `untracked` with the enclosing `top_level` and `prefix`,
+`not_a_repository`, or `unavailable`); for an `untracked` root human mode
+also prints a warning on stderr. Re-running `init`
 is idempotent: it updates metadata in place, preserves the original
 `created_at`, and does not touch tasks or verified fragments. On an existing
 workspace whose stored `git_commit` differs from the current `HEAD`, `init`
@@ -128,6 +137,43 @@ enclosing repository: a ceiling directory stops the search there, and
 `GIT_DISCOVERY_ACROSS_FILESYSTEM` decides whether it may continue past a
 filesystem boundary. Neither can point git at a repository that does not
 enclose the root.
+
+#### Workspace roots inside git repositories
+
+Git finds a repository by walking up from the directory it runs in, so the
+nearest enclosing repository is not necessarily the workspace's own (issue
+#153). Every command that reads commits (`init`'s pin, `verify`/`assemble`
+provenance and their touched-file optimization, `refresh`, `changes` and the
+port gate, `verify-citations`, `citations --claims` with `--changed` or a
+claim `rev`, `report`/`explain`/`policy` baselines, `nasca_check` provenance,
+`doctor`, and the MCP tools that wrap them) resolves the root once, the same
+way, and treats it as one of:
+
+| Root | How it is decided | What Nasca does |
+| --- | --- | --- |
+| Its own repository | `git rev-parse --show-prefix` is empty (the root is the work-tree top level: a plain repository, a nested repository, a submodule checkout, a linked worktree) | Reads and pins that repository; paths are used as given. |
+| Tracked subdirectory (a monorepo service) | Non-empty prefix, and `git ls-files --error-unmatch -- .` succeeds: the enclosing index tracks at least one path under the root | Pins and reads the enclosing repository's commits. Claim and citation paths stay relative to the workspace root in input and output; they are read as `commit:<prefix><path>`, and tree scans, rename maps, diffs and working-tree status are restricted to the prefix with a literal pathspec, so nothing outside the root is ever reported. |
+| Untracked (an ignored or never-added copy inside another repository, such as a `.scratch/` copy) | Non-empty prefix, and the enclosing index tracks nothing under the root | Never pins or reads the enclosing repository: `init` records an empty commit and warns, `doctor` warns, and commands that must read commits fail with `repo_root_untracked` (`verify-citations` and `citations --claims` exit `2`; `refresh`, `changes` and MCP tools exit/return `1`). `init` still adds `.nasca/` to the enclosing repository's `info/exclude` so the copy's state database does not show up there. Run `git init` in the root, or add it to the enclosing repository. |
+| No repository / git unavailable | `rev-parse` fails / git cannot run (or `ls-files` fails) | As before: no commit is pinned, and git-reading commands report git's own failure. |
+
+The index (not `HEAD`) decides "tracked", so a newly added service directory
+counts before its first commit and an ignored copy never does, whatever it
+contains. The rules are modelled and proved in
+`formal/NascaProofs/RepoScope.lean` (for example `untracked_never_pins`,
+`subdir_claim_read_under_prefix`, `path_round_trip`, `scope_paths_inside`)
+and mirrored by `src/core/repo_scope.rs`. An inherited
+`GIT_CEILING_DIRECTORIES` that stops discovery below the enclosing repository
+makes the root "no repository"; inherited pathspec switches
+(`GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`,
+`GIT_ICASE_PATHSPECS`) are cleared like `GIT_DIR`.
+
+Git reads that compare against the working tree (`git diff <rev>` for
+`refresh` and the `verify`/`assemble` touched-file optimization, `git status`
+for `changes` and `doctor`, and `git worktree add` for `changes` assembly
+mode) run with every repository-configured content filter neutralized
+(`filter.<driver>.clean`/`smudge` set to `cat`, `process` emptied, global
+attributes disabled, `--no-optional-locks`), so a repository's
+`.gitattributes` and `.git/config` cannot make them run a command.
 
 **Human output:**
 
@@ -266,9 +312,11 @@ re-verification, and dependency fan-out, so only affected tasks are requeued.
 **Flags:** `--since REF` is any git commit/branch/tag/remote ref; it defaults
 to the workspace pin (`meta.git_commit`) recorded by `nasca init`. Without
 either, refresh fails with `refresh_base_missing`. An empty, option-looking,
-whitespace-containing, or unresolvable ref fails with `invalid_git_ref`. The
-repository root must be the git work-tree top level (a nested workspace root
-fails rather than matching the wrong paths). `--include`, `--include-tests`,
+whitespace-containing, or unresolvable ref fails with `invalid_git_ref`. A
+workspace root that is a tracked subdirectory of a larger repository diffs
+only its own subtree and reports root-relative `changed_files`; a root the
+enclosing repository does not track fails with `repo_root_untracked` (see
+[Workspace roots inside git repositories](#workspace-roots-inside-git-repositories)). `--include`, `--include-tests`,
 and `--schemas` have exactly the `nasca discover` semantics (pass the same
 globs used for the original discovery so nothing is mistaken for removed).
 `--dry-run` reports the full summary without mutating the store or pin.
@@ -1312,11 +1360,18 @@ only match. Without the flag the output is unchanged.
   At the resolved
   commit, the path must be a regular blob (`100644` or `100755`); missing
   paths, directories, symlinks (`120000`), and submodules/gitlinks (`160000`)
-  fail that citation with `fileMissing`. Git lookup uses
-  `--literal-pathspecs ls-tree -z --full-tree` so paths resolve from the
-  repository root even when `--repo` names a subdirectory of the work tree,
-  and reads the blob by object id with `git cat-file blob`, so paths cannot
-  inject options or revision syntax.
+  fail that citation with `fileMissing`. Paths are relative to the workspace
+  root (`--repo`, default the current directory), never to the current
+  directory of the process: when the root is a tracked subdirectory of a
+  larger repository, `src/lib.rs` is read as `<prefix>src/lib.rs` at the
+  resolved commit, repo-wide scans and `--relocate-across-files` rename maps
+  cover only that subtree, and every reported path is root-relative again; a
+  root the enclosing repository does not track exits `2` with
+  `repo_root_untracked` instead of reading that repository (see
+  [Workspace roots inside git repositories](#workspace-roots-inside-git-repositories)).
+  Git lookup uses `--literal-pathspecs ls-tree -z --full-tree` and reads the
+  blob by object id with `git cat-file blob`, so paths cannot inject options
+  or revision syntax.
 - **Confinement differences from the working-tree `CitationReader`:** the
   git-tree check is deliberately stricter and fail-closed. It rejects `./`
   components (as well as the unsafe forms above) as bad input, whereas the
@@ -1348,10 +1403,17 @@ array has `symbol` and one `outcome`:
 - `elsewhere_in_file`: no in-span occurrence, but the same file has one outside
   the range; `line` is the nearest occurrence to the range (ties choose the
   lower line);
-- `elsewhere_in_repo`: no same-file occurrence, but another regular blob at the
-  same commit has one; `file` and `line` identify the first match in sorted
-  repo-path order, then ascending line order. The cited file is excluded from
-  this fallback because its out-of-span matches are handled above;
+- `elsewhere_in_repo`: no same-file occurrence, but another regular source
+  file at the same commit has one; `file` and `line` identify the first match
+  in sorted path order, then ascending line order. The cited file is excluded
+  from this fallback because its out-of-span matches are handled above. Only
+  files in a language the anchor lexer understands are searched: `.rs`; `.js`,
+  `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`; `.go`; `.py`,
+  `.pyi` (exact, case-sensitive extensions). Markdown, plain text, data and
+  config files, files without an extension, and other languages are never
+  `elsewhere_in_repo` hits, so a symbol mentioned only in `README.md` prose
+  is `absent` (`ClaimScan.lean`, `nonsource_never_hits`). The cited file
+  itself is checked whatever its extension;
 - `absent`: no code occurrence exists in any searched regular blob at that
   commit. All unresolved symbols at the same resolved commit share one
   path-sorted repo-wide pass, and all such passes reuse one persistent `git
@@ -1531,7 +1593,7 @@ prints invalid claims as `[index] id: invalidClaim - <detail>`.
 |---|---|
 | `0` | Every citation is valid. |
 | `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. With `--per-claim-errors`, claims that fail validation are counted as failed `invalidClaim` results and exit `1` (with an empty claims list still exit `2`). A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
-| `2` | Bad input: clap usage error (including an invalid `--max-span`, `--relocation-limit`, or `--from` without `--relocate-across-files`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it, and `--from` when `--relocate-across-files` is used), or unsafe citation path. With `--per-claim-errors`, claim-shape/path/duplicate-id/per-claim-rev problems become per-claim `invalidClaim` results instead, but malformed JSON, a non-array top level, an empty claims array, an invalid `--rev`, and an invalid `--from` still exit `2`. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
+| `2` | Bad input: clap usage error (including an invalid `--max-span`, `--relocation-limit`, or `--from` without `--relocate-across-files`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it, and `--from` when `--relocate-across-files` is used), or unsafe citation path; or a root inside a git repository that does not track it (`repo_root_untracked`). With `--per-claim-errors`, claim-shape/path/duplicate-id/per-claim-rev problems become per-claim `invalidClaim` results instead, but malformed JSON, a non-array top level, an empty claims array, an invalid `--rev`, and an invalid `--from` still exit `2`. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, `repo_root_untracked`, or `usage_error`, and stdout stays empty. |
 
 **Limits:** a valid snippet citation proves only that the quoted code exists at
 that commit (after normalization) within the cited range and span cap. A valid
@@ -1679,8 +1741,17 @@ Each claims result carries the unchanged `claim`, top-level `id`, `file`,
 `changed_lines_total`/`changed_lines_truncated`). Results have a fixed
 deterministic order by `(file, start_line, end_line, id, index)`, with
 `--limit` default `20` (clamped at `200`) and `--offset` paging; `summary`
-reports `checked`, `matched`, `direct`, `nearby`, `not_comparable`, and
-`unchanged` counts over the full result before paging. `--changed`/`--context`
+reports counts over the full result before paging, and every claim is counted
+once: `checked = matched + not_comparable + unchanged + filtered`.
+`matched` is every reported hit (file-query matches, or `direct` + `nearby`
+changes); `filtered` counts claims excluded by `--file`/`--lines` (whatever
+the diff says about their lines); `unchanged` exists only with `--changed`
+and counts claims that passed the filters, were comparable, and overlap no
+change (always `0` for a `--file` query). The accounting is modelled in
+`formal/NascaProofs/ClaimScan.lean` (`summary_conservation`,
+`filtered_never_unchanged`). With `--changed` from a tracked subdirectory of a
+larger repository, the diff covers only that subtree and paths are
+root-relative; an untracked root exits `2` with `repo_root_untracked`. `--changed`/`--context`
 require `--claims`; `--file`/`--lines` are filters that may also narrow
 `--changed`. Bad input (malformed/empty claims JSON, invalid claim shape,
 duplicate id, unsafe path, zero/reversed line range, invalid or unresolvable
@@ -2737,7 +2808,7 @@ the status is not `ok`):
 | Id | What it reports |
 |---|---|
 | `repository.path` | Whether `--repo` names an existing directory (fail when it does not). |
-| `git.repository` | Whether the root is in a git work tree, the work-tree root, and `HEAD` (warn when git is missing or the path is not a repository). |
+| `git.repository` | Whether the root is in a git work tree, the work-tree root, `HEAD`, and the root's prefix when it is a tracked subdirectory (warn when git is missing, the path is not a repository, or the root is inside a repository that does not track it). |
 | `git.worktree` | Dirty-tree check scoped to the repository root, with `.nasca/` entries filtered out. Repository-configured content filters are neutralized and the index is not refreshed. |
 | `git.exclude` | Whether `.nasca/` is ignored by `.gitignore`, `info/exclude`, or a global excludes file. |
 | `workspace.database` | Whether `.nasca/state.db` exists and can be read from a private copy (warn when uninitialized, fail when unreadable). |

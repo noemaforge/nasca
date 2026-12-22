@@ -2381,9 +2381,11 @@ fn claims_rev_resolution_is_cached_across_claims() {
     let report = parse_stdout(&output);
     assert_eq!(report["total"], 25);
     let invocations = fs::read_to_string(&log).expect("log");
+    // Revision resolution only: the one-off repository-location probe
+    // (`rev-parse --show-toplevel`, issue #153) is not a rev lookup.
     let rev_parses = invocations
         .lines()
-        .filter(|line| line.contains("rev-parse"))
+        .filter(|line| line.contains("rev-parse --verify"))
         .count();
     assert_eq!(
         rev_parses, 1,

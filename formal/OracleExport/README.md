@@ -1,6 +1,6 @@
 # OracleExport
 
-`lake exe oracle` (run from `formal/`) evaluates the eight executable Lean
+`lake exe oracle` (run from `formal/`) evaluates the ten executable Lean
 models under `formal/NascaProofs/` and writes:
 
 - `formal/oracle/Evidence.json`
@@ -11,6 +11,8 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Brief.json`
 - `formal/oracle/Fingerprint.json`
 - `formal/oracle/PortGate.json`
+- `formal/oracle/RepoScope.json`
+- `formal/oracle/ClaimScan.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -104,3 +106,13 @@ T2.7 decoder must map:
   4 flag combos including rename), `decideGate` (all 8 priority/exit-signal
   triples), and `gatePass` (25 full-gate cases covering every semantics-table
   row).
+- **RepoScope**: `classify` (every git-runs x inside x 3 prefixes x track
+  probe), `pinnedCommit` / `readScope` (every location shape, with and without
+  a `HEAD`), `toGit` / `fromGit` (prefixes x paths including a `svc`/`svcx`
+  sibling, the prefix itself and the empty path), `scopePaths`, and
+  `readPath`.
+- **ClaimScan**: `claimStatus` (both modes x all 16 claim-fact
+  combinations), `summarize` (representative claim lists), `sourceLanguage` /
+  `symbolScanEligible` (every lexer extension plus prose, data, other
+  languages, upper case and none), and `firstSymbolHit` (markdown-only,
+  prose-before-source, ineligible-only and multi-hit scans).

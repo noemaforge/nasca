@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 145
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 177
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -73,7 +73,9 @@ Repository layout:
 | `formal/NascaProofs/Brief.lean` | Port-brief reference closure/fixed point/membership, cycle/backedge detection, checklist identity, and manifest scope. Mirrors `src/core/brief.rs`. |
 | `formal/NascaProofs/Fingerprint.lean` | Structural-vs-prose split, deterministic/permutation-invariant fingerprinting, prose invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness. Mirrors `src/core/fingerprint.rs`. |
 | `formal/NascaProofs/PortGate.lean` | Port-gate delta classification/allow flags, evidence and skew rules, failure priority/exit mapping, and zero-flag pass iff equality. Mirrors `src/core/port_gate.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (145 in total). |
+| `formal/NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, pin/read decisions, and root/repository path translation (issue #153). Mirrors `src/core/repo_scope.rs`. |
+| `formal/NascaProofs/ClaimScan.lean` | Claims-query status and summary conservation, and source-only repository-wide symbol-scan eligibility. Mirrors `src/core/claim_scan.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (177 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -96,7 +98,9 @@ from a repository checkout.
 | `Brief.lean` | `src/core/brief.rs` | finite reference closure, `closureStep`/`closureFuel`, reachability, `closesCycle`, `isBackedge`, checklist identity, manifest scope | `Nasca.Brief.closure_fixed`, `Nasca.Brief.closure_membership`, `Nasca.Brief.closesCycle_eq_true_iff`, `Nasca.Brief.isBackedge_sound`, `Nasca.Brief.checklist_equals_fingerprint_view`, `Nasca.Brief.manifest_scope_sound` |
 | `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, anchored rename/cascade/ref suppression, permutation-invariant sorting | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.fingerprint_perm_invariant`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
 | `PortGate.lean` | `src/core/port_gate.rs` | `Flags`, `classifyDelta`, `deltasAllowed`, `evidenceMissingFails`, `skewFails`, `decideGate`, `gatePass` | `Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal`, `Nasca.PortGate.rename_needs_both_flags`, `Nasca.PortGate.every_delta_classified`, `Nasca.PortGate.missing_evidence_fails`, `Nasca.PortGate.skew_fails_by_default` |
-| `Audit.lean` | none (the axiom audit) | 145 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `RepoScope.lean` | `src/core/repo_scope.rs` | `RootFacts`, `classify`, `pinnedCommit`, `readScope`, `toGit`, `fromGit`, `scopePaths`, `readPath` | `Nasca.RepoScope.untracked_never_pins`, `Nasca.RepoScope.untracked_copy_never_pins_outer_head`, `Nasca.RepoScope.subdir_claim_read_under_prefix`, `Nasca.RepoScope.path_round_trip`, `Nasca.RepoScope.scope_paths_inside`, `Nasca.RepoScope.classify_total` |
+| `ClaimScan.lean` | `src/core/claim_scan.rs` | `claimStatus`, `Summary.add`, `summarize`, `sourceLanguage`, `symbolScanEligible`, `firstSymbolHit` | `Nasca.ClaimScan.summary_conservation`, `Nasca.ClaimScan.filtered_never_unchanged`, `Nasca.ClaimScan.file_mode_no_unchanged`, `Nasca.ClaimScan.nonsource_never_hits`, `Nasca.ClaimScan.markdown_only_occurrence_is_absent` |
+| `Audit.lean` | none (the axiom audit) | 177 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 

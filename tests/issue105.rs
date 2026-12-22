@@ -1027,7 +1027,10 @@ fn issue105_explicit_since_overrides_the_pin() {
 }
 
 #[test]
-fn issue105_nested_workspace_root_is_rejected() {
+fn issue105_nested_workspace_root_refreshes_with_root_relative_paths() {
+    // Issue #153: a tracked subdirectory of a larger repository (a monorepo
+    // service) refreshes against the enclosing repository's commits, sees
+    // only its own subtree, and reports root-relative paths.
     if !git_available() {
         eprintln!("skipping issue105 test: git is not available");
         return;
@@ -1038,24 +1041,26 @@ fn issue105_nested_workspace_root_is_rejected() {
     fs::create_dir_all(service.join("src")).expect("mkdir service src");
     fs::write(service.join("Cargo.toml"), AXUM_CARGO).expect("write cargo");
     fs::write(service.join("src/server.rs"), AXUM_SOURCE).expect("write source");
+    fs::write(repo.join("README.md"), "top\n").expect("write readme");
     git(repo, &["init", "-q"]);
-    commit(repo, "initial");
+    let base = commit(repo, "initial");
     let init = nasca_json(&["init", repo_str(&service), "--json"]);
-    assert!(
-        init["git_commit"]
-            .as_str()
-            .is_some_and(|sha| !sha.is_empty())
-    );
-    let output = nasca(&["refresh", "--repo", repo_str(&service), "--json"]);
-    assert!(
-        !output.status.success(),
-        "nested workspace root must fail closed: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("invalid_git_ref"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(init["git_commit"], base, "{init}");
+    assert_eq!(init["git_location"]["kind"], "subdirectory", "{init}");
+    assert_eq!(init["git_location"]["prefix"], "service/", "{init}");
+    fs::write(
+        service.join("src/server.rs"),
+        format!("// note\n{AXUM_SOURCE}"),
+    )
+    .expect("edit service source");
+    fs::write(repo.join("README.md"), "changed\n").expect("edit readme");
+    commit(repo, "edit");
+    let summary = nasca_json(&["refresh", "--repo", repo_str(&service), "--json"]);
+    assert_eq!(summary["since"], base, "{summary}");
+    assert_eq!(
+        strings(&summary, "changed_files"),
+        vec!["src/server.rs".to_owned()],
+        "{summary}"
     );
 }
 

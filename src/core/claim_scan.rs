@@ -98,9 +98,9 @@ pub struct ClaimSummary {
 }
 
 impl ClaimSummary {
-    /// Count one status.
+    /// Count one status (`Summary.add` in the model).
     #[must_use]
-    pub fn add(mut self, status: ClaimStatus) -> Self {
+    pub fn count(mut self, status: ClaimStatus) -> Self {
         self.checked += 1;
         match status {
             ClaimStatus::Filtered => self.filtered += 1,
@@ -126,7 +126,7 @@ pub fn summarize(mode: QueryMode, claims: &[ClaimFacts]) -> ClaimSummary {
     claims
         .iter()
         .fold(ClaimSummary::default(), |summary, claim| {
-            summary.add(claim_status(mode, *claim))
+            summary.count(claim_status(mode, *claim))
         })
 }
 

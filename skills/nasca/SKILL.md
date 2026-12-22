@@ -59,7 +59,14 @@ arguments: `include` — comma/space-separated globs for `nasca_discover`;
 `max_tasks` — positive cap on submitted tasks). Otherwise follow the same
 order:
 
-1. `nasca_init` if any tool reports `workspace_not_initialized`.
+1. `nasca_init` if any tool reports `workspace_not_initialized`. Check its
+   `git_location`: a monorepo service is `subdirectory` (commits come from the
+   enclosing repository; every `file` you cite stays relative to the
+   configured root). `untracked` means the root sits inside another
+   repository that does not track it (a scratch copy): no commit is pinned and
+   commit-reading tools fail with `repo_root_untracked`, so tell the user to
+   run `git init` there or point the server at a tracked directory rather than
+   working around it.
 2. `nasca_discover` with `{"include": [...]}` (empty list scans everything).
 3. Loop on `nasca_next` (optional `lease_secs`, default 300, range
    1..=86400): claim schema tasks before route tasks; read the self-contained
@@ -185,7 +192,8 @@ or `vimanam` on `PATH`):
 Every cited element carries
 `{"file", "start_line", "end_line", "snippet"}`:
 
-- Repo-relative `file`, `1 <= start_line <= end_line`, and spans of at most
+- `file` relative to the workspace root (the configured `--repo`, even when
+  it is a subdirectory of a larger repository), `1 <= start_line <= end_line`, and spans of at most
   16 lines (`end_line - start_line <= 15`).
 - `snippet` is the verbatim source at `[start_line..=end_line]` (trailing
   whitespace per line trimmed when compared). Keep indentation intact.
