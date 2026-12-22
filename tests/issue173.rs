@@ -664,13 +664,11 @@ fn per_claim_errors_never_read_unsafe_paths() {
     fs::write(
         &wrapper,
         r#"#!/bin/sh
-{
-    printf 'call'
-    for arg in "$@"; do
-        printf ' %s' "$arg"
-    done
-    printf '\n'
-} >> "$NASCA_TEST_GIT_LOG"
+line="call"
+for arg in "$@"; do
+    line="$line $arg"
+done
+printf '%s\n' "$line" >> "$NASCA_TEST_GIT_LOG"
 exec "$NASCA_TEST_REAL_GIT" "$@"
 "#,
     )

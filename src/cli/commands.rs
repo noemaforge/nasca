@@ -53,9 +53,12 @@
 //! - `2`: clap usage/validation error (unknown flag, missing argument,
 //!   invalid `--kind`, `--batch` below 1, ...), or `verify-citations` bad
 //!   input (malformed/empty claims JSON, non-array top level, empty claims
-//!   array, unsafe path, invalid `--rev`/`--from`, or without
-//!   `--per-claim-errors` invalid claim shape, duplicate id, or missing/
-//!   invalid per-claim `rev`).
+//!   array, invalid `--rev`/`--from`, or without `--per-claim-errors` invalid
+//!   claim shape, duplicate id/JSON key, unsafe path, or missing/invalid
+//!   per-claim `rev`). With `--per-claim-errors`, claim shape, duplicate
+//!   id/JSON key, unsafe path, and per-claim `rev` problems become exit `1`
+//!   `invalidClaim` results instead, while malformed JSON, non-array/empty
+//!   arrays, invalid `--rev`, and invalid `--from` remain exit `2`.
 //! - `1`: runtime or [`crate::app::AppError`]. Human mode prints
 //!   `nasca: <message>` to stderr. With `--json`, stderr receives one
 //!   structured JSON object
