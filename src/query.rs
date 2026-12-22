@@ -1984,12 +1984,8 @@ pub fn find_schemas_in(query: &FindSchemaQuery, inputs: &QueryInputs<'_>) -> Sch
             {
                 return false;
             }
-            if has_grade_filter
-                && !grade_filter_matches(property.grade.as_deref(), grade_filter, query.observed)
-            {
-                return false;
-            }
-            true
+            !(has_grade_filter
+                && !grade_filter_matches(property.grade.as_deref(), grade_filter, query.observed))
         };
         let mut matched_properties: Vec<SchemaPropertyMatch> = candidate
             .properties
