@@ -131,8 +131,8 @@ optional `description`, optional inline `properties` (object schemas only), and
 optional `items` (array schemas only). Nested fields use the same shape. A
 property may instead set `schema_ref` to reference a shared component schema;
 `schema_type` remains required in the draft but is ignored for that property,
-and combining `schema_ref` with `format`, `nullable`, inline `properties`, or
-`items` is rejected rather than silently dropped.
+and combining `schema_ref` with `format`, `nullable`, `description`, inline
+`properties`, or `items` is rejected rather than silently dropped.
 
 ### Variant B: `route`
 

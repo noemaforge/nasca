@@ -559,9 +559,10 @@ tree, and no workspace copy, and works in any directory without git.
 fingerprints of the two contracts, not raw documents, so prose noise never
 reaches the gate. The fingerprint ignores `summary`, `description`,
 `example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`, and
-`$comment`, and compares paths,
-methods, `operationId`, parameter name/in/required/schema, status codes,
-response headers (case-insensitive, canonical lowercase), content types
+`$comment`, and compares paths, path-item `$ref` targets (`path_item_refs`),
+methods, `operationId`, parameter name/in/required/schema, request-body
+`required`, status codes, response headers (case-insensitive, canonical
+lowercase), content types
 (normalized media-type parameters and whitespace), security requirements, and
 schema `type`/`format`/`enum`/`pattern`/bounds/`nullable`/`default`/
 `additionalProperties`/`required`/`items`/`properties` plus `$ref` targets,

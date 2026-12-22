@@ -85,7 +85,7 @@ pub enum FragmentError {
     InvalidSchemaRefSibling {
         /// Location of the offending property.
         pointer: String,
-        /// Rejected sibling field (`format` or `nullable`).
+        /// Rejected sibling field (`format`, `nullable`, or `description`).
         field: String,
     },
     /// A fragment kind spelling is not recognised.
@@ -579,14 +579,14 @@ pub struct PropertyDraft {
     ///
     /// This field is required in the draft contract even when `schema_ref` is
     /// set; the emitter emits only `$ref` and ignores `schema_type` in that
-    /// case. `format` and `nullable` are rejected with `schema_ref` instead of
-    /// being silently dropped.
+    /// case. `format`, `nullable`, and `description` are rejected with
+    /// `schema_ref` instead of being silently dropped.
     pub schema_type: SchemaType,
     /// Optional JSON Schema `format` spelling (for example `uuid`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Optional shared-schema reference target; mutually exclusive with inline
-    /// nested fields/items and with `format`/`nullable`.
+    /// nested fields/items and with `format`/`nullable`/`description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_ref: Option<String>,
     /// Whether the parent schema requires this field.
@@ -636,6 +636,12 @@ impl PropertyDraft {
                 return Err(FragmentError::InvalidSchemaRefSibling {
                     pointer: pointer.to_owned(),
                     field: "nullable".to_owned(),
+                });
+            }
+            if self.description.is_some() {
+                return Err(FragmentError::InvalidSchemaRefSibling {
+                    pointer: pointer.to_owned(),
+                    field: "description".to_owned(),
                 });
             }
             if !self.properties.is_empty() || self.items.is_some() {
@@ -1812,6 +1818,16 @@ mod tests {
             fragment.validate(),
             Err(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
                 if pointer == "properties.child" && field == "nullable"
+        ));
+
+        let mut with_description = base.clone();
+        with_description["properties"]["child"]["description"] = json!("would be dropped");
+        let fragment: DraftFragment =
+            serde_json::from_value(with_description).expect("parse description sibling");
+        assert!(matches!(
+            fragment.validate(),
+            Err(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
+                if pointer == "properties.child" && field == "description"
         ));
 
         // schema_type remains required even when schema_ref is present.

@@ -2504,7 +2504,22 @@ fn header_pointer_matches_case_insensitive(candidate: &str, key: &str) -> bool {
     let Some((key_prefix, key_rest)) = key.split_once("/headers/") else {
         return false;
     };
-    if candidate_prefix != key_prefix {
+    fn is_response_header_prefix(prefix: &str) -> bool {
+        if let Some(status) = prefix.strip_prefix("/x-static-fallback/responses/") {
+            return !status.is_empty() && !status.contains('/');
+        }
+        let Some(route_and_status) = prefix.strip_prefix("/paths/") else {
+            return false;
+        };
+        let Some((route, status)) = route_and_status.split_once("/responses/") else {
+            return false;
+        };
+        !route.is_empty() && !route.contains('/') && !status.is_empty() && !status.contains('/')
+    }
+    if candidate_prefix != key_prefix
+        || !is_response_header_prefix(candidate_prefix)
+        || !is_response_header_prefix(key_prefix)
+    {
         return false;
     }
     fn split_header(rest: &str) -> (&str, Option<&str>) {
@@ -2568,15 +2583,22 @@ const SCHEMA_KEYWORDS: [&str; 41] = [
 fn strip_schema_keywords(pointer: &str) -> String {
     let mut current = pointer.to_owned();
     while let Some((head, tail)) = current.rsplit_once('/') {
-        if !SCHEMA_KEYWORDS.contains(&tail) {
+        let schema_array_index = !tail.is_empty()
+            && tail.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(
+                head.rsplit('/').next(),
+                Some("oneOf" | "anyOf" | "allOf" | "prefixItems")
+            );
+        if !SCHEMA_KEYWORDS.contains(&tail) && !schema_array_index {
             break;
         }
         // Never strip a property/pattern/tuple entry that is literally named
         // like a keyword: `/components/schemas/User/properties/type` is the
         // property `type`, and a patternProperties key may also be `type`.
-        if head.ends_with("/properties")
-            || head.ends_with("/patternProperties")
-            || head.ends_with("/prefixItems")
+        if !schema_array_index
+            && (head.ends_with("/properties")
+                || head.ends_with("/patternProperties")
+                || head.ends_with("/prefixItems"))
         {
             break;
         }
@@ -2661,6 +2683,13 @@ impl OperationKey {
     }
 }
 
+struct PathItemParameters {
+    values: Vec<Value>,
+    /// Pointer to the resolved path item, which differs from the alias under
+    /// `paths` when the operation came through a path-item `$ref`.
+    pointer: String,
+}
+
 /// Indexed view of one OpenAPI document.
 struct SpecView {
     doc: Value,
@@ -2668,7 +2697,7 @@ struct SpecView {
     operations: BTreeMap<OperationKey, Value>,
     /// Path-item-level parameters keyed by operation identity. Operation
     /// parameters override these by `(in, name)`.
-    path_item_parameters: BTreeMap<OperationKey, Vec<Value>>,
+    path_item_parameters: BTreeMap<OperationKey, PathItemParameters>,
     schemas: BTreeMap<String, Value>,
     /// Schema name -> operations that reference it.
     schema_uses: BTreeMap<String, BTreeSet<String>>,
@@ -2679,12 +2708,16 @@ impl SpecView {
         let mut operations = BTreeMap::new();
         let mut path_item_parameters = BTreeMap::new();
         if let Some(paths) = doc.get("paths").and_then(Value::as_object) {
-            for (path, item) in paths {
-                let item_parameters: Vec<Value> = item
-                    .get("parameters")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+            for (path, raw_item) in paths {
+                let (item, item_pointer) = resolve_path_item(doc, path, raw_item);
+                let item_parameters = PathItemParameters {
+                    values: item
+                        .get("parameters")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    pointer: item_pointer,
+                };
                 for method in HTTP_METHODS {
                     if let Some(operation) = item.get(method) {
                         let key = OperationKey {
@@ -2692,7 +2725,13 @@ impl SpecView {
                             path: path.clone(),
                         };
                         operations.insert(key.clone(), operation.clone());
-                        path_item_parameters.insert(key, item_parameters.clone());
+                        path_item_parameters.insert(
+                            key,
+                            PathItemParameters {
+                                values: item_parameters.values.clone(),
+                                pointer: item_parameters.pointer.clone(),
+                            },
+                        );
                     }
                 }
             }
@@ -2727,6 +2766,35 @@ impl SpecView {
             schema_uses,
         }
     }
+}
+
+/// Resolve a local path-item `$ref` chain like the fingerprint extractor does,
+/// retaining the final pointer so parameter evidence joins the actual source
+/// element rather than a nonexistent `parameters` child of the alias.
+fn resolve_path_item<'a>(doc: &'a Value, path: &str, item: &'a Value) -> (&'a Value, String) {
+    let mut current = item;
+    let mut current_pointer = append_token("/paths", path);
+    let mut visited = BTreeSet::new();
+    for _ in 0..=8 {
+        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
+            break;
+        };
+        let Some(pointer) = reference.strip_prefix('#') else {
+            break;
+        };
+        if !visited.insert(pointer.to_owned()) {
+            break;
+        }
+        let Some(resolved) = resolve_pointer(doc, pointer) else {
+            break;
+        };
+        if std::ptr::eq(resolved, current) {
+            break;
+        }
+        current = resolved;
+        current_pointer = pointer.to_owned();
+    }
+    (current, current_pointer)
 }
 
 /// Schema names reachable from `root` through local `$ref`s, following
@@ -4280,14 +4348,13 @@ fn parameter_pointer(
             &index.to_string(),
         ));
     }
-    let index = view
-        .path_item_parameters
-        .get(&key)?
+    let path_item = view.path_item_parameters.get(&key)?;
+    let index = path_item
+        .values
         .iter()
         .position(|parameter| parameter_matches(&view.doc, parameter, name, location))?;
-    let base = append_token(&append_token("", "paths"), path);
     Some(append_token(
-        &append_token(&base, "parameters"),
+        &append_token(&path_item.pointer, "parameters"),
         &index.to_string(),
     ))
 }
@@ -4631,22 +4698,38 @@ mod tests {
 
     #[test]
     fn evidence_lookup_strips_keywords_and_never_guesses_parents() {
-        let elements = BTreeMap::from([(
-            "/components/schemas/User/properties/id".to_owned(),
-            EvidenceElement {
-                evidence: "cited".to_owned(),
-                citation: Some(EvidenceCitation {
-                    file: "src/users.rs".to_owned(),
-                    start_line: 6,
-                    end_line: 6,
-                }),
-            },
-        )]);
+        let elements = BTreeMap::from([
+            (
+                "/components/schemas/User/properties/id".to_owned(),
+                EvidenceElement {
+                    evidence: "cited".to_owned(),
+                    citation: Some(EvidenceCitation {
+                        file: "src/users.rs".to_owned(),
+                        start_line: 6,
+                        end_line: 6,
+                    }),
+                },
+            ),
+            (
+                "/components/schemas/User/properties/choice".to_owned(),
+                EvidenceElement {
+                    evidence: "static".to_owned(),
+                    citation: None,
+                },
+            ),
+        ]);
         let (pointer, element) =
             lookup_evidence(&elements, "/components/schemas/User/properties/id/type")
                 .expect("keyword stripped");
         assert_eq!(pointer, "/components/schemas/User/properties/id");
         assert_eq!(element.evidence, "cited");
+        let (pointer, element) = lookup_evidence(
+            &elements,
+            "/components/schemas/User/properties/choice/oneOf/0/type",
+        )
+        .expect("schema array index and keywords stripped");
+        assert_eq!(pointer, "/components/schemas/User/properties/choice");
+        assert_eq!(element.evidence, "static");
         assert!(
             lookup_evidence(&elements, "/components/schemas/User/properties/missing").is_none()
         );
@@ -4678,6 +4761,19 @@ mod tests {
                 "{pointer}"
             );
         }
+        for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
+            let pointer = format!("/components/schemas/User/properties/choice/{keyword}/0/type");
+            assert_eq!(
+                strip_schema_keywords(&pointer),
+                "/components/schemas/User/properties/choice",
+                "{pointer}"
+            );
+        }
+        assert_eq!(
+            strip_schema_keywords("/components/schemas/User/properties/0/type"),
+            "/components/schemas/User/properties/0",
+            "a numeric property name is not a schema array index"
+        );
         assert_eq!(
             strip_schema_keywords("/components/schemas/User/patternProperties/^x/type"),
             "/components/schemas/User/patternProperties/^x"
@@ -4711,6 +4807,31 @@ mod tests {
             )
             .is_none(),
             "path case must not fold with the header-name token"
+        );
+    }
+
+    #[test]
+    fn header_case_folding_does_not_match_schema_properties() {
+        let elements = BTreeMap::from([(
+            "/components/schemas/X/properties/headers/type".to_owned(),
+            element("cited", "src/models.rs", 12),
+        )]);
+        assert!(
+            lookup_evidence(&elements, "/components/schemas/X/properties/headers/Type",).is_none(),
+            "a schema property named headers is not a response header"
+        );
+
+        let elements = BTreeMap::from([(
+            "/x-static-fallback/responses/200/headers/x-request-id".to_owned(),
+            element("cited", "src/fallback.rs", 8),
+        )]);
+        assert!(
+            lookup_evidence(
+                &elements,
+                "/x-static-fallback/responses/200/headers/X-Request-Id",
+            )
+            .is_some(),
+            "static-fallback response headers retain case folding"
         );
     }
 

@@ -1151,6 +1151,72 @@ fn port_changed_same_name_with_added_old_shape_is_drift_without_rename_hint() {
 }
 
 #[test]
+fn port_pure_schema_permutations_fail_without_flags() {
+    let old = json!({
+        "openapi": "3.1.0",
+        "info": { "title": "T", "version": "1" },
+        "paths": { "/a": { "get": {
+            "operationId": "getA",
+            "responses": { "200": { "description": "ok", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/A" }
+            } } } }
+        } } },
+        "components": { "schemas": {
+            "A": { "type": "string" },
+            "B": { "type": "integer" }
+        } }
+    });
+    let mut swap = old.clone();
+    swap["components"]["schemas"]["A"] = json!({ "type": "integer" });
+    swap["components"]["schemas"]["B"] = json!({ "type": "string" });
+    replace_ref(&mut swap, "A", "B");
+
+    let mut cycle_old = old.clone();
+    cycle_old["components"]["schemas"]["C"] = json!({ "type": "boolean" });
+    let mut cycle = swap.clone();
+    cycle["components"]["schemas"]["B"] = json!({ "type": "boolean" });
+    cycle["components"]["schemas"]["C"] = json!({ "type": "string" });
+    replace_ref(&mut cycle, "B", "C");
+
+    let mut swap_with_anchor_old = old.clone();
+    swap_with_anchor_old["components"]["schemas"]["Old"] = json!({ "type": "boolean" });
+    let mut swap_with_anchor = swap.clone();
+    swap_with_anchor["components"]["schemas"]["New"] = json!({ "type": "boolean" });
+
+    let evidence = json!({ "format_version": "1.0", "elements": {} });
+    for (label, spec_a, spec_b) in [
+        ("swap", old, swap),
+        ("three-cycle", cycle_old, cycle),
+        (
+            "swap-with-unrelated-anchor",
+            swap_with_anchor_old,
+            swap_with_anchor,
+        ),
+    ] {
+        for mode in modes() {
+            let scenario = Scenario {
+                spec_a: spec_a.clone(),
+                spec_b: spec_b.clone(),
+                evidence_a: Some(evidence.clone()),
+                evidence_b: Some(evidence.clone()),
+                fingerprint_b_version: None,
+            };
+            let output = run_scenario(mode, &scenario, &[], true);
+            let report = parse_report(&output);
+            assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+            let drift = find_grade(&report, "PORT-DRIFT");
+            for kind in ["schema_type_changed", "schema_ref_changed"] {
+                assert!(
+                    drift.iter().any(|change| change["kind"] == kind),
+                    "{} {label}: missing {kind}: {report}",
+                    mode.label()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn port_one_of_change_joins_property_evidence() {
     for mode in modes() {
         let spec = json!({
@@ -1269,6 +1335,64 @@ fn port_path_item_parameters_join_path_item_evidence_pointers() {
             );
             assert_eq!(drift[side]["citation"]["file"], "src/id.rs");
             assert_eq!(drift[side]["citation"]["start_line"], 20);
+        }
+    }
+}
+
+#[test]
+fn port_referenced_path_item_parameters_join_target_evidence_pointers() {
+    for mode in modes() {
+        let spec = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/items": { "$ref": "#/components/pathItems/Item" } },
+            "components": { "pathItems": { "Item": {
+                "parameters": [
+                    { "name": "limit", "in": "query", "required": false, "schema": { "type": "string" } }
+                ],
+                "get": {
+                    "operationId": "getItem",
+                    "responses": { "200": { "description": "ok" } }
+                }
+            } } }
+        });
+        let mut changed = spec.clone();
+        changed["components"]["pathItems"]["Item"]["parameters"][0]["schema"]["type"] =
+            json!("integer");
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1items": {"evidence": "cited", "citation": {"file": "src/items.rs", "start_line": 1, "end_line": 1}},
+                "/paths/GET ~1items/responses/200": {"evidence": "cited", "citation": {"file": "src/items.rs", "start_line": 2, "end_line": 2}},
+                "/components/pathItems/Item/parameters/0": {"evidence": "cited", "citation": {"file": "src/limit.rs", "start_line": 10, "end_line": 10}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: spec,
+            spec_b: changed,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        let drift = find_grade(&report, "PORT-DRIFT")
+            .into_iter()
+            .find(|change| change["kind"] == "schema_type_changed")
+            .unwrap_or_else(|| panic!("{}: {report}", mode.label()));
+        assert_eq!(
+            drift["pointer"],
+            "/components/pathItems/Item/parameters/0/type"
+        );
+        for side in ["evidence_before", "evidence_after"] {
+            assert_eq!(
+                drift[side]["pointer"],
+                "/components/pathItems/Item/parameters/0",
+                "{}: {report}",
+                mode.label()
+            );
+            assert_eq!(drift[side]["citation"]["file"], "src/limit.rs");
         }
     }
 }

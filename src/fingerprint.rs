@@ -1647,41 +1647,33 @@ fn schema_renames(
             break;
         }
     }
-    // A rename is only confirmed when it actually vacates names on both
-    // sides: the old name must be absent from the target (or itself reused by
-    // another confirmed rename in a cascade/swap), and the new name must be
-    // new on the source side (or its old occupant must also move away).
-    // Drop unvacated pairs to a fixed point before diffing.
-    loop {
-        let rename_targets: BTreeSet<String> = mapping
-            .iter()
-            .filter(|(old_name, new_name)| old_name != new_name)
-            .map(|(_, new_name)| new_name.clone())
-            .collect();
-        let keys: Vec<String> = mapping
-            .iter()
-            .filter(|(old_name, new_name)| old_name != new_name)
-            .map(|(old_name, _)| old_name.clone())
-            .collect();
-        let mut pruned = false;
-        for old_name in keys {
-            let new_name = mapping[&old_name].clone();
-            let old_vacated =
-                !to.schemas.contains_key(&old_name) || rename_targets.contains(&old_name);
-            let new_vacated = !from.schemas.contains_key(&new_name)
-                || mapping
-                    .get(&new_name)
-                    .is_some_and(|mapped| mapped != &new_name);
-            if !(old_vacated && new_vacated) {
-                mapping.remove(&old_name);
-                pruned = true;
-            }
+    // Keep only rename chains anchored by a genuinely removed old name and a
+    // genuinely added new name. A pure permutation has neither anchor: treating
+    // it as a rename would skip every same-name diff and suppress its ref delta.
+    // Walk each removed start to a fixed point so cycles and chains that do not
+    // terminate at an added name are discarded together.
+    let mut anchored = BTreeSet::new();
+    for start in mapping.keys() {
+        if to.schemas.contains_key(start) {
+            continue;
         }
-        if !pruned {
-            break;
+        let mut path = BTreeSet::new();
+        let mut current = start;
+        loop {
+            if !path.insert(current.clone()) {
+                break;
+            }
+            let Some(new_name) = mapping.get(current) else {
+                break;
+            };
+            if !from.schemas.contains_key(new_name) {
+                anchored.extend(path);
+                break;
+            }
+            current = new_name;
         }
     }
-    mapping.retain(|old_name, new_name| old_name != new_name);
+    mapping.retain(|old_name, new_name| old_name != new_name && anchored.contains(old_name));
     mapping
 }
 
@@ -2675,6 +2667,103 @@ mod tests {
         assert!(
             deltas.iter().all(|delta| delta.likely_rename.is_none()),
             "a still-present name must not be paired as a rename: {deltas:#?}"
+        );
+    }
+
+    fn assert_permutation_is_drift(old: &Value, new: &Value) {
+        let deltas = diff_fingerprints(&fingerprint(old), &fingerprint(new));
+        assert!(
+            deltas
+                .iter()
+                .any(|delta| delta.kind == "schema_type_changed"),
+            "same-name schema diffs must survive an unanchored permutation: {deltas:#?}"
+        );
+        assert!(
+            deltas
+                .iter()
+                .any(|delta| delta.kind == "schema_ref_changed"),
+            "an unanchored permutation must not suppress ref drift: {deltas:#?}"
+        );
+        assert!(
+            deltas.iter().all(|delta| delta.likely_rename.is_none()
+                || (delta.kind == "schema_removed" || delta.kind == "schema_added")),
+            "only genuine remove+add pairs may carry rename hints: {deltas:#?}"
+        );
+    }
+
+    #[test]
+    fn pure_schema_swap_is_same_name_drift_not_a_rename() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "paths": { "/a": { "get": { "responses": { "200": {
+                "content": { "application/json": { "schema": { "$ref": "#/components/schemas/A" } } }
+            } } } } },
+            "components": { "schemas": {
+                "A": { "type": "string" },
+                "B": { "type": "integer" }
+            } }
+        });
+        let mut new = old.clone();
+        new["components"]["schemas"]["A"] = json!({ "type": "integer" });
+        new["components"]["schemas"]["B"] = json!({ "type": "string" });
+        replace_ref(&mut new, "A", "B");
+        assert_permutation_is_drift(&old, &new);
+    }
+
+    #[test]
+    fn pure_schema_three_cycle_is_same_name_drift_not_a_rename() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "paths": { "/a": { "get": { "responses": { "200": {
+                "content": { "application/json": { "schema": { "$ref": "#/components/schemas/A" } } }
+            } } } } },
+            "components": { "schemas": {
+                "A": { "type": "string" },
+                "B": { "type": "integer" },
+                "C": { "type": "boolean" }
+            } }
+        });
+        let mut new = old.clone();
+        new["components"]["schemas"]["A"] = json!({ "type": "integer" });
+        new["components"]["schemas"]["B"] = json!({ "type": "boolean" });
+        new["components"]["schemas"]["C"] = json!({ "type": "string" });
+        replace_ref(&mut new, "A", "C");
+        assert_permutation_is_drift(&old, &new);
+    }
+
+    #[test]
+    fn unrelated_anchors_do_not_validate_a_pure_schema_swap() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "paths": { "/a": { "get": { "responses": { "200": {
+                "content": { "application/json": { "schema": { "$ref": "#/components/schemas/A" } } }
+            } } } } },
+            "components": { "schemas": {
+                "A": { "type": "string" },
+                "B": { "type": "integer" },
+                "Old": { "type": "boolean" }
+            } }
+        });
+        let mut new = old.clone();
+        new["components"]["schemas"]["A"] = json!({ "type": "integer" });
+        new["components"]["schemas"]["B"] = json!({ "type": "string" });
+        new["components"]["schemas"]
+            .as_object_mut()
+            .expect("schemas")
+            .remove("Old");
+        new["components"]["schemas"]["New"] = json!({ "type": "boolean" });
+        replace_ref(&mut new, "A", "B");
+        assert_permutation_is_drift(&old, &new);
+        let deltas = diff_fingerprints(&fingerprint(&old), &fingerprint(&new));
+        assert!(
+            deltas.iter().any(|delta| {
+                delta.kind == "schema_removed"
+                    && delta
+                        .likely_rename
+                        .as_ref()
+                        .is_some_and(|hint| hint.from == "Old" && hint.to == "New")
+            }),
+            "the independently anchored rename must remain: {deltas:#?}"
         );
     }
 

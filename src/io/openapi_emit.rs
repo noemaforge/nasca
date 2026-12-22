@@ -3896,6 +3896,31 @@ components:
     }
 
     #[test]
+    fn property_schema_ref_with_description_is_rejected_by_emitter() {
+        let mut schema = schema_fragment();
+        schema.properties.insert(
+            "child".to_owned(),
+            PropertyDraft {
+                nullable: false,
+                schema_type: SchemaType::Object,
+                format: None,
+                schema_ref: Some("RunSummary".to_owned()),
+                required: false,
+                citation: citation("sim/src/domain.rs", 130, 130, "    pub child: Node,"),
+                description: Some("would be dropped".to_owned()),
+                properties: BTreeMap::new(),
+                items: None,
+            },
+        );
+        let error = emit(&EmitInput::new(&[schema], &[], &[])).expect_err("rejected sibling");
+        assert!(matches!(
+            error,
+            EmitError::Fragment(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
+                if pointer == "properties.child" && field == "description"
+        ));
+    }
+
+    #[test]
     fn body_with_schema_ref_and_inline_properties_is_rejected() {
         let mut route = typed_route();
         let body = route.request_body.as_mut().expect("body");
