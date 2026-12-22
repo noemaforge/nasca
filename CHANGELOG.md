@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.nasca/` workspace. Paths are confined to repo-root-relative git tree
   entries (`ls-tree --full-tree`, blobs read by object id); failures use the
   existing drop reasons with nearest-first relocation candidates for
-  `snippetMismatch`/`rangeInvalid`; bad input exits `2` and git runtime
-  failures exit `1` with the structured error envelope (`git_error`).
+  `snippetMismatch`/`rangeInvalid`; bad input (including explicit `rev: null`)
+  exits `2` and git runtime failures exit `1` with the structured error
+  envelope (`git_error`).
 
 ## [0.5.2] - 2026-12-21
 

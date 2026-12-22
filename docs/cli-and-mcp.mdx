@@ -1000,7 +1000,8 @@ comes from the global `--repo` flag (default `.`).
   optional. Fields must have their JSON types (`id`/`file`/`snippet`/`rev`
   strings, line numbers non-negative JSON integers); unknown fields, empty
   `file`/`snippet`, and negative or non-integer line numbers are rejected as
-  bad input. `rev` must be a string when present.
+  bad input. `rev`, when present, must be a string; explicit JSON `null` is
+  rejected as bad input (omit the field instead to inherit `--rev`).
 - `file` must be a repo-relative git tree path using `/` separators. Absolute
   paths, drive-prefixed paths, backslashes, empty/`.`/`..` components, and
   control characters are rejected as bad input (exit `2`). At the resolved

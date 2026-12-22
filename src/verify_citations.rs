@@ -27,7 +27,8 @@
 //! ```
 //!
 //! `--rev` is an optional default revision. Each claim must have an effective
-//! revision: its own `rev` when present, otherwise `--rev`. A claim with
+//! revision: its own `rev` when present, otherwise `--rev`. `rev` must be a
+//! string when present (explicit JSON `null` is bad input). A claim with
 //! neither is bad input, and an explicitly supplied `--rev` is validated even
 //! if every claim overrides it. `id` must be a non-empty string unique within
 //! the file; it is opaque and echoed byte-for-byte unchanged in JSON results
@@ -96,9 +97,21 @@ pub struct CitationClaim {
     pub end_line: u32,
     /// Quoted source snippet.
     pub snippet: String,
-    /// Optional revision override for this claim.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional revision override for this claim. An absent field inherits
+    /// `--rev`; an explicit JSON `null` is rejected as bad input.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_rev",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rev: Option<String>,
+}
+
+fn deserialize_optional_rev<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
 }
 
 /// Options for [`run`].

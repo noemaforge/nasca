@@ -919,6 +919,45 @@ fn input_validation_rejects_bad_types_duplicates_empty_and_negative_lines() {
 }
 
 #[test]
+fn explicit_null_rev_is_bad_input_but_absent_rev_inherits_default() {
+    let fixture = fixture();
+    let dir = fixture._dir.path();
+    let null_claims = write_raw_claims(
+        dir,
+        r#"[{"id":"null-rev","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;","rev":null}]"#,
+    );
+    let output = run_claims(&fixture.repo, &null_claims, Some("HEAD"), true);
+    assert_exit(&output, 2);
+    assert!(
+        output.stdout.is_empty(),
+        "rev:null must not produce results"
+    );
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "invalid_input", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "{error}"
+    );
+
+    // An absent rev still inherits --rev.
+    let absent_claims = json!([claim(
+        "absent-rev",
+        "src/users.rs",
+        2,
+        2,
+        "    let id = 42;"
+    )]);
+    let absent_path = write_claims(dir, &absent_claims);
+    let output = run_claims(&fixture.repo, &absent_path, Some("HEAD"), true);
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["rev"], "HEAD");
+    assert_eq!(report["results"][0]["valid"], true);
+}
+
+#[test]
 fn control_character_paths_are_rejected() {
     let fixture = fixture();
     let claims = json!([claim("control", "src/users\u{0000}.rs", 1, 1, "anything")]);

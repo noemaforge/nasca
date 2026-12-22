@@ -866,7 +866,7 @@ pub struct CliError {
     /// Human-readable message (never includes submitted payloads/secrets).
     pub message: String,
     /// Process exit code for this error (default `1`; bad input may use `2`).
-    pub exit_code: i32,
+    exit_code: i32,
 }
 
 impl CliError {
@@ -882,6 +882,12 @@ impl CliError {
             message: message.into(),
             exit_code,
         }
+    }
+
+    /// Process exit code for this error (`1` by default; `2` for bad input).
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
     }
 }
 

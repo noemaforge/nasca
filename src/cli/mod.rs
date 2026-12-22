@@ -98,7 +98,7 @@ where
         Ok(code) => code,
         Err(err) => {
             report_error(&err, json);
-            err.exit_code
+            err.exit_code()
         }
     }
 }
