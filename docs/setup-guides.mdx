@@ -12,7 +12,7 @@ Every guide on this page configures the same server:
 nasca mcp --repo .
 ```
 
-`nasca mcp` serves the seventeen Nasca tools and the `nasca_spec_repo` prompt over
+`nasca mcp` serves the twenty Nasca tools and the `nasca_spec_repo` prompt over
 stdio using newline-delimited JSON-RPC 2.0. There is no port, URL, daemon, or
 auth token to configure: the agent starts the process, talks to it on stdin and
 stdout, and stops it when the session ends.
@@ -53,7 +53,7 @@ The configuration shapes below were checked on **2026-12-18** against the
 versions listed here. The Nasca side was re-verified on **2026-12-20** against
 the local build of this checkout: `nasca 0.4.0` completed a direct JSON-RPC
 handshake (`initialize`, `prompts/list` returning `nasca_spec_repo`,
-`tools/list` returning all seventeen tools, then `nasca_init`, `nasca_discover`,
+`tools/list` returning all twenty tools, then `nasca_init`, `nasca_discover`,
 and `nasca_next` on an empty fixture repository).
 
 | Agent | Version on test machine | Verified | Not verified here |
@@ -70,7 +70,7 @@ stdio fields), the section says so and points at that agent's documentation.
 Follow the agent's own docs for UI steps that change between releases.
 </Aside>
 
-### The seventeen tools your agent will call
+### The twenty tools your agent will call
 
 | Tool | Use |
 |---|---|
@@ -91,6 +91,9 @@ Follow the agent's own docs for UI steps that change between releases.
 | `nasca_unknowns` | List what stored state still cannot determine, plus parked schemas, unresolved mounts, and seed-unknown routes. |
 | `nasca_changes` | Report contract changes between two committed git revisions with evidence on both sides. |
 | `nasca_evidence` | Read the stored evidence, drops, and findings for one target. |
+| `nasca_find_schema` | Search stored schemas by schema/property name, type, format, or grade/observed status; returns pointers, matched properties, and citations. |
+| `nasca_usages` | Find every operation referencing a schema directly or transitively through `$ref` chains, with reference paths. |
+| `nasca_citations` | Find every kept evidence element citing a file and optional line range (inverse of `nasca_evidence`). |
 
 The full argument and payload reference is in
 [CLI and MCP Reference](./cli-and-mcp.mdx). The built-in `nasca_spec_repo`

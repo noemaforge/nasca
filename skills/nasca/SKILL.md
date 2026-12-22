@@ -6,11 +6,12 @@ description: Generate a citation-backed OpenAPI 3.1.0 specification from a repos
 # Nasca
 
 Thin skill wrapper over the Nasca MCP server. The server exposes the
-`nasca_spec_repo` MCP prompt and seventeen tools (`nasca_init`,
+`nasca_spec_repo` MCP prompt and twenty tools (`nasca_init`,
 `nasca_discover`, `nasca_refresh`, `nasca_next`, `nasca_register_route`,
 `nasca_submit`, `nasca_renew`, `nasca_assemble`, `nasca_check`, `nasca_probe`,
 `nasca_report`, `nasca_explain`, `nasca_find_operation`, `nasca_impact`,
-`nasca_unknowns`, `nasca_changes`, `nasca_evidence`). Read the prompt
+`nasca_unknowns`, `nasca_changes`, `nasca_evidence`, `nasca_find_schema`,
+`nasca_usages`, `nasca_citations`). Read the prompt
 or follow the workflow below. Never hand-write OpenAPI YAML yourself: Nasca
 emits `openapi.yaml` and `evidence.json` only from verified `DraftFragment`
 submissions.
@@ -123,13 +124,22 @@ or path is rejected with `invalid_arguments`.
 
 ## Querying an existing workspace
 
-These five tools are read-only: they answer questions from stored state and
+These eight tools are read-only: they answer questions from stored state and
 never claim, submit, or write. Every list is bounded by `limit` (max 200),
-pages with `offset`, and reports totals plus `truncated`.
+pages with `offset`, and reports totals plus `truncated`. All use typed JSON
+filters, never a query DSL.
 
 - `nasca_find_operation` - which endpoint handles a behaviour. Filter by
   `query` (free text), `method`, `path`, `pattern` (glob), `handler`,
   `summary`, `tag`, or `service`; page with `limit`/`offset`.
+- `nasca_find_schema` - schema-centric lookup by schema/property name, type,
+  format, or grade/observed status. Returns schema/property pointers, matched
+  properties, and their citations.
+- `nasca_usages` - every operation referencing a schema directly or
+  transitively through `$ref` chains, with the reference path; cycles
+  terminate and nesting is capped.
+- `nasca_citations` - inverse of `nasca_evidence`: every kept evidence element
+  citing a file and optional line range, with canonical pointers.
 - `nasca_impact` - what depends on a pointer, task, schema, route, or file
   (`target`, optional `line`; `limit`/`offset` page every section). Returns
   dependent routes with their reasons and attributed probe runs, dependency

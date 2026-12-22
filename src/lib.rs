@@ -18,6 +18,7 @@ pub mod adapters;
 pub mod app;
 pub mod brief;
 pub mod changes;
+pub mod citations;
 pub mod cli;
 pub mod completeness;
 pub mod core;

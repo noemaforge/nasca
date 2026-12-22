@@ -138,6 +138,12 @@ pub enum Command {
     Submit(SubmitArgs),
     /// Verify a JSON list of citations against git commits without a workspace.
     VerifyCitations(VerifyCitationsArgs),
+    /// Search stored schemas by schema/property name, type, format, or grade.
+    FindSchema(FindSchemaArgs),
+    /// Find operations referencing a schema directly or transitively.
+    Usages(UsagesArgs),
+    /// Find evidence or claims citing a file, line range, or changed lines.
+    Citations(CitationsArgs),
     /// Refresh `claimed_at` for tasks still claimed under a claim id.
     Renew(RenewArgs),
     /// Re-verify stored citations, or an assembled spec/evidence pair, without writing.
@@ -622,6 +628,109 @@ pub struct VerifyCitationsArgs {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub relocation_limit: u32,
+}
+
+/// Arguments for `nasca find-schema`.
+#[derive(Debug, Args)]
+pub struct FindSchemaArgs {
+    /// Schema name substring filter (case-insensitive).
+    #[arg(long = "schema", alias = "name", value_name = "TEXT")]
+    pub schema: Option<String>,
+
+    /// Property name/path substring filter (case-insensitive).
+    #[arg(long = "property", value_name = "TEXT")]
+    pub property: Option<String>,
+
+    /// Exact JSON schema type filter.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub schema_type: Option<String>,
+
+    /// Exact property format filter (for example uuid).
+    #[arg(long = "format", value_name = "FORMAT")]
+    pub format: Option<String>,
+
+    /// Evidence grade filter (`static`, `cited`, `inferred`, `observed`,
+    /// `observed:<n>`, or `unknown`).
+    #[arg(long = "grade", value_name = "GRADE")]
+    pub grade: Option<String>,
+
+    /// Require an observed (`observed:<n>`) evidence grade.
+    #[arg(long = "observed")]
+    pub observed: bool,
+
+    /// Maximum schema matches returned (default 20; values above 200 are
+    /// clamped).
+    #[arg(long = "limit", default_value_t = 20, value_parser = parse_query_limit)]
+    pub limit: usize,
+
+    /// Schema matches to skip before the returned page.
+    #[arg(long = "offset", default_value_t = 0)]
+    pub offset: usize,
+}
+
+/// Arguments for `nasca usages`.
+#[derive(Debug, Args)]
+pub struct UsagesArgs {
+    /// Schema name (`User`, `schema:User`) or schema pointer.
+    #[arg(long = "schema", alias = "name", value_name = "SCHEMA")]
+    pub schema: Option<String>,
+
+    /// Canonical schema pointer (`/components/schemas/User`).
+    #[arg(long = "pointer", value_name = "POINTER")]
+    pub pointer: Option<String>,
+
+    /// Generic schema name or pointer spelling.
+    #[arg(long = "target", value_name = "TARGET")]
+    pub target: Option<String>,
+
+    /// Maximum operation usages returned (default 20; values above 200 are
+    /// clamped).
+    #[arg(long = "limit", default_value_t = 20, value_parser = parse_query_limit)]
+    pub limit: usize,
+
+    /// Operation usages to skip before the returned page.
+    #[arg(long = "offset", default_value_t = 0)]
+    pub offset: usize,
+}
+
+/// Arguments for `nasca citations`.
+///
+/// Without `--claims`, queries stored workspace contract evidence (same result
+/// as the `nasca_citations` MCP tool). With `--claims`, reads a
+/// `verify-citations` claims file without requiring a spec, workspace, or
+/// `.nasca/`.
+#[derive(Debug, Args)]
+pub struct CitationsArgs {
+    /// JSON claims file (same format as `verify-citations`). When omitted,
+    /// queries stored workspace contract evidence.
+    #[arg(long = "claims", value_name = "CLAIMS")]
+    pub claims: Option<PathBuf>,
+
+    /// Repo-relative file to find claims/evidence citing.
+    #[arg(long = "file", value_name = "PATH")]
+    pub file: Option<String>,
+
+    /// Optional inclusive line range `START-END` (or a single `LINE`).
+    #[arg(long = "lines", value_name = "START-END")]
+    pub lines: Option<String>,
+
+    /// Git range `A..B`; returns claims citing lines changed, removed, or
+    /// moved to a renamed file between A and B. Requires `--claims`.
+    #[arg(long = "changed", value_name = "A..B")]
+    pub changed: Option<String>,
+
+    /// Also report claims when a change lands within N lines of the cited
+    /// range, marked nearby (not direct). Requires `--changed`.
+    #[arg(long = "context", value_name = "N", default_value_t = 0)]
+    pub context: u32,
+
+    /// Maximum results returned (default 20; values above 200 are clamped).
+    #[arg(long = "limit", default_value_t = 20, value_parser = parse_query_limit)]
+    pub limit: usize,
+
+    /// Results to skip before the returned page.
+    #[arg(long = "offset", default_value_t = 0)]
+    pub offset: usize,
 }
 
 /// Arguments for `nasca assemble`.
@@ -1164,6 +1273,18 @@ fn parse_batch(value: &str) -> Result<usize, String> {
     Ok(batch)
 }
 
+/// Parse a query `--limit` value, rejecting zero and non-integers as clap
+/// usage errors (exit code 2). Values above 200 are clamped by the query.
+fn parse_query_limit(value: &str) -> Result<usize, String> {
+    let limit: usize = value
+        .parse()
+        .map_err(|_| format!("invalid limit {value:?}: expected an integer >= 1"))?;
+    if limit == 0 {
+        return Err("limit must be at least 1".to_owned());
+    }
+    Ok(limit)
+}
+
 /// Parse a `--lease-secs` value, rejecting zero, out-of-range values
 /// (outside `1..=86400`), and non-integers as clap usage errors (exit code 2).
 fn parse_lease_secs(value: &str) -> Result<i64, String> {
@@ -1455,6 +1576,149 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 print_verify_citations_human(&report)?;
             }
             return Ok(report.exit_code);
+        }
+        Command::FindSchema(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let query = crate::query::FindSchemaQuery {
+                schema: args
+                    .schema
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                property: args
+                    .property
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                schema_type: args
+                    .schema_type
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                format: args
+                    .format
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                grade: args
+                    .grade
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                observed: args.observed.then_some(true),
+                limit: args.limit.min(crate::query::MAX_QUERY_LIMIT),
+                offset: args.offset,
+            };
+            let app = App::open(&repo)?;
+            let result = crate::query::find_schemas(&app, &query)?;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_find_schema_human(&result)?;
+            }
+        }
+        Command::Usages(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let mut targets = Vec::new();
+            for value in [args.schema, args.pointer, args.target] {
+                if let Some(value) = value
+                    && !value.trim().is_empty()
+                {
+                    targets.push(value.trim().to_owned());
+                }
+            }
+            targets.sort();
+            targets.dedup();
+            let target = match targets.len() {
+                0 => {
+                    return Err(CliError::with_exit_code(
+                        "usage_error",
+                        "one of --schema, --pointer, or --target is required",
+                        2,
+                    ));
+                }
+                1 => targets.remove(0),
+                _ => {
+                    return Err(CliError::with_exit_code(
+                        "usage_error",
+                        "pass only one of --schema, --pointer, or --target",
+                        2,
+                    ));
+                }
+            };
+            let query = crate::query::UsagesQuery {
+                target,
+                limit: args.limit.min(crate::query::MAX_QUERY_LIMIT),
+                offset: args.offset,
+            };
+            let app = App::open(&repo)?;
+            let result = crate::query::usages(&app, &query)?;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_usages_human(&result)?;
+            }
+        }
+        Command::Citations(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let lines = match args.lines.as_deref() {
+                Some(raw) => Some(
+                    crate::query::parse_line_range(raw)
+                        .map_err(|message| CliError::with_exit_code("usage_error", message, 2))?,
+                ),
+                None => None,
+            };
+            if let Some(claims) = args.claims {
+                let mut options = crate::citations::ClaimsCitationsOptions::new(claims);
+                options.file = args
+                    .file
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                options.lines = lines;
+                options.changed = args
+                    .changed
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                options.context = args.context;
+                options.limit = args.limit;
+                options.offset = args.offset;
+                let report = crate::citations::run_claims(&repo, &options).map_err(|err| {
+                    CliError::with_exit_code(err.code(), err.to_string(), err.exit_code())
+                })?;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    print_claims_citations_human(&report)?;
+                }
+                return Ok(0);
+            }
+            if args.changed.is_some() || args.context > 0 {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--changed and --context require --claims",
+                    2,
+                ));
+            }
+            let Some(file) = args
+                .file
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+            else {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--file is required for workspace citations (or pass --claims PATH)",
+                    2,
+                ));
+            };
+            let query = crate::query::CitationsQuery {
+                file,
+                line_start: lines.map(|(start, _)| start),
+                line_end: lines.map(|(_, end)| end),
+                limit: args.limit.min(crate::query::MAX_QUERY_LIMIT),
+                offset: args.offset,
+            };
+            let app = App::open(&repo)?;
+            let result = crate::query::citations(&app, &query)?;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_citations_human(&result)?;
+            }
         }
         Command::Assemble(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
@@ -2588,6 +2852,142 @@ fn print_standalone_human(report: &crate::standalone::StandaloneReport) -> Resul
         "pass"
     };
     out.push_str(&format!("result: {result} (exit {})\n", report.exit_code));
+    write_stdout(&out)
+}
+
+fn print_find_schema_human(result: &crate::query::SchemaSearchResult) -> Result<(), CliError> {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "schemas: {} matched, {} returned (offset {}{})\n",
+        result.total,
+        result.returned,
+        result.offset,
+        if result.truncated { ", truncated" } else { "" }
+    ));
+    for schema in &result.matches {
+        out.push_str(&format!(
+            "  {} [{}] {} ({})\n",
+            schema.schema, schema.status, schema.pointer, schema.task_id
+        ));
+        for property in &schema.matched_properties {
+            out.push_str(&format!(
+                "    {} {} {}",
+                property.pointer, property.schema_type, property.name
+            ));
+            if let Some(format) = &property.format {
+                out.push_str(&format!(" format={format}"));
+            }
+            if let Some(grade) = &property.grade {
+                out.push_str(&format!(" grade={grade}"));
+            }
+            out.push('\n');
+        }
+    }
+    write_stdout(&out)
+}
+
+fn print_usages_human(result: &crate::query::UsagesResult) -> Result<(), CliError> {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "usages of schema {} (resolved: {}): {} matched, {} returned (offset {}{})\n",
+        result.schema,
+        result.resolved,
+        result.total,
+        result.returned,
+        result.offset,
+        if result.truncated { ", truncated" } else { "" }
+    ));
+    for usage in &result.operations {
+        out.push_str(&format!(
+            "  {} ({}) chain={} path={}\n",
+            usage.operation,
+            usage.task_id,
+            usage.schema_chain.join(" -> "),
+            usage.reference_path.join(" -> ")
+        ));
+    }
+    for note in &result.notes {
+        out.push_str(&format!("note: {note}\n"));
+    }
+    write_stdout(&out)
+}
+
+fn print_citations_human(result: &crate::query::CitationsResult) -> Result<(), CliError> {
+    let mut out = String::new();
+    let range = match (result.line_start, result.line_end) {
+        (Some(start), Some(end)) => format!(":{start}-{end}"),
+        _ => String::new(),
+    };
+    out.push_str(&format!(
+        "citations for {}{}: {} matched, {} returned (offset {}{})\n",
+        result.file,
+        range,
+        result.total,
+        result.returned,
+        result.offset,
+        if result.truncated { ", truncated" } else { "" }
+    ));
+    for entry in &result.matches {
+        let location = entry
+            .citation
+            .as_ref()
+            .map(|citation| {
+                format!(
+                    "{}:{}-{}",
+                    citation.file, citation.start_line, citation.end_line
+                )
+            })
+            .unwrap_or_else(|| "?".to_owned());
+        out.push_str(&format!(
+            "  {} [{}] {} ({}) {}\n",
+            entry.pointer,
+            entry.element_kind.as_deref().unwrap_or("?"),
+            entry.grade,
+            entry.task_id,
+            location
+        ));
+    }
+    write_stdout(&out)
+}
+
+fn print_claims_citations_human(
+    report: &crate::citations::ClaimsCitationsReport,
+) -> Result<(), CliError> {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "citations --claims (no workspace): {} checked, {} direct, {} nearby, {} not comparable\n",
+        report.summary.checked,
+        report.summary.direct,
+        report.summary.nearby,
+        report.summary.not_comparable
+    ));
+    for result in &report.results {
+        let id = escape_human_id(&result.id);
+        out.push_str(&format!(
+            "  {id} {}:{}-{}: {}",
+            escape_human_id(&result.file),
+            result.start_line,
+            result.end_line,
+            result.status
+        ));
+        if let Some(reason) = &result.reason {
+            out.push_str(&format!(" ({reason})"));
+        }
+        if let Some(renamed_to) = &result.renamed_to {
+            out.push_str(&format!(" -> {}", escape_human_id(renamed_to)));
+        }
+        if !result.changed_lines.is_empty() {
+            let lines: Vec<String> = result.changed_lines.iter().map(u32::to_string).collect();
+            out.push_str(&format!(" changed lines: {}", lines.join(",")));
+        }
+        if let Some(detail) = &result.detail {
+            out.push_str(&format!(" - {}", escape_human_id(detail)));
+        }
+        out.push('\n');
+    }
+    for note in &report.notes {
+        out.push_str(&format!("note: {note}\n"));
+    }
     write_stdout(&out)
 }
 

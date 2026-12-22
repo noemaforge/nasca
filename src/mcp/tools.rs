@@ -48,8 +48,10 @@ use crate::io::probe_runner::{BaseUrlPolicy, RunOptions};
 use crate::io::store::{DEFAULT_LEASE_TTL_SECS, MAX_LEASE_TTL_SECS, MIN_LEASE_TTL_SECS, TaskKind};
 use crate::io::vimanam::{DEFAULT_VIMANAM_BIN, VimanamOptions};
 use crate::query::{
-    ChangesQueryResult, EvidenceQuery, EvidenceResult, FindOperationQuery, ImpactQuery,
-    ImpactResult, MAX_QUERY_LIMIT, OperationSearchResult, UnknownsQuery, UnknownsResult,
+    ChangesQueryResult, CitationsQuery, CitationsResult, EvidenceQuery, EvidenceResult,
+    FindOperationQuery, FindSchemaQuery, ImpactQuery, ImpactResult, MAX_QUERY_LIMIT,
+    OperationSearchResult, SchemaSearchResult, UnknownsQuery, UnknownsResult, UsagesQuery,
+    UsagesResult,
 };
 
 /// Stable MCP tool names exposed by the Nasca server.
@@ -86,13 +88,21 @@ pub const TOOL_UNKNOWNS: &str = "nasca_unknowns";
 pub const TOOL_CHANGES: &str = "nasca_changes";
 /// Stable MCP tool names exposed by the Nasca server.
 pub const TOOL_EVIDENCE: &str = "nasca_evidence";
+/// Stable MCP tool names exposed by the Nasca server.
+pub const TOOL_FIND_SCHEMA: &str = "nasca_find_schema";
+/// Stable MCP tool names exposed by the Nasca server.
+pub const TOOL_USAGES: &str = "nasca_usages";
+/// Stable MCP tool names exposed by the Nasca server.
+pub const TOOL_CITATIONS: &str = "nasca_citations";
 
 /// All tools advertised by the server, in the order documented in the
 /// blueprint (§7) and issue #58, plus `nasca_renew` (issue #87),
-/// `nasca_explain` (issue #109), `nasca_refresh` (issue #105), and the query
+/// `nasca_explain` (issue #109), `nasca_refresh` (issue #105), the query
 /// tools of issue #130 (`nasca_find_operation`, `nasca_impact`,
-/// `nasca_unknowns`, `nasca_changes`, `nasca_evidence`).
-pub const TOOL_NAMES: [&str; 17] = [
+/// `nasca_unknowns`, `nasca_changes`, `nasca_evidence`), and the query
+/// extensions of issue #144 (`nasca_find_schema`, `nasca_usages`,
+/// `nasca_citations`).
+pub const TOOL_NAMES: [&str; 20] = [
     TOOL_INIT,
     TOOL_DISCOVER,
     TOOL_REFRESH,
@@ -110,6 +120,9 @@ pub const TOOL_NAMES: [&str; 17] = [
     TOOL_UNKNOWNS,
     TOOL_CHANGES,
     TOOL_EVIDENCE,
+    TOOL_FIND_SCHEMA,
+    TOOL_USAGES,
+    TOOL_CITATIONS,
 ];
 
 /// Structured tool error returned as an MCP tool result with `isError: true`.
@@ -729,6 +742,120 @@ impl Default for ChangesArgs {
             offset: 0,
         }
     }
+}
+
+/// Arguments for `nasca_find_schema`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindSchemaArgs {
+    /// Schema name substring filter (case-insensitive; alias `name`).
+    #[serde(default, alias = "name", alias = "schema_name")]
+    pub schema: Option<String>,
+    /// Property name/path substring filter (case-insensitive; alias
+    /// `property_name`).
+    #[serde(default, alias = "property_name")]
+    pub property: Option<String>,
+    /// Exact JSON schema type filter (`string`, `integer`, `number`,
+    /// `boolean`, `array`, `object`, `null`; case-insensitive; alias
+    /// `schema_type`).
+    #[serde(default, rename = "type", alias = "schema_type")]
+    pub schema_type: Option<String>,
+    /// Exact property format filter (`uuid`, `date-time`, ...;
+    /// case-insensitive).
+    #[serde(default)]
+    pub format: Option<String>,
+    /// Evidence grade filter (`static`, `cited`, `inferred`, `observed`,
+    /// `observed:<n>`, or `unknown`).
+    #[serde(default)]
+    pub grade: Option<String>,
+    /// Observed-status filter: `true` requires `observed:<n>`, `false`
+    /// requires a non-observed grade.
+    #[serde(default)]
+    pub observed: Option<bool>,
+    /// Maximum schema matches to return (default 20; values above 200 are
+    /// clamped).
+    #[serde(default = "default_find_limit")]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: usize,
+    /// Schema matches to skip before the returned page (default 0).
+    #[serde(default)]
+    pub offset: usize,
+}
+
+impl Default for FindSchemaArgs {
+    fn default() -> Self {
+        Self {
+            schema: None,
+            property: None,
+            schema_type: None,
+            format: None,
+            grade: None,
+            observed: None,
+            limit: default_find_limit(),
+            offset: 0,
+        }
+    }
+}
+
+/// Arguments for `nasca_usages`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UsagesArgs {
+    /// Schema name (`User`, `schema:User`) or schema pointer
+    /// (`/components/schemas/User`).
+    #[serde(default, alias = "name", alias = "schema_name")]
+    pub schema: Option<String>,
+    /// Canonical schema pointer (alias `schema_pointer`).
+    #[serde(default, alias = "schema_pointer")]
+    pub pointer: Option<String>,
+    /// Generic schema name or pointer spelling.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Maximum operation usages to return (default 20; values above 200 are
+    /// clamped).
+    #[serde(default = "default_find_limit")]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: usize,
+    /// Operation usages to skip before the returned page (default 0).
+    #[serde(default)]
+    pub offset: usize,
+}
+
+impl Default for UsagesArgs {
+    fn default() -> Self {
+        Self {
+            schema: None,
+            pointer: None,
+            target: None,
+            limit: default_find_limit(),
+            offset: 0,
+        }
+    }
+}
+
+/// Arguments for `nasca_citations`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CitationsArgs {
+    /// Repo-relative file path to find citing evidence for.
+    pub file: String,
+    /// Optional inclusive line range `START-END` (or a single `LINE`).
+    #[serde(default)]
+    pub lines: Option<String>,
+    /// Optional inclusive line range start (alias `start_line`).
+    #[serde(default, alias = "start_line")]
+    pub line_start: Option<u32>,
+    /// Optional inclusive line range end (alias `end_line`).
+    #[serde(default, alias = "end_line")]
+    pub line_end: Option<u32>,
+    /// Optional single line filter.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// Maximum evidence elements to return (default 20; values above 200 are
+    /// clamped).
+    #[serde(default = "default_find_limit")]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: usize,
+    /// Evidence elements to skip before the returned page (default 0).
+    #[serde(default)]
+    pub offset: usize,
 }
 
 /// Arguments for `nasca_check`.
@@ -1497,6 +1624,136 @@ pub fn run_changes(
     let report = crate::changes::run(configured_root, &options)
         .map_err(|err| ToolError::new(err.code(), err.to_string()))?;
     Ok(ChangesQueryResult::new(report, args.offset, limit))
+}
+
+/// `nasca_find_schema`: search stored schema tasks and verified schema
+/// fragments (read-only).
+pub fn run_find_schema(
+    configured_root: &Path,
+    args: &FindSchemaArgs,
+) -> Result<SchemaSearchResult, ToolError> {
+    let query = FindSchemaQuery {
+        schema: filter_text(args.schema.as_ref()),
+        property: filter_text(args.property.as_ref()),
+        schema_type: filter_text(args.schema_type.as_ref()),
+        format: filter_text(args.format.as_ref()),
+        grade: filter_text(args.grade.as_ref()),
+        observed: args.observed,
+        limit: bounded_query_limit(args.limit)?,
+        offset: args.offset,
+    };
+    let app = open_existing_workspace(configured_root)?;
+    crate::query::find_schemas(&app, &query).map_err(ToolError::from)
+}
+
+/// Resolve the single schema/pointer/target spelling accepted by
+/// `nasca_usages`.
+fn usage_target(args: &UsagesArgs) -> Result<String, ToolError> {
+    let mut values = Vec::new();
+    for value in [&args.schema, &args.pointer, &args.target] {
+        if let Some(value) = filter_text(value.as_ref()) {
+            values.push(value);
+        }
+    }
+    values.sort();
+    values.dedup();
+    match values.len() {
+        0 => Err(ToolError::new(
+            "invalid_arguments",
+            "one of schema, pointer, or target is required",
+        )),
+        1 => Ok(values.remove(0)),
+        _ => Err(ToolError::new(
+            "invalid_arguments",
+            "pass only one of schema, pointer, or target",
+        )),
+    }
+}
+
+/// `nasca_usages`: find operations referencing a schema directly or
+/// transitively through `$ref` chains (read-only).
+pub fn run_usages(configured_root: &Path, args: &UsagesArgs) -> Result<UsagesResult, ToolError> {
+    let target = usage_target(args)?;
+    let query = UsagesQuery {
+        target,
+        limit: bounded_query_limit(args.limit)?,
+        offset: args.offset,
+    };
+    let app = open_existing_workspace(configured_root)?;
+    crate::query::usages(&app, &query).map_err(ToolError::from)
+}
+
+/// Resolve an optional line-range spelling from MCP arguments.
+fn citation_line_range(args: &CitationsArgs) -> Result<Option<(u32, u32)>, ToolError> {
+    let mut range: Option<(u32, u32)> = None;
+    if let Some(lines) = args.lines.as_deref() {
+        let parsed = crate::query::parse_line_range(lines)
+            .map_err(|message| ToolError::new("invalid_arguments", message))?;
+        range = Some(parsed);
+    }
+    if args.line_start.is_some() || args.line_end.is_some() {
+        if range.is_some() {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "pass either lines or line_start/line_end, not both",
+            ));
+        }
+        let start = args.line_start.ok_or_else(|| {
+            ToolError::new(
+                "invalid_arguments",
+                "line_start and line_end must be provided together",
+            )
+        })?;
+        let end = args.line_end.unwrap_or(start);
+        if start == 0 || end < start {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "line range must start at 1 and end_line must be >= start_line",
+            ));
+        }
+        range = Some((start, end));
+    }
+    if let Some(line) = args.line {
+        if line == 0 {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "line must be at least 1",
+            ));
+        }
+        if range.is_some() {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "pass either lines/line_start/line_end or line, not both",
+            ));
+        }
+        range = Some((line, line));
+    }
+    Ok(range)
+}
+
+/// `nasca_citations`: find every kept evidence element citing a file and
+/// optional line range (read-only; inverse of `nasca_evidence`).
+pub fn run_citations(
+    configured_root: &Path,
+    args: &CitationsArgs,
+) -> Result<CitationsResult, ToolError> {
+    let file = args.file.trim();
+    if file.is_empty() {
+        return Err(ToolError::new(
+            "invalid_arguments",
+            "file must not be empty",
+        ));
+    }
+    let range = citation_line_range(args)?;
+    let query = CitationsQuery {
+        file: file.to_owned(),
+        line_start: range.map(|(start, _)| start),
+        line_end: range.map(|(_, end)| end),
+        limit: bounded_query_limit(args.limit)?,
+        offset: args.offset,
+    };
+    let app = open_existing_workspace(configured_root)?;
+    crate::query::citations(&app, &query).map_err(ToolError::from)
 }
 
 #[cfg(test)]

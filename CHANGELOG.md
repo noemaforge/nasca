@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed query extensions (issue #144): three read-only MCP tools and CLI
+  counterparts, with deterministic ordering, bounded `limit`/`offset` paging
+  (default 20, max 200), `total`/`returned`/`truncated` metadata, and an
+  explicit no-query-DSL rule. `nasca_find_schema` / `nasca find-schema`
+  searches stored schemas by schema/property name substring, type, format, and
+  grade/observed status, returning canonical pointers, matched properties, and
+  their citations. `nasca_usages` / `nasca usages` resolves schema names or
+  pointers to every operation referencing the schema directly or transitively
+  through `$ref` chains, with `schema_chain`/`reference_path`, deterministic
+  shortest paths, cycle termination, and a 32-hop nesting cap.
+  `nasca_citations` / `nasca citations --file ...` is the exact inverse of
+  `nasca_evidence` (file/range to kept evidence elements and canonical
+  pointers). The CLI also widens `nasca citations` with a no-workspace
+  `--claims` mode reading the same claims format as `verify-citations`:
+  `--file PATH [--lines START-END]` filters claims by file/line overlap, and
+  `--changed A..B [--context N]` reports claims whose lines at A changed,
+  were removed, or moved to a renamed file (one `git diff --find-renames`
+  process; absent `rev` compares at A, a different or unresolved `rev` is
+  reported as `not_comparable`), with direct vs `nearby` context hits and
+  overlap-only reporting. Docs include the tools, CLI modes, filters/paging/
+  ordering, and no-DSL rationale.
 - `verify-citations --per-claim-errors` (issue #173): malformed claims no
   longer reject the whole list; every claim gets a result with its zero-based
   `index`, and bad claims fail with `reason: "invalidClaim"` and the error in

@@ -526,10 +526,12 @@ fn stdio_server_initializes_lists_tools_and_serves_app_payloads() {
         "nasca_assemble",
         "nasca_changes",
         "nasca_check",
+        "nasca_citations",
         "nasca_discover",
         "nasca_evidence",
         "nasca_explain",
         "nasca_find_operation",
+        "nasca_find_schema",
         "nasca_impact",
         "nasca_init",
         "nasca_next",
@@ -540,6 +542,7 @@ fn stdio_server_initializes_lists_tools_and_serves_app_payloads() {
         "nasca_renew",
         "nasca_submit",
         "nasca_unknowns",
+        "nasca_usages",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);
@@ -960,6 +963,9 @@ fn stdio_server_advertises_and_serves_spec_repo_prompt() {
         "nasca_assemble",
         "nasca_register_route",
         "nasca_report",
+        "nasca_find_schema",
+        "nasca_usages",
+        "nasca_citations",
         "Citation rules",
         "file:line",
         "16 lines",
@@ -1222,6 +1228,59 @@ fn stdio_server_registers_fallback_route_and_serves_tool_schemas() {
     );
     assert_eq!(evidence_schema["properties"]["limit"]["default"], json!(20));
     assert!(evidence_schema["properties"]["offset"].is_object());
+    let find_schema_schema = &tools
+        .iter()
+        .find(|tool| tool["name"] == "nasca_find_schema")
+        .expect("nasca_find_schema")["inputSchema"];
+    assert_eq!(
+        find_schema_schema["properties"]["limit"]["default"],
+        json!(20)
+    );
+    assert_eq!(
+        find_schema_schema["properties"]["limit"]["minimum"],
+        json!(1)
+    );
+    assert_eq!(
+        find_schema_schema["properties"]["limit"]["maximum"],
+        json!(200)
+    );
+    for field in ["schema", "property", "type", "format", "grade", "observed"] {
+        assert!(
+            find_schema_schema["properties"][field].is_object(),
+            "missing {field}: {find_schema_schema}"
+        );
+    }
+    let usages_schema = &tools
+        .iter()
+        .find(|tool| tool["name"] == "nasca_usages")
+        .expect("nasca_usages")["inputSchema"];
+    assert_eq!(usages_schema["properties"]["limit"]["default"], json!(20));
+    for field in ["schema", "pointer", "target", "offset"] {
+        assert!(
+            usages_schema["properties"][field].is_object(),
+            "missing {field}: {usages_schema}"
+        );
+    }
+    let citations_schema = &tools
+        .iter()
+        .find(|tool| tool["name"] == "nasca_citations")
+        .expect("nasca_citations")["inputSchema"];
+    assert!(
+        citations_schema["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|field| field == "file")),
+        "{citations_schema}"
+    );
+    assert_eq!(
+        citations_schema["properties"]["limit"]["default"],
+        json!(20)
+    );
+    for field in ["lines", "line_start", "line_end", "line", "offset"] {
+        assert!(
+            citations_schema["properties"][field].is_object(),
+            "missing {field}: {citations_schema}"
+        );
+    }
 
     let init_result = server.call_tool(3, "nasca_init", json!({}));
     let init_payload = assert_success_tool_result(&init_result);
@@ -2029,6 +2088,90 @@ paths:
     assert_error_tool_result(&escaping, "invalid_arguments");
     let invalid = server.call_tool(6, "nasca_changes", json!({ "limit": 0 }));
     assert_error_tool_result(&invalid, "invalid_arguments");
+
+    server.finish();
+}
+
+#[test]
+fn stdio_server_query_extensions_return_bounded_results_and_errors() {
+    let (_dir, repo) = axum_repo();
+    let mut server = start_query_server(&repo);
+    seed_query_workspace(&mut server);
+
+    let schemas = assert_success_tool_result(&server.call_tool(
+        10,
+        "nasca_find_schema",
+        json!({ "schema": "Run" }),
+    ));
+    assert_eq!(schemas["total"], 1);
+    assert_eq!(schemas["matches"][0]["schema"], "RunSummary");
+    assert_eq!(
+        schemas["matches"][0]["pointer"],
+        "/components/schemas/RunSummary"
+    );
+    assert!(schemas["matches"][0]["matched_properties"].is_array());
+    let paged_schema = assert_success_tool_result(&server.call_tool(
+        11,
+        "nasca_find_schema",
+        json!({ "schema": "Run", "limit": 1, "offset": 1 }),
+    ));
+    assert_eq!(paged_schema["total"], 1);
+    assert_eq!(paged_schema["returned"], 0);
+
+    let usages = assert_success_tool_result(&server.call_tool(
+        12,
+        "nasca_usages",
+        json!({ "schema": "RunSummary" }),
+    ));
+    assert_eq!(usages["resolved"], true);
+    assert_eq!(usages["total"], 1);
+    assert_eq!(usages["operations"][0]["operation"], "GET /api/runs");
+    assert_eq!(
+        usages["operations"][0]["schema_chain"],
+        json!(["RunSummary"])
+    );
+    assert!(
+        usages["operations"][0]["reference_path"]
+            .as_array()
+            .is_some_and(|path| path.len() == 1),
+        "{usages}"
+    );
+    let usages_pointer = assert_success_tool_result(&server.call_tool(
+        13,
+        "nasca_usages",
+        json!({ "pointer": "/components/schemas/RunSummary" }),
+    ));
+    assert_eq!(usages_pointer["total"], 1);
+
+    let struct_line = line_of(AXUM_SOURCE, "pub struct RunSummary {");
+    let citations = assert_success_tool_result(&server.call_tool(
+        14,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "lines": format!("{struct_line}-{struct_line}") }),
+    ));
+    assert_eq!(citations["total"], 1);
+    assert_eq!(
+        citations["matches"][0]["pointer"],
+        "/components/schemas/RunSummary"
+    );
+    assert_eq!(citations["matches"][0]["citation"]["file"], "src/server.rs");
+    let citation_range = assert_success_tool_result(&server.call_tool(
+        15,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "line_start": struct_line, "line_end": struct_line }),
+    ));
+    assert_eq!(citation_range["total"], 1);
+
+    let bad_usages = server.call_tool(16, "nasca_usages", json!({}));
+    assert_error_tool_result(&bad_usages, "invalid_arguments");
+    let bad_citations = server.call_tool(
+        17,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "lines": "9-2" }),
+    );
+    assert_error_tool_result(&bad_citations, "invalid_arguments");
+    let bad_schema_limit = server.call_tool(18, "nasca_find_schema", json!({ "limit": 0 }));
+    assert_error_tool_result(&bad_schema_limit, "invalid_arguments");
 
     server.finish();
 }

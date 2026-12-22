@@ -1542,6 +1542,130 @@ correct, and neither checks element anchors, specs, adapters, or runtime
 behavior.
 
 
+### `nasca find-schema [--schema TEXT] [--property TEXT] [--type TYPE] [--format FORMAT] [--grade GRADE] [--observed] [--limit N] [--offset N]`
+
+Schema-centric lookup over stored workspace state (issue #144), the CLI
+counterpart of MCP `nasca_find_schema`. It reads stored schema tasks and
+verified schema fragments only; nothing is invented.
+
+```bash
+nasca find-schema --schema User --property mail --type string --json
+nasca find-schema --format uuid --grade observed --observed --limit 20 --offset 0 --json
+```
+
+Filters are ANDed: `--schema`/`--name` is a case-insensitive schema-name
+substring, `--property` is a case-insensitive property-name/path substring,
+`--type` is an exact JSON schema type (`string`, `integer`, `number`,
+`boolean`, `array`, `object`, `null`), `--format` is an exact format spelling
+(for example `uuid`), `--grade` matches an evidence grade (`static`, `cited`,
+`inferred`, `observed`, `observed:<n>`, `unknown`), and `--observed` requires
+an observed grade. `--limit` defaults to `20`, rejects `0` as a usage error,
+and clamps values above `200`; `--offset` pages through results. Results are
+sorted deterministically by `(schema, task_id)` and each match carries the
+canonical schema pointer, declaration citation/grade, and
+`matched_properties` (each with `name`, dotted `path`, canonical `pointer`,
+`schema_type`, `format`, `schema_ref`, `required`, `citation`, and stored
+`grade`). `total`/`returned`/`offset`/`truncated` report the bound.
+
+### `nasca usages (--schema NAME | --pointer POINTER | --target NAME_OR_POINTER) [--limit N] [--offset N]`
+
+The CLI counterpart of MCP `nasca_usages` (issue #144): every operation that
+references a schema directly or transitively through stored `$ref` chains.
+
+```bash
+nasca usages --schema Address --json
+nasca usages --pointer /components/schemas/Address --json
+```
+
+Exactly one of `--schema`/`--name`, `--pointer`, or `--target` is accepted.
+The result resolves the canonical schema name (`resolved: false` when no
+stored schema matches) and returns `operations` sorted by
+`(path, method, task_id)`. Each operation carries `task_id`, `operation`,
+`method`, `path`, `status`, `operation_pointer`, `schema_chain` (from the
+first schema the operation references through the queried schema),
+`reference_path` (canonical `$ref` pointers in operation-to-target order), and
+`depth`. Traversal follows `$ref` edges from verified route and schema
+fragments, chooses a deterministic shortest path, terminates on cycles, and
+stops at the same 32-hop nesting cap used by the diff reference walks
+(`depth_limit: 32`, with a note when the cap is hit). `--limit` defaults to
+`20`, clamps above `200`, and `--offset` pages; `total`/`returned`/`offset`/
+`truncated` report the bound.
+
+### `nasca citations` (workspace contract mode and claims-file mode)
+
+`nasca citations` has two modes (issue #144), selected by whether `--claims` is
+present:
+
+```bash
+# Workspace contract mode: inverse of nasca_evidence / nasca explain
+nasca citations --file src/server.rs --lines 40-60 --json
+
+# Claims-file mode: no spec, workspace, or .nasca/ required
+nasca citations --file src/limits.go --lines 40-60 --claims claims.json --json
+nasca citations --changed v1..v2 --context 10 --claims claims.json --json
+```
+
+**Workspace contract mode** (`--claims` omitted; CLI counterpart of MCP
+`nasca_citations`): opens stored workspace state read-only and returns every
+kept evidence element whose stored citation cites `--file` (exact file or
+directory prefix) and overlaps the optional inclusive `--lines START-END`
+range (a single `LINE` is accepted too). Each match has the same fields as a
+`nasca_evidence` entry (`task_id`, `pointer`, `element_kind`, `grade`,
+`citation`, `depends_on`, `dependency_status`, `source_stage`,
+`observed_runs`, `verification`), so the result inverts `nasca_evidence`
+exactly. Matches are sorted by `(citation file, start line, end line,
+pointer, task_id)`; `--limit` defaults to `20` and clamps above `200`, and
+`--offset` pages with `total`/`returned`/`offset`/`truncated`.
+
+**Claims-file mode** (`--claims CLAIMS`): reads the same JSON claims array as
+`nasca verify-citations` (same `id`/`file`/`start_line`/`end_line` plus
+optional `snippet`, `symbols`, and per-claim `rev`; `id` is echoed unchanged)
+without opening or creating a spec, workspace, or `.nasca/`. Two query forms
+are supported:
+
+- `--file PATH [--lines START-END]` returns claims citing that file
+  (overlapping the line range when `--lines` is given).
+- `--changed A..B [--context N]` resolves commits `A` and `B` and returns
+  claims whose cited lines at `A` were changed, removed, or moved to a renamed
+  file in that range. It uses one `git diff --find-renames --unified=0`
+  process for the whole range (no per-file git process). Claims without a
+  `rev` are compared as if cited at `A`; a claim with a `rev` that resolves to
+  a different commit is reported as `status: "not_comparable"` with
+  `comparable: false` and a reason/detail, never silently skipped. A `rev`
+  that cannot be resolved is also reported as not comparable
+  (`revUnresolved`). With `--context N`, a change landing within `N` lines of
+  the cited range also returns the claim as `status: "nearby"`
+  (`nearby: true`, `direct: false`); direct overlap/removal/rename hits are
+  always `status: "direct"` (`direct: true`) and take precedence. Results
+  report overlap only: they never assert that a claim is wrong.
+
+Each claims result carries the unchanged `claim`, top-level `id`, `file`,
+`start_line`, `end_line`, `rev`, `status`, `direct`, `nearby`, `comparable`,
+`not_comparable`, `reason`/`detail` (for not-comparable entries),
+`renamed_to` (when renamed), `changed_ranges` (old/new line ranges with kind
+`changed`, `removed`, `added`, or `renamed`), and `changed_lines` (old-file
+line numbers changed/removed, bounded). Results have a fixed deterministic
+order by `(file, start_line, end_line, id, index)`, with `--limit` default
+`20` (clamped at `200`) and `--offset` paging; `summary` reports `checked`,
+`matched`, `direct`, `nearby`, `not_comparable`, and `unchanged` counts over
+the full result before paging. `--changed`/`--context` require `--claims`;
+`--file`/`--lines` are filters that may also narrow `--changed`. Bad input
+(malformed/empty claims JSON, duplicate id, unsafe path, invalid `--lines`,
+invalid `A..B`, or invalid git ref) exits `2`; git runtime failures exit `1`;
+the report itself exits `0` even when entries are `not_comparable`.
+
+### Query filters, paging, ordering, and no query DSL
+
+All query tools (`nasca_find_operation`, `nasca_find_schema`, `nasca_usages`,
+`nasca_citations`, `nasca_impact`, `nasca_unknowns`, `nasca_evidence`,
+`nasca_changes`, plus their CLI counterparts) use **typed JSON arguments and
+filters**, `limit`/`offset` paging with bounded totals and a `truncated` flag,
+and a fixed deterministic order. There is deliberately **no query DSL**: a
+query language would be a second language that drifts from the data model and
+is worse for agent consumption than typed tools with explicit filters. Every
+new query capability is a typed tool or a filter parameter on one, never a
+stringly-typed expression language.
+
 ### `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`
 
 Emit OpenAPI `3.1.0` `openapi.yaml` plus the `evidence.json` sidecar from all
@@ -3084,10 +3208,12 @@ the guided workflow. Every tool exposes an object `inputSchema`.
   `nasca_refresh`, `nasca_next`, `nasca_register_route`, `nasca_submit`,
   `nasca_renew`, `nasca_assemble`, `nasca_check`, `nasca_probe`,
   `nasca_report`, `nasca_explain`, `nasca_find_operation`, `nasca_impact`,
-  `nasca_unknowns`, `nasca_changes`, and `nasca_evidence` call
-  `App::open` against the existing `.nasca/state.db`. When the workspace is
-  missing, they return a structured `workspace_not_initialized` tool error
-  telling the caller to run `nasca_init`; they do not auto-initialize.
+  `nasca_unknowns`, `nasca_changes`, `nasca_evidence`, `nasca_find_schema`,
+  `nasca_usages`, and `nasca_citations` call `App::open` against the existing
+  `.nasca/state.db`. When the workspace is missing, they return a structured
+  `workspace_not_initialized` tool error telling the caller to run
+  `nasca_init`; they do not auto-initialize. (`nasca citations --claims` is
+  the CLI-only no-workspace claims-file form; it is not an MCP tool.)
 - **CLI difference:** CLI subcommands other than `nasca init` call
   `App::open` through `Store::open_workspace`, which creates `.nasca/state.db`
   and its schema on demand without a pinned `meta` row. Only `nasca init` pins
@@ -3130,22 +3256,27 @@ errors.
 
 ### Tools
 
-All seventeen tools are wired to the real application service layer, including
+All twenty tools are wired to the real application service layer, including
 `nasca_check` (which runs the real `vimanam surface` hygiene check and
 degrades cleanly for a missing or incompatible binary), `nasca_probe`
 (which executes the configured probe plan or generates one with
 `plan_from_spec: true`), `nasca_renew` (which refreshes
 active claim leases), `nasca_refresh` (which reconciles the workspace after
 source changes), `nasca_explain` (which reads stored provenance for
-one target without re-reading source), and the read-only query tools
-`nasca_find_operation`, `nasca_impact`, `nasca_unknowns`, `nasca_changes`, and
-`nasca_evidence` (issue #130; they never mutate the workspace and bound every
-list section). Tools with a CLI equivalent return the same payload as that
-CLI `--json` result; `nasca_find_operation`, `nasca_impact`, `nasca_unknowns`,
-and `nasca_evidence` have no CLI counterpart and return the typed payloads
-documented below, and `nasca_changes` returns the CLI `ChangeReport` wrapped
-with paging fields (`total_changes`, `offset`, `returned_changes`,
-`truncated`).
+one target without re-reading source), the read-only query tools of issue #130
+(`nasca_find_operation`, `nasca_impact`, `nasca_unknowns`, `nasca_changes`,
+`nasca_evidence`), and the typed query extensions of issue #144
+(`nasca_find_schema`, `nasca_usages`, `nasca_citations`; all never mutate the
+workspace and bound every list section). Tools with a CLI equivalent return
+the same payload as that CLI `--json` result: `nasca_find_schema`,
+`nasca_usages`, and workspace-mode `nasca_citations` match `nasca find-schema`,
+`nasca usages`, and `nasca citations --file ...` respectively (and
+`nasca_changes` returns the CLI `ChangeReport` wrapped with paging fields
+`total_changes`, `offset`, `returned_changes`, `truncated`).
+`nasca_find_operation`, `nasca_impact`, `nasca_unknowns`, and
+`nasca_evidence` have no CLI counterpart and return the typed payloads
+documented below. All query tools use typed filters, never a query DSL (see
+[Query filters, paging, ordering, and no query DSL](#query-filters-paging-ordering-and-no-query-dsl)).
 
 | Tool | Arguments (all optional unless marked) | Success payload | Notes |
 |---|---|---|---|
@@ -3166,6 +3297,9 @@ with paging fields (`total_changes`, `offset`, `returned_changes`,
 | `nasca_unknowns` | `capability` string, `subject` string, `limit` integer default `50` (`1..=200`), `offset` integer default `0` | `UnknownsResult` | Lists completeness rows classified `unknown`, grouped by capability with per-reason counts and paged by `limit`/`offset`, plus parked (excluded) schema tasks, unresolved route exclusions/mounts, and route tasks whose handler schema seeds could not be analyzed. Returns the overall completeness tally and total/returned counts per section. `absent` (positively not there) is never mixed into `unknown`. |
 | `nasca_changes` | `from` string (default: workspace pin), `to` string (default `HEAD`), `spec` string (relative, confined to the configured root), `limit` integer default `50` (`1..=200`), `offset` integer default `0` | `ChangesQueryResult` (`ChangeReport` plus `total_changes`, `offset`, `returned_changes`, `truncated`) | Evidence-aware contract diff between two committed revisions (#107), read-only for the workspace (it is opened, read, and never mutated). Only committed revisions are compared (a dirty tree is warned about, never read). With `spec`, both sides are read from git (spec + sibling `evidence.json`); without it, each revision is assembled in a throwaway worktree from a read-only workspace backup. `vimanam diff` is used when available, else the built-in diff. `changes` is paged by `offset` and truncated to `limit`, while `summary` counts the full report. Errors reuse the CLI codes (`invalid_git_ref`, `invalid_spec_path`, `workspace_missing`, `assembly_error`, `yaml_error`, `evidence_error`, `git_error`, `io_error`, `json_error`). |
 | `nasca_evidence` | Required: `target` string. Optional: `kind` element-kind string, `limit` integer default `20` (`1..=200`), `offset` integer default `0` | `EvidenceResult` | Reuses the `nasca_explain` internals (stored data only, no source reads) and returns the owning task summary, kept evidence entries with grade, stored citation, source stage, declared dependencies, and observed runs, plus drops with exact reasons, semantic/type findings, the matching completeness row, and notes. Sections are paged by `offset`, `total_evidence`/`total_drops`/`total_findings` report the full counts, and `truncated` flags a partial page; an unmatched target returns `resolved: false` with suggestions instead of an error. |
+| `nasca_find_schema` | `schema` (alias `name`) substring, `property` substring, `type` (alias `schema_type`) exact schema type, `format` exact format, `grade` (`static`/`cited`/`inferred`/`observed`/`observed:<n>`/`unknown`), `observed` boolean; `limit` integer default `20` (`1..=200`, above clamped); `offset` integer default `0` | `SchemaSearchResult` | Schema-centric lookup over stored schema tasks and verified schema fragments (read-only, nothing invented). Filters are ANDed; returns `matches` sorted by `(schema, task_id)` with `schema`, `task_id`, `status`, canonical declaration `pointer`, declaration `citation`/`grade`, and `matched_properties` (each with `name`, dotted `path`, canonical `pointer`, `schema_type`, `format`, `schema_ref`, `required`, `citation`, `grade`). When no property-level filter is set, every property is returned; `total`/`returned`/`offset`/`truncated` report the bound. CLI: `nasca find-schema`. |
+| `nasca_usages` | Exactly one of `schema` (name or `schema:Name`), `pointer` (`/components/schemas/Name`), or `target`; `limit` integer default `20` (`1..=200`, above clamped); `offset` integer default `0` | `UsagesResult` | Finds every operation referencing a schema directly or transitively through stored `$ref` chains (read-only). Returns `schema` (canonical stored name), `resolved`, and `operations` sorted by `(path, method, task_id)` with `task_id`, `operation`, `method`, `path`, `status`, `operation_pointer`, `schema_chain`, `reference_path` (canonical `$ref` pointers from operation to target), and `depth`. Cycles terminate via visited schemas and the 32-hop nesting cap (`depth_limit`); `notes` reports unresolved targets or cap hits. `total`/`returned`/`offset`/`truncated` report the bound. CLI: `nasca usages`. |
+| `nasca_citations` | Required: `file` string. Optional: `lines` string `START-END`/`LINE`, or `line_start`/`line_end` (aliases `start_line`/`end_line`), or `line`; `limit` integer default `20` (`1..=200`, above clamped); `offset` integer default `0` | `CitationsResult` | Inverse of `nasca_evidence` over stored workspace state (read-only): every kept evidence element whose stored citation cites `file` and overlaps the optional line range, with the same fields as `nasca_evidence` entries (`task_id`, `pointer`, `element_kind`, `grade`, `citation`, `depends_on`, `dependency_status`, `source_stage`, `observed_runs`, `verification`). Sorted by `(citation file, start line, end line, pointer, task_id)`; `total`/`returned`/`offset`/`truncated` report the bound. CLI: `nasca citations --file ...`; the CLI also has a claims-file mode (`--claims`, `--changed A..B`, `--context N`) that needs no workspace. |
 
 ### Example agent session: which endpoints break when `User` changes?
 
@@ -3231,7 +3365,9 @@ built-in prompt, `nasca_spec_repo`, whose description walks an agent from
 `nasca_refresh` after source changes, `nasca_assemble`, `nasca_report`, and
 optional `nasca_check` and `nasca_probe`, with the read-only query tools
 (`nasca_find_operation`, `nasca_impact`, `nasca_unknowns`, `nasca_changes`,
-`nasca_evidence`) available for follow-up questions.
+`nasca_evidence`, `nasca_find_schema`, `nasca_usages`, `nasca_citations`)
+available for follow-up questions. The prompt also tells agents to use typed
+JSON filters rather than any query DSL.
 
 **Arguments:** two optional string arguments, both `required: false`:
 

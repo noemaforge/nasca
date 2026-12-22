@@ -332,8 +332,10 @@ structural change to the evidence element on both sides.
 ## Workspace queries: what the MCP query tools establish
 
 The issue #130 tools (`nasca_find_operation`, `nasca_impact`,
-`nasca_unknowns`, `nasca_evidence`, and `nasca_changes`) are read-only views
-over the same stored state (or, for `nasca_changes`, committed git revisions):
+`nasca_unknowns`, `nasca_evidence`, and `nasca_changes`) and issue #144
+extensions (`nasca_find_schema`, `nasca_usages`, and `nasca_citations`) are
+read-only views over the same stored state (or, for `nasca_changes`, committed
+git revisions):
 
 **What they establish:**
 
@@ -343,7 +345,7 @@ over the same stored state (or, for `nasca_changes`, committed git revisions):
 | Dependents are the recorded ones | `nasca_impact` follows stored `$ref` targets, handler schema seeds, declared dependencies (#103), stored citations, and requeue payloads; it never re-derives from source. |
 | Unknown is not absent | `nasca_unknowns` lists only completeness rows classified `unknown`, plus parked schemas, unresolved exclusions, and seed-unknown routes; `absent` stays separate. |
 | Output is bounded | Every list is truncated to `limit` (max 200) and reports total/returned/`truncated`, so an omitted item is visible as a count, not silently missing. |
-| Evidence is the stored evidence | `nasca_evidence` reuses `nasca explain`; grades, citations, stages, and probe-run attribution are quoted from stored rows. |
+| Evidence is the stored evidence | `nasca_evidence` reuses `nasca explain`; grades, citations, stages, and probe-run attribution are quoted from stored rows. `nasca_citations` is its exact inverse (file/range to canonical pointers); `nasca_find_schema` reads stored schema fragments; `nasca_usages` follows stored `$ref` edges only. |
 
 **What they do not establish:**
 

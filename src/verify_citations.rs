@@ -317,6 +317,11 @@ pub enum VerifyCitationsError {
         /// Why it was rejected.
         detail: String,
     },
+    /// A query option for `nasca citations` is malformed.
+    InvalidQuery {
+        /// Human-readable detail.
+        detail: String,
+    },
     /// A git subprocess failed after input validation.
     Git {
         /// What was being run.
@@ -334,7 +339,8 @@ impl VerifyCitationsError {
             Self::ReadClaims { .. }
             | Self::ParseClaims { .. }
             | Self::InvalidClaim { .. }
-            | Self::InvalidPath { .. } => "invalid_input",
+            | Self::InvalidPath { .. }
+            | Self::InvalidQuery { .. } => "invalid_input",
             Self::InvalidGitRef { .. } => "invalid_git_ref",
             Self::Git { .. } => "git_error",
         }
@@ -349,6 +355,7 @@ impl VerifyCitationsError {
             | Self::ParseClaims { .. }
             | Self::InvalidClaim { .. }
             | Self::InvalidPath { .. }
+            | Self::InvalidQuery { .. }
             | Self::InvalidGitRef { .. } => 2,
             Self::Git { .. } => 1,
         }
@@ -380,6 +387,7 @@ impl fmt::Display for VerifyCitationsError {
             Self::InvalidGitRef { reference, detail } => {
                 write!(f, "invalid git reference {reference:?}: {detail}")
             }
+            Self::InvalidQuery { detail } => f.write_str(detail),
             Self::Git { operation, message } => {
                 write!(f, "git {operation} failed: {message}")
             }
@@ -395,6 +403,7 @@ impl std::error::Error for VerifyCitationsError {
             | Self::InvalidClaim { .. }
             | Self::InvalidPath { .. }
             | Self::InvalidGitRef { .. }
+            | Self::InvalidQuery { .. }
             | Self::Git { .. } => None,
         }
     }
@@ -2358,7 +2367,7 @@ fn is_valid_symbol(symbol: &str) -> bool {
 }
 
 /// Validate a citation path against git tree semantics.
-fn validate_claim_path(file: &str) -> Result<(), String> {
+pub(crate) fn validate_claim_path(file: &str) -> Result<(), String> {
     if file.trim().is_empty() {
         return Err("path is empty".to_owned());
     }
@@ -2386,7 +2395,10 @@ fn validate_claim_path(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_commit(repo_root: &Path, reference: &str) -> Result<String, VerifyCitationsError> {
+pub(crate) fn resolve_commit(
+    repo_root: &Path,
+    reference: &str,
+) -> Result<String, VerifyCitationsError> {
     if reference.trim().is_empty() {
         return Err(VerifyCitationsError::InvalidGitRef {
             reference: reference.to_owned(),

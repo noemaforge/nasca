@@ -342,9 +342,10 @@ fragments without shelling out. Configure a generic MCP server entry:
 }
 ```
 
-The server exposes seventeen `nasca_*` tools (including `nasca_refresh`,
+The server exposes twenty `nasca_*` tools (including `nasca_refresh`,
 `nasca_renew`, and the read-only query tools `nasca_find_operation`,
-`nasca_impact`, `nasca_unknowns`, `nasca_changes`, and `nasca_evidence`) plus
+`nasca_find_schema`, `nasca_usages`, `nasca_citations`, `nasca_impact`,
+`nasca_unknowns`, `nasca_changes`, and `nasca_evidence`) plus
 the `nasca_spec_repo` prompt and
 returns the same JSON payloads as `nasca --json`. See the
 [CLI and MCP reference](./cli-and-mcp.mdx) for every flag, payload shape,
