@@ -6,4 +6,6 @@ import NascaProofs.Probe
 import NascaProofs.Brief
 import NascaProofs.Fingerprint
 import NascaProofs.PortGate
+import NascaProofs.RepoScope
+import NascaProofs.ClaimScan
 import NascaProofs.Audit

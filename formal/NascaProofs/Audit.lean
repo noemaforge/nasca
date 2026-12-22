@@ -14,6 +14,8 @@ import NascaProofs.Probe
 import NascaProofs.Brief
 import NascaProofs.Fingerprint
 import NascaProofs.PortGate
+import NascaProofs.RepoScope
+import NascaProofs.ClaimScan
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -166,3 +168,37 @@ import NascaProofs.PortGate
 #print axioms Nasca.PortGate.every_delta_classified
 #print axioms Nasca.PortGate.missing_evidence_fails
 #print axioms Nasca.PortGate.skew_fails_by_default
+
+#print axioms Nasca.RepoScope.fromGit_toGit
+#print axioms Nasca.RepoScope.toGit_of_fromGit
+#print axioms Nasca.RepoScope.fromGit_some_iff
+#print axioms Nasca.RepoScope.fromGit_eq_none_iff
+#print axioms Nasca.RepoScope.toGit_ne_self
+#print axioms Nasca.RepoScope.classify_ownRepo_iff
+#print axioms Nasca.RepoScope.classify_trackedSubdir_iff
+#print axioms Nasca.RepoScope.classify_total
+#print axioms Nasca.RepoScope.own_repo_empty_prefix
+#print axioms Nasca.RepoScope.untracked_never_pins
+#print axioms Nasca.RepoScope.untracked_never_reads
+#print axioms Nasca.RepoScope.untracked_copy_never_pins_outer_head
+#print axioms Nasca.RepoScope.pinned_only_if_tracked
+#print axioms Nasca.RepoScope.subdir_claim_read_under_prefix
+#print axioms Nasca.RepoScope.path_round_trip
+#print axioms Nasca.RepoScope.fromGit_rejects_outside
+#print axioms Nasca.RepoScope.scope_paths_inside
+#print axioms Nasca.RepoScope.scope_paths_complete
+
+#print axioms Nasca.ClaimScan.summary_add_balanced
+#print axioms Nasca.ClaimScan.summarize_foldl_balanced
+#print axioms Nasca.ClaimScan.summarize_foldl_unchanged_zero
+#print axioms Nasca.ClaimScan.summarize_foldl_checked
+#print axioms Nasca.ClaimScan.firstSymbolHit_mem
+#print axioms Nasca.ClaimScan.summary_conservation
+#print axioms Nasca.ClaimScan.filtered_never_unchanged
+#print axioms Nasca.ClaimScan.unchanged_means_considered
+#print axioms Nasca.ClaimScan.filtered_changed_claim_not_unchanged
+#print axioms Nasca.ClaimScan.file_mode_no_unchanged
+#print axioms Nasca.ClaimScan.symbol_hit_is_source
+#print axioms Nasca.ClaimScan.nonsource_never_hits
+#print axioms Nasca.ClaimScan.prose_not_eligible
+#print axioms Nasca.ClaimScan.markdown_only_occurrence_is_absent
