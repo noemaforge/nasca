@@ -723,7 +723,10 @@ fn port_fingerprint_skew_fails_naming_changed_fields_and_accepts_exact_pair() {
         assert_eq!(skew.len(), 1, "{}: {report}", mode.label());
         let detail = skew[0]["detail"].as_str().expect("skew detail");
         assert!(detail.contains("operation.deprecated"), "{detail}");
-        assert!(detail.contains("schema.readOnly"), "{detail}");
+        assert!(
+            !detail.contains("schema.readOnly"),
+            "schema.readOnly is already retained in v1: {detail}"
+        );
         assert!(
             report["warnings"]
                 .as_array()
@@ -1090,6 +1093,187 @@ fn port_cascade_rename_passes_with_both_allow_flags() {
 }
 
 #[test]
+fn port_changed_same_name_with_added_old_shape_is_drift_without_rename_hint() {
+    for mode in modes() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/a": { "get": {
+                "operationId": "getA",
+                "responses": { "200": { "description": "ok", "content": { "application/json": {
+                    "schema": { "$ref": "#/components/schemas/A" }
+                } } } }
+            } } },
+            "components": { "schemas": {
+                "A": { "type": "string" }
+            } }
+        });
+        let mut new = old.clone();
+        new["components"]["schemas"]["A"] = json!({ "type": "integer" });
+        new["components"]["schemas"]["B"] = json!({ "type": "string" });
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1a": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 1, "end_line": 1}},
+                "/paths/GET ~1a/responses/200": {"evidence": "cited", "citation": {"file": "src/main.rs", "start_line": 2, "end_line": 2}},
+                "/components/schemas/A": {"evidence": "static", "citation": {"file": "src/main.rs", "start_line": 3, "end_line": 3}},
+                "/components/schemas/B": {"evidence": "static", "citation": {"file": "src/main.rs", "start_line": 4, "end_line": 4}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: old,
+            spec_b: new,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &["--allow-added"], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        assert!(
+            find_grade(&report, "PORT-DRIFT").iter().any(|change| {
+                change["kind"] == "schema_type_changed"
+                    && change["pointer"] == "/components/schemas/A/type"
+            }),
+            "{}: {report}",
+            mode.label()
+        );
+        assert!(
+            report["changes"]
+                .as_array()
+                .expect("changes")
+                .iter()
+                .all(|change| change.get("likely_rename").is_none()),
+            "{}: unvacated name must not carry a rename hint: {report}",
+            mode.label()
+        );
+    }
+}
+
+#[test]
+fn port_one_of_change_joins_property_evidence() {
+    for mode in modes() {
+        let spec = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": {},
+            "components": { "schemas": {
+                "Choice": {
+                    "type": "object",
+                    "properties": {
+                        "value": {
+                            "oneOf": [{"type": "string"}, {"type": "number"}]
+                        }
+                    }
+                }
+            } }
+        });
+        let mut changed = spec.clone();
+        changed["components"]["schemas"]["Choice"]["properties"]["value"]["oneOf"] =
+            json!([{"type": "string"}, {"type": "boolean"}]);
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/components/schemas/Choice": {"evidence": "static", "citation": {"file": "src/choice.rs", "start_line": 1, "end_line": 1}},
+                "/components/schemas/Choice/properties/value": {"evidence": "cited", "citation": {"file": "src/choice.rs", "start_line": 5, "end_line": 5}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: spec,
+            spec_b: changed,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        let drift = find_grade(&report, "PORT-DRIFT")
+            .into_iter()
+            .find(|change| change["kind"] == "schema_one_of_changed")
+            .unwrap_or_else(|| panic!("{}: {report}", mode.label()));
+        assert_eq!(
+            drift["pointer"],
+            "/components/schemas/Choice/properties/value/oneOf"
+        );
+        for side in ["evidence_before", "evidence_after"] {
+            assert_eq!(
+                drift[side]["pointer"],
+                "/components/schemas/Choice/properties/value",
+                "{}: {report}",
+                mode.label()
+            );
+            assert_eq!(
+                drift[side]["citation"]["file"],
+                "src/choice.rs",
+                "{}: {report}",
+                mode.label()
+            );
+            assert_eq!(drift[side]["citation"]["start_line"], 5);
+        }
+    }
+}
+
+#[test]
+fn port_path_item_parameters_join_path_item_evidence_pointers() {
+    for mode in modes() {
+        let spec = json!({
+            "openapi": "3.1.0",
+            "info": { "title": "T", "version": "1" },
+            "paths": { "/items": {
+                "parameters": [
+                    { "name": "limit", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                ],
+                "get": {
+                    "operationId": "getItem",
+                    "responses": { "200": { "description": "ok" } }
+                }
+            } }
+        });
+        let mut changed = spec.clone();
+        changed["paths"]["/items"]["parameters"][1]["schema"]["type"] = json!("integer");
+        let evidence = json!({
+            "format_version": "1.0",
+            "elements": {
+                "/paths/GET ~1items": {"evidence": "cited", "citation": {"file": "src/items.rs", "start_line": 1, "end_line": 1}},
+                "/paths/GET ~1items/responses/200": {"evidence": "cited", "citation": {"file": "src/items.rs", "start_line": 2, "end_line": 2}},
+                "/paths/~1items/parameters/0": {"evidence": "cited", "citation": {"file": "src/limit.rs", "start_line": 10, "end_line": 10}},
+                "/paths/~1items/parameters/1": {"evidence": "cited", "citation": {"file": "src/id.rs", "start_line": 20, "end_line": 20}}
+            }
+        });
+        let scenario = Scenario {
+            spec_a: spec,
+            spec_b: changed,
+            evidence_a: Some(evidence.clone()),
+            evidence_b: Some(evidence),
+            fingerprint_b_version: None,
+        };
+        let output = run_scenario(mode, &scenario, &[], true);
+        let report = parse_report(&output);
+        assert_gate_failure(&output, &report, PORT_EXIT_DRIFT, "structural_drift");
+        let drift = find_grade(&report, "PORT-DRIFT")
+            .into_iter()
+            .find(|change| change["kind"] == "schema_type_changed")
+            .unwrap_or_else(|| panic!("{}: {report}", mode.label()));
+        // Raw path-item order is [limit, id], while the fingerprint sorts
+        // (in, name) with path `id` first; the public pointer and evidence
+        // both use the raw path-item pointer for `id`.
+        assert_eq!(drift["pointer"], "/paths/~1items/parameters/1/type");
+        for side in ["evidence_before", "evidence_after"] {
+            assert_eq!(
+                drift[side]["pointer"],
+                "/paths/~1items/parameters/1",
+                "{}: {report}",
+                mode.label()
+            );
+            assert_eq!(drift[side]["citation"]["file"], "src/id.rs");
+            assert_eq!(drift[side]["citation"]["start_line"], 20);
+        }
+    }
+}
+
+#[test]
 fn port_reordered_parameters_join_correct_raw_evidence_pointers() {
     for mode in modes() {
         let spec = json!({
@@ -1127,7 +1311,9 @@ fn port_reordered_parameters_join_correct_raw_evidence_pointers() {
             .into_iter()
             .find(|change| change["kind"] == "schema_type_changed")
             .unwrap_or_else(|| panic!("{}: {report}", mode.label()));
-        assert_eq!(drift["pointer"], "/paths/GET ~1items/parameters/0/type");
+        // `id` is raw parameter 1 in the contract; the pointer must resolve
+        // against OpenAPI rather than the fingerprint's sorted index 0.
+        assert_eq!(drift["pointer"], "/paths/GET ~1items/parameters/1/type");
         assert_eq!(
             drift["evidence_before"]["citation"]["file"],
             "src/id.rs",

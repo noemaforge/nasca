@@ -872,6 +872,7 @@ fn route_draft(
             (
                 Some(RequestBodyDraft {
                     content_type: "application/json".to_owned(),
+                    required: false,
                     schema_ref: Some("CreateUser".to_owned()),
                     properties: BTreeMap::new(),
                     citation: handler_span.clone(),

@@ -185,6 +185,7 @@ impl ScriptedDrafter {
             .filter(|type_name| schema_names.contains(type_name.as_str()))
             .map(|type_name| RequestBodyDraft {
                 content_type: "application/json".to_owned(),
+                required: false,
                 schema_ref: Some(type_name),
                 properties: BTreeMap::new(),
                 citation: handler_span.clone(),

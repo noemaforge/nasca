@@ -8,9 +8,10 @@ This walkthrough uses the tested fixture in
 axum and FastAPI. It includes a recursive `Node` schema, shared `NodeList` and
 `Error` schemas, a required JSON body, UUID formats, a path parameter, response
 headers, and bearer authentication. The committed contracts and evidence
-sidecars are produced by the real `init -> discover -> next -> submit ->
-assemble` loop through the axum and FastAPI adapters, and the integration test
-re-runs that loop from the source trees to assert they still match.
+sidecars are discovered through the axum and FastAPI adapters and submitted and
+assembled by the full `init -> discover -> next -> submit -> assemble` pipeline,
+and the integration test re-runs that pipeline from the source trees to assert
+they still match.
 
 ## 1. Verify the source and export a brief
 

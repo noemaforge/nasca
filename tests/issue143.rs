@@ -511,6 +511,7 @@ fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment {
     }
     let request_body = (method == Method::Post).then(|| RequestBodyDraft {
         content_type: "application/json".to_owned(),
+        required: true,
         schema_ref: Some("Node".to_owned()),
         properties: BTreeMap::new(),
         citation: handler_span.clone(),
@@ -732,6 +733,13 @@ fn full_pipeline_loop_matches_committed_fixture_artifacts_for_both_sides() {
         );
         assert_eq!(assembled.routes, 3, "{side}");
         assert_eq!(assembled.schemas, 3, "{side}");
+        let assembled_value: Value =
+            serde_yaml_ng::from_str(&assembled.yaml).expect("assembled yaml");
+        assert_eq!(
+            assembled_value["paths"]["/nodes"]["post"]["requestBody"]["required"],
+            json!(true),
+            "{side}: required JSON request body must be emitted"
+        );
 
         let verify = Command::new(BIN)
             .args([

@@ -14385,6 +14385,7 @@ class ApiStatusView(HomeAssistantView):
             }],
             request_body: Some(RequestBodyDraft {
                 content_type: "application/json".to_owned(),
+                required: false,
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
                 citation: cite_t43("src/server.rs", "async fn get_runs() -> Json<RunSummary> {"),
@@ -15255,6 +15256,7 @@ async fn get_runs() -> Json<RunSummary> {
             parameters: Vec::new(),
             request_body: Some(RequestBodyDraft {
                 content_type: "application/json".to_owned(),
+                required: false,
                 schema_ref: None,
                 properties: request_properties,
                 citation: cite_t43("src/server.rs", "let ok = true;"),
@@ -16939,6 +16941,7 @@ fn require_write_gate() -> bool {
 
         let request_body = RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: None,
             properties: BTreeMap::from([(
                 "seed".to_owned(),

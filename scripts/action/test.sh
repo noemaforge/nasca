@@ -279,7 +279,7 @@ cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
 cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
 mkdir -p "$case_repo/briefs"
 cat >"$case_repo/briefs/manifest.json" <<'BRIEF_MANIFEST'
-{"brief_version":1,"fingerprint_version":1,"nasca_version":"test","commit":"fixture","spec_sha256":"ed0c883dbf78ddb7ae3a8e0ee88747491acf2b738bb7225a1914d7cddf49540b","operations":[{"method":"GET","path":"/nodes/{id}","operation_id":"getNode","slug":"get-node","pointer":"/paths/GET ~1nodes~1{id}"}]}
+{"brief_version":1,"fingerprint_version":1,"nasca_version":"test","commit":"fixture","spec_sha256":"eb4f1edbef84cdc7c4282fea6bfc4a5509bdceaafd0423cf80bb7f8b95e03049","operations":[{"method":"GET","path":"/nodes/{id}","operation_id":"getNode","slug":"get-node","pointer":"/paths/GET ~1nodes~1{id}"}]}
 BRIEF_MANIFEST
 run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
   INPUT_BRIEFS=briefs INPUT_WORKING_DIRECTORY=src INPUT_SARIF=true

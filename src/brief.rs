@@ -491,6 +491,10 @@ fn render_value_markdown(value: &Value, out: &mut String, indent: usize) {
     }
 }
 
+fn inline_cell(value: &Value) -> String {
+    render_inline_value(value).replace('|', "\\|")
+}
+
 fn json_cell(value: &Value) -> String {
     let compact = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
     format!("`{}`", compact.replace('|', "\\|"))
@@ -509,9 +513,9 @@ fn render_parameters(value: &Value, out: &mut String) {
     for item in items {
         out.push_str(&format!(
             "| {} | {} | {} | {} |\n",
-            render_inline_value(item.get("name").unwrap_or(&Value::Null)),
-            render_inline_value(item.get("in").unwrap_or(&Value::Null)),
-            render_inline_value(item.get("required").unwrap_or(&Value::Null)),
+            inline_cell(item.get("name").unwrap_or(&Value::Null)),
+            inline_cell(item.get("in").unwrap_or(&Value::Null)),
+            inline_cell(item.get("required").unwrap_or(&Value::Null)),
             json_cell(item.get("schema").unwrap_or(&Value::Null)),
         ));
     }
@@ -535,7 +539,7 @@ fn render_request_body(value: &Value, out: &mut String) {
             for (media_type, schema) in content {
                 out.push_str(&format!(
                     "| {} | {} |\n",
-                    render_inline_value(&Value::String(media_type.clone())),
+                    inline_cell(&Value::String(media_type.clone())),
                     json_cell(schema)
                 ));
             }
@@ -556,7 +560,7 @@ fn render_responses(value: &Value, out: &mut String) {
     for item in items {
         out.push_str(&format!(
             "| {} | {} | {} |\n",
-            render_inline_value(item.get("status").unwrap_or(&Value::Null)),
+            inline_cell(item.get("status").unwrap_or(&Value::Null)),
             json_cell(item.get("headers").unwrap_or(&Value::Null)),
             json_cell(item.get("content").unwrap_or(&Value::Null)),
         ));
@@ -730,21 +734,32 @@ impl BriefBundle {
     /// staged in a sibling temporary directory and renamed into place, so a
     /// failed write never leaves a partial bundle behind.
     pub fn write_to(&self, out: &Path) -> Result<(), BriefError> {
-        if out.exists() {
-            if !out.is_dir() {
-                return Err(BriefError::Output {
-                    path: out.to_path_buf(),
-                    message: "output exists and is not a directory".to_owned(),
-                });
+        let out_exists = match fs::symlink_metadata(out) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(BriefError::Output {
+                        path: out.to_path_buf(),
+                        message: "output path must not be a symbolic link".to_owned(),
+                    });
+                }
+                if !metadata.is_dir() {
+                    return Err(BriefError::Output {
+                        path: out.to_path_buf(),
+                        message: "output exists and is not a directory".to_owned(),
+                    });
+                }
+                if fs::read_dir(out).map_err(BriefError::Io)?.next().is_some() {
+                    return Err(BriefError::Output {
+                        path: out.to_path_buf(),
+                        message: "output directory must be empty so stale briefs cannot survive a new selection"
+                            .to_owned(),
+                    });
+                }
+                true
             }
-            if fs::read_dir(out).map_err(BriefError::Io)?.next().is_some() {
-                return Err(BriefError::Output {
-                    path: out.to_path_buf(),
-                    message: "output directory must be empty so stale briefs cannot survive a new selection"
-                        .to_owned(),
-                });
-            }
-        }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(BriefError::Io(err)),
+        };
         let parent = out
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -773,7 +788,7 @@ impl BriefBundle {
                 }
                 fs::write(&path, contents).map_err(BriefError::Io)?;
             }
-            if out.exists() {
+            if out_exists {
                 fs::remove_dir(out).map_err(BriefError::Io)?;
             }
             fs::rename(&stage, out).map_err(BriefError::Io)?;
@@ -2020,6 +2035,72 @@ mod tests {
                 "missing {expected}: {schema_pointers:?}"
             );
         }
+    }
+
+    #[test]
+    fn prose_fields_and_markdown_tables_cover_expanded_metadata_and_pipes() {
+        let mut bundle = generate(&input(), &[], false).expect("brief");
+        for field in ["title", "$schema", "$id", "$comment"] {
+            assert!(
+                bundle.operations[0]
+                    .prose_fields
+                    .iter()
+                    .any(|listed| listed == field),
+                "prose_fields missing {field}: {:?}",
+                bundle.operations[0].prose_fields
+            );
+        }
+        let operation = &mut bundle.operations[0];
+        operation.parameters[0].name = "id|raw".to_owned();
+        operation.responses[0].status = "2|0".to_owned();
+        operation.responses[0]
+            .headers
+            .insert("X|Header".to_owned(), SchemaShape::default());
+        let markdown = operation.render_markdown();
+        assert!(markdown.contains("`id\\|raw`"), "{markdown}");
+        assert!(markdown.contains("`2\\|0`"), "{markdown}");
+        assert!(markdown.contains("X\\|Header"), "{markdown}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_to_rejects_symlink_output_without_touching_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = generate(&input(), &[], false).expect("brief");
+        let dir = std::env::temp_dir().join(format!(
+            "nasca-brief-symlink-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).expect("target");
+        let out = dir.join("briefs");
+        symlink(&target, &out).expect("symlink");
+        let error = bundle.write_to(&out).expect_err("symlink rejected");
+        match error {
+            BriefError::Output { message, .. } => {
+                assert!(message.contains("symbolic link"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(
+            std::fs::symlink_metadata(&out)
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_dir(&target)
+                .expect("target entries")
+                .next()
+                .is_none()
+        );
+        std::fs::remove_file(&out).expect("remove symlink");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

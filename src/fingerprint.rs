@@ -52,26 +52,34 @@ pub const PROSE_FIELDS: &[&str] = &[
     "examples",
     "externalDocs",
     "tags",
+    "title",
+    "$schema",
+    "$id",
+    "$comment",
 ];
 
 /// Canonical structural fields compared by the fingerprint.
 pub const STRUCTURAL_FIELDS: &[&str] = &[
     "paths",
+    "path_item_refs",
     "methods",
     "operationId",
     "parameters.name",
     "parameters.in",
     "parameters.required",
     "parameters.schema",
+    "request_body.required",
     "responses.status",
     "responses.headers",
     "content_types",
     "security",
+    "schema.boolean",
     "schema.type",
     "schema.format",
     "schema.enum",
     "schema.pattern",
     "schema.bounds",
+    "schema.uniqueItems",
     "schema.nullable",
     "schema.default",
     "schema.additionalProperties",
@@ -79,6 +87,18 @@ pub const STRUCTURAL_FIELDS: &[&str] = &[
     "schema.items",
     "schema.properties",
     "schema.$ref",
+    "schema.const",
+    "schema.oneOf",
+    "schema.anyOf",
+    "schema.allOf",
+    "schema.not",
+    "schema.patternProperties",
+    "schema.prefixItems",
+    "schema.discriminator",
+    "schema.xml",
+    "schema.x-fingerprint-unsupported",
+    "schema.x-fingerprint-truncated",
+    "schema.x-fingerprint-truncated-sha256",
 ];
 
 /// HTTP method keys recognized in an OpenAPI `paths` object, in canonical
@@ -131,14 +151,10 @@ pub const FINGERPRINT_CHANGELOG: &[FingerprintChangelogEntry] = &[
     },
     FingerprintChangelogEntry {
         version: 2,
-        added: &[
-            "operation.deprecated",
-            "schema.readOnly",
-            "schema.writeOnly",
-        ],
+        added: &["operation.deprecated"],
         removed: &[],
         redefined: &[],
-        note: "reserved next version for skew diagnostics; not emitted by this release",
+        note: "reserved next version for skew diagnostics; adds operation.deprecated (schema readOnly/writeOnly/deprecated are already retained under x-fingerprint-unsupported in v1); not emitted by this release",
     },
 ];
 
@@ -298,7 +314,7 @@ pub struct SchemaShape {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, SchemaShape>,
     /// `const` value, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "const", default, skip_serializing_if = "Option::is_none")]
     pub const_value: Option<Value>,
     /// `oneOf` branches, in canonical order.
     #[serde(rename = "oneOf", default, skip_serializing_if = "Vec::is_empty")]
@@ -725,7 +741,7 @@ fn extract_content(contract: &Value, content: Option<&Value>) -> BTreeMap<String
 pub(crate) fn normalize_media_type(media_type: &str) -> String {
     let mut parts = media_type.split(';');
     let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    let mut out = essence;
+    let mut parameters: Vec<String> = Vec::new();
     for parameter in parts {
         let parameter = parameter.trim();
         if parameter.is_empty() {
@@ -734,12 +750,18 @@ pub(crate) fn normalize_media_type(media_type: &str) -> String {
         let (name, value) = parameter
             .split_once('=')
             .map_or((parameter, ""), |(name, value)| (name, value));
-        out.push(';');
-        out.push_str(&name.trim().to_ascii_lowercase());
+        let mut normalized = name.trim().to_ascii_lowercase();
         if parameter.contains('=') {
-            out.push('=');
-            out.push_str(value.trim());
+            normalized.push('=');
+            normalized.push_str(value.trim());
         }
+        parameters.push(normalized);
+    }
+    parameters.sort();
+    let mut out = essence;
+    for parameter in parameters {
+        out.push(';');
+        out.push_str(&parameter);
     }
     out
 }
@@ -1625,6 +1647,40 @@ fn schema_renames(
             break;
         }
     }
+    // A rename is only confirmed when it actually vacates names on both
+    // sides: the old name must be absent from the target (or itself reused by
+    // another confirmed rename in a cascade/swap), and the new name must be
+    // new on the source side (or its old occupant must also move away).
+    // Drop unvacated pairs to a fixed point before diffing.
+    loop {
+        let rename_targets: BTreeSet<String> = mapping
+            .iter()
+            .filter(|(old_name, new_name)| old_name != new_name)
+            .map(|(_, new_name)| new_name.clone())
+            .collect();
+        let keys: Vec<String> = mapping
+            .iter()
+            .filter(|(old_name, new_name)| old_name != new_name)
+            .map(|(old_name, _)| old_name.clone())
+            .collect();
+        let mut pruned = false;
+        for old_name in keys {
+            let new_name = mapping[&old_name].clone();
+            let old_vacated =
+                !to.schemas.contains_key(&old_name) || rename_targets.contains(&old_name);
+            let new_vacated = !from.schemas.contains_key(&new_name)
+                || mapping
+                    .get(&new_name)
+                    .is_some_and(|mapped| mapped != &new_name);
+            if !(old_vacated && new_vacated) {
+                mapping.remove(&old_name);
+                pruned = true;
+            }
+        }
+        if !pruned {
+            break;
+        }
+    }
     mapping.retain(|old_name, new_name| old_name != new_name);
     mapping
 }
@@ -1680,10 +1736,10 @@ fn diff_schemas(
             continue;
         };
         let renamed_away = renames.get(name).is_some_and(|new_name| new_name != name);
-        if renamed_away || renamed_into.contains(name) {
-            // The name was reused by a cascade: old `name` moved elsewhere
-            // and new `name` came from another old schema, so a same-name
-            // shape diff would compare unrelated schemas.
+        if renamed_away && renamed_into.contains(name) {
+            // The name was reused by a cascade or swap: old `name` moved
+            // elsewhere and new `name` came from another old schema, so a
+            // same-name shape diff would compare unrelated schemas.
             continue;
         }
         let pointer = schema_pointer(name);
@@ -2412,11 +2468,31 @@ mod tests {
     fn version_metadata_has_field_changelog() {
         let metadata = version_metadata();
         assert_eq!(metadata.version, 1);
-        assert!(metadata.structural_fields.contains(&"schema.format"));
-        assert!(metadata.prose_fields.contains(&"description"));
+        for field in [
+            "schema.format",
+            "schema.oneOf",
+            "schema.const",
+            "path_item_refs",
+            "schema.x-fingerprint-unsupported",
+            "schema.x-fingerprint-truncated-sha256",
+        ] {
+            assert!(
+                metadata.structural_fields.contains(&field),
+                "missing structural field {field}"
+            );
+        }
+        for field in ["description", "title", "$schema", "$id", "$comment"] {
+            assert!(
+                metadata.prose_fields.contains(&field),
+                "missing prose field {field}"
+            );
+        }
         let changed = changed_fields_between(1, 2);
         assert!(changed.contains("operation.deprecated"), "{changed}");
-        assert!(changed.contains("schema.readOnly"), "{changed}");
+        assert!(
+            !changed.contains("schema.readOnly"),
+            "schema.readOnly is already retained in v1 under x-fingerprint-unsupported: {changed}"
+        );
         assert_eq!(changed_fields_between(1, 1), "none");
     }
 
@@ -2562,6 +2638,61 @@ mod tests {
             Some("B")
         );
         assert_eq!(deltas.len(), 2, "{deltas:#?}");
+    }
+
+    #[test]
+    fn changed_same_name_with_added_old_shape_is_drift_not_rename() {
+        let old = json!({
+            "openapi": "3.1.0",
+            "paths": {},
+            "components": { "schemas": {
+                "A": { "type": "string" }
+            } }
+        });
+        let new = json!({
+            "openapi": "3.1.0",
+            "paths": {},
+            "components": { "schemas": {
+                "A": { "type": "integer" },
+                "B": { "type": "string" }
+            } }
+        });
+        let deltas = diff_fingerprints(&fingerprint(&old), &fingerprint(&new));
+        assert!(
+            deltas.iter().any(|delta| {
+                delta.kind == "schema_type_changed" && delta.pointer == "/components/schemas/A/type"
+            }),
+            "{deltas:#?}"
+        );
+        assert!(
+            deltas.iter().any(|delta| {
+                delta.kind == "schema_added"
+                    && delta.pointer == "/components/schemas/B"
+                    && delta.likely_rename.is_none()
+            }),
+            "{deltas:#?}"
+        );
+        assert!(
+            deltas.iter().all(|delta| delta.likely_rename.is_none()),
+            "a still-present name must not be paired as a rename: {deltas:#?}"
+        );
+    }
+
+    #[test]
+    fn media_type_parameters_are_sorted_for_equivalence() {
+        let mut old = base_spec();
+        let mut new = base_spec();
+        old["paths"]["/users/{id}"]["get"]["responses"]["200"]["content"] = json!({
+            "application/json; charset=utf-8; profile=a": {
+                "schema": { "$ref": "#/components/schemas/User" }
+            }
+        });
+        new["paths"]["/users/{id}"]["get"]["responses"]["200"]["content"] = json!({
+            "Application/JSON; Profile=a; Charset=utf-8": {
+                "schema": { "$ref": "#/components/schemas/User" }
+            }
+        });
+        assert_eq!(fingerprint(&old), fingerprint(&new));
     }
 
     #[test]

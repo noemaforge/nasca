@@ -1645,6 +1645,7 @@ mod tests {
                 Vec::new(),
                 Some(RequestBodyDraft {
                     content_type: "application/json".to_owned(),
+                    required: false,
                     schema_ref: Some("CreateRunRequest".to_owned()),
                     properties: BTreeMap::new(),
                     citation: citation(),

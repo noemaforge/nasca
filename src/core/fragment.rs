@@ -81,6 +81,13 @@ pub enum FragmentError {
         /// Location of the offending property.
         pointer: String,
     },
+    /// A `schema_ref` property carried a sibling the emitter would drop.
+    InvalidSchemaRefSibling {
+        /// Location of the offending property.
+        pointer: String,
+        /// Rejected sibling field (`format` or `nullable`).
+        field: String,
+    },
     /// A fragment kind spelling is not recognised.
     InvalidKind {
         /// The rejected spelling.
@@ -168,6 +175,9 @@ impl fmt::Display for FragmentError {
             }
             Self::InvalidArrayItems { pointer } => {
                 write!(f, "array items on non-array schema at {pointer}")
+            }
+            Self::InvalidSchemaRefSibling { pointer, field } => {
+                write!(f, "schema_ref cannot be combined with {field} at {pointer}")
             }
             Self::InvalidKind { value } => write!(f, "invalid fragment kind {value:?}"),
             Self::InvalidSourceKind { value } => write!(f, "invalid source_kind {value:?}"),
@@ -566,12 +576,17 @@ impl SchemaType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyDraft {
     /// JSON Schema type of this field.
+    ///
+    /// This field is required in the draft contract even when `schema_ref` is
+    /// set; the emitter emits only `$ref` and ignores `schema_type` in that
+    /// case. `format` and `nullable` are rejected with `schema_ref` instead of
+    /// being silently dropped.
     pub schema_type: SchemaType,
     /// Optional JSON Schema `format` spelling (for example `uuid`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Optional shared-schema reference target; mutually exclusive with inline
-    /// nested fields/items.
+    /// nested fields/items and with `format`/`nullable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_ref: Option<String>,
     /// Whether the parent schema requires this field.
@@ -611,6 +626,18 @@ impl PropertyDraft {
         }
         if let Some(schema_ref) = &self.schema_ref {
             require_nonempty(&format!("{pointer}.schema_ref"), schema_ref)?;
+            if self.format.is_some() {
+                return Err(FragmentError::InvalidSchemaRefSibling {
+                    pointer: pointer.to_owned(),
+                    field: "format".to_owned(),
+                });
+            }
+            if self.nullable {
+                return Err(FragmentError::InvalidSchemaRefSibling {
+                    pointer: pointer.to_owned(),
+                    field: "nullable".to_owned(),
+                });
+            }
             if !self.properties.is_empty() || self.items.is_some() {
                 return Err(FragmentError::InvalidNestedFields {
                     pointer: pointer.to_owned(),
@@ -820,6 +847,10 @@ impl SecurityDraft {
 pub struct RequestBodyDraft {
     /// Media type (e.g. `application/json`).
     pub content_type: String,
+    /// Whether the request body is required (OpenAPI `requestBody.required`).
+    /// Defaults to `false` when omitted so existing fragments stay valid.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
     /// Name of a shared component schema referenced via `$ref`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_ref: Option<String>,
@@ -1710,6 +1741,86 @@ mod tests {
             fragment.validate(),
             Err(FragmentError::ConflictingBodySchema { ref pointer }) if pointer == "responses.201"
         ));
+    }
+
+    #[test]
+    fn request_body_required_defaults_false_and_roundtrips_true() {
+        let value = blueprint_route();
+        assert!(value["request_body"].get("required").is_none());
+        let fragment: DraftFragment =
+            serde_json::from_value(value.clone()).expect("deserialize legacy fragment");
+        fragment.validate().expect("valid legacy fragment");
+        let DraftFragment::Route(route) = &fragment else {
+            panic!("expected route");
+        };
+        assert!(!route.request_body.as_ref().expect("body").required);
+        let serialized = serde_json::to_value(&fragment).expect("serialize");
+        assert!(serialized["request_body"].get("required").is_none());
+
+        let mut required = value;
+        required["request_body"]["required"] = json!(true);
+        let fragment: DraftFragment =
+            serde_json::from_value(required.clone()).expect("deserialize required body");
+        fragment.validate().expect("valid required body");
+        let DraftFragment::Route(route) = &fragment else {
+            panic!("expected route");
+        };
+        assert!(route.request_body.as_ref().expect("body").required);
+        assert_eq!(
+            serde_json::to_value(&fragment).expect("serialize"),
+            required
+        );
+
+        let mut invalid = required;
+        invalid["request_body"]["required"] = json!("yes");
+        assert!(serde_json::from_value::<DraftFragment>(invalid).is_err());
+    }
+
+    #[test]
+    fn property_schema_ref_rejects_dropped_siblings_and_requires_schema_type() {
+        let mut base = blueprint_schema();
+        base["properties"]["child"] = json!({
+            "schema_type": "object",
+            "schema_ref": "Node",
+            "required": false,
+            "citation": {
+                "file": "sim/src/domain.rs",
+                "start_line": 130,
+                "end_line": 130,
+                "snippet": "    pub child: Node,"
+            }
+        });
+        let fragment: DraftFragment =
+            serde_json::from_value(base.clone()).expect("parse schema_ref property");
+        fragment.validate().expect("valid schema_ref property");
+
+        let mut with_format = base.clone();
+        with_format["properties"]["child"]["format"] = json!("uuid");
+        let fragment: DraftFragment =
+            serde_json::from_value(with_format).expect("parse format sibling");
+        assert!(matches!(
+            fragment.validate(),
+            Err(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
+                if pointer == "properties.child" && field == "format"
+        ));
+
+        let mut with_nullable = base.clone();
+        with_nullable["properties"]["child"]["nullable"] = json!(true);
+        let fragment: DraftFragment =
+            serde_json::from_value(with_nullable).expect("parse nullable sibling");
+        assert!(matches!(
+            fragment.validate(),
+            Err(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
+                if pointer == "properties.child" && field == "nullable"
+        ));
+
+        // schema_type remains required even when schema_ref is present.
+        let mut missing_type = base;
+        missing_type["properties"]["child"]
+            .as_object_mut()
+            .expect("property object")
+            .remove("schema_type");
+        assert!(serde_json::from_value::<DraftFragment>(missing_type).is_err());
     }
 
     #[test]

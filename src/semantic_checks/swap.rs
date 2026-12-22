@@ -292,6 +292,7 @@ mod tests {
     fn request(schema_ref: Option<&str>, properties: &[(&str, SchemaType)]) -> RequestBodyDraft {
         RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: schema_ref.map(str::to_owned),
             properties: properties
                 .iter()

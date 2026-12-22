@@ -126,9 +126,13 @@ Common rules:
 `properties` maps JSON property names to `PropertyDraft` objects. A property
 has `schema_type`, `required` (defaults to `false`), `citation`, optional
 `nullable` (defaults to `false`; `true` means the value may also be JSON
-`null` and is emitted as a JSON Schema 2020-12 type array), optional
-`description`, optional inline `properties` (object schemas only), and optional
-`items` (array schemas only). Nested fields use the same shape.
+`null` and is emitted as a JSON Schema 2020-12 type array), optional `format`,
+optional `description`, optional inline `properties` (object schemas only), and
+optional `items` (array schemas only). Nested fields use the same shape. A
+property may instead set `schema_ref` to reference a shared component schema;
+`schema_type` remains required in the draft but is ignored for that property,
+and combining `schema_ref` with `format`, `nullable`, inline `properties`, or
+`items` is rejected rather than silently dropped.
 
 ### Variant B: `route`
 
@@ -198,10 +202,11 @@ Route-specific fields:
   `path`, `header`, `cookie`), `required` (defaults to `false`; path parameters
   always emit `true`), `schema_type`, optional `pattern` (rendered as
   `schema.pattern`; must not be blank), `citation`, and optional `description`.
-- `request_body` has `content_type`, `citation`, optional `description`, and
-  **exactly one** of `schema_ref` (`$ref` to a shared component schema) or
-  non-empty inline `properties`. Declaring both is `ConflictingBodySchema`;
-  declaring neither is `MissingRequestBodySchema`.
+- `request_body` has `content_type`, optional `required` (boolean, defaults to
+  `false`; emitted as OpenAPI `requestBody.required` when `true`), `citation`,
+  optional `description`, and **exactly one** of `schema_ref` (`$ref` to a
+  shared component schema) or non-empty inline `properties`. Declaring both is
+  `ConflictingBodySchema`; declaring neither is `MissingRequestBodySchema`.
 - `responses` maps status keys to objects with `citation`, optional
   `content_type`, optional `description`, optional `headers` (each a typed
   field with its own citation), and either `schema_ref` or inline `properties`

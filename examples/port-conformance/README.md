@@ -28,8 +28,9 @@ missing evidence, and fingerprint skew exit `3`, `4`, and `5` respectively.
 `tests/issue143.rs` proves the clean pair passes, checks removed-field,
 added-operation, and format mutations, verifies missing-evidence behavior,
 runs discovery through both adapters, re-runs the full `init -> discover ->
-next -> submit -> assemble` loop on both source trees to assert the assembled
-contracts and evidence match the committed artifacts, and exports a
-cycle-marked brief from the axum contract. `tests/issue140.rs` covers workspace
+next -> submit -> assemble` pipeline on both source trees (submitting and
+assembling fragments through the pipeline) to assert the assembled contracts
+and evidence match the committed artifacts, and exports a cycle-marked brief
+from the axum contract. `tests/issue140.rs` covers workspace
 brief generation and manifest-scoped staged ports. See `docs/porting.mdx` for
 the workflow.

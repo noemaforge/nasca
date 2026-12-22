@@ -558,7 +558,8 @@ tree, and no workspace copy, and works in any directory without git.
 **Port profile (#139).** `--profile port` diffs the versioned structural
 fingerprints of the two contracts, not raw documents, so prose noise never
 reaches the gate. The fingerprint ignores `summary`, `description`,
-`example`/`examples`, `externalDocs`, `tags`, and `title`, and compares paths,
+`example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`, and
+`$comment`, and compares paths,
 methods, `operationId`, parameter name/in/required/schema, status codes,
 response headers (case-insensitive, canonical lowercase), content types
 (normalized media-type parameters and whitespace), security requirements, and
@@ -644,9 +645,14 @@ profile uses that `FingerprintDocument` instead of computing one from the
 spec and emits a warning naming the sidecar: the sidecar is trusted as-is and
 is not verified against the spec bytes, so a stale or forged sidecar can hide
 drift. A skew failure names the changed fields from the changelog (for example
-`operation.deprecated, schema.readOnly, schema.writeOnly` for `1:2`), and
+`operation.deprecated` for `1:2`; schema `readOnly`, `writeOnly`, and
+`deprecated` are already retained under `x-fingerprint-unsupported` in v1), and
 `--accept-fingerprint-skew 1:2` accepts only that directional pair, warns
-loudly, and continues the fingerprint diff best-effort.
+loudly, and continues the fingerprint diff best-effort. Parameter delta
+pointers use the raw contract pointer on the relevant side (including
+path-item `/paths/<path>/parameters/<index>` pointers), so resolving a
+reported pointer against the OpenAPI document identifies the same parameter
+as its evidence.
 
 **Human output** is Markdown suitable for a PR comment. Standard profile
 output is unchanged:

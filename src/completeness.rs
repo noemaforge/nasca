@@ -1986,6 +1986,7 @@ mod tests {
         }];
         fragment.request_body = Some(RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: Some("CreateRunRequest".to_owned()),
             properties: BTreeMap::new(),
             citation: citation(5),
@@ -2903,6 +2904,7 @@ mod tests {
         let mut fragment = route_fragment(Method::Post, "/api/runs");
         fragment.request_body = Some(RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: None,
             properties: BTreeMap::from([(
                 "seed".to_owned(),
@@ -3011,6 +3013,7 @@ mod tests {
         let mut fragment = route_fragment(Method::Post, "/api/runs");
         fragment.request_body = Some(RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: None,
             properties: BTreeMap::from([(
                 "tags".to_owned(),

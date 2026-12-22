@@ -16,6 +16,7 @@ paths:
     post:
       operationId: "createNode"
       requestBody:
+        required: true
         content:
           "application/json":
             schema:

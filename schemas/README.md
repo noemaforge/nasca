@@ -9,10 +9,11 @@ versioned structural fingerprint document (`"fingerprint": 1`) produced by
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json>
 - The document ignores prose fields (`summary`, `description`,
-  `example`/`examples`, `externalDocs`, `tags`, `title`) and compares
-  structural fields (paths, methods, operation ids, parameters, statuses,
+  `example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`,
+  `$comment`) and compares structural fields (paths, path-item refs, methods,
+  operation ids, parameters, request-body requiredness, statuses,
   case-insensitive headers, normalized content types, security requirements,
-  schema keywords, and `$ref` targets).
+  schema keywords, retained unknown keywords, and `$ref` targets).
 - Schema shapes model `const`, `oneOf`/`anyOf`/`allOf`/`not`,
   `patternProperties`, `prefixItems`, `discriminator`, and `xml`; unknown
   keywords are retained under `x-fingerprint-unsupported`; path-item `$ref`s

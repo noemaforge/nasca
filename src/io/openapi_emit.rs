@@ -1459,6 +1459,9 @@ impl Emitter<'_> {
         let schema =
             self.build_body_schema(pointer, body.schema_ref.as_deref(), &body.properties)?;
         let mut entries = Vec::new();
+        if body.required {
+            entries.push(("required".to_owned(), Yaml::Bool(true)));
+        }
         if let Some(description) = &body.description {
             entries.push(("description".to_owned(), Yaml::Str(description.clone())));
         }
@@ -2249,6 +2252,7 @@ mod tests {
             parameters: Vec::new(),
             request_body: Some(RequestBodyDraft {
                 content_type: "application/json".to_owned(),
+                required: false,
                 schema_ref: Some("CreateRunRequest".to_owned()),
                 properties: BTreeMap::new(),
                 citation: citation(
@@ -3849,6 +3853,46 @@ components:
                 .yaml
                 .contains("      security:\n        - operatorKey: []\n")
         );
+    }
+
+    #[test]
+    fn required_request_body_emits_required_true() {
+        let schemas = vec![schema_fragment(), request_schema_fragment()];
+        let mut route = typed_route();
+        route.request_body.as_mut().expect("body").required = true;
+        let output = emit(&EmitInput::new(&schemas, &[route], &[])).expect("emit required body");
+        assert!(
+            output
+                .yaml
+                .contains("      requestBody:\n        required: true\n        content:\n"),
+            "{}",
+            output.yaml
+        );
+    }
+
+    #[test]
+    fn property_schema_ref_with_format_is_rejected_by_emitter() {
+        let mut schema = schema_fragment();
+        schema.properties.insert(
+            "child".to_owned(),
+            PropertyDraft {
+                nullable: false,
+                schema_type: SchemaType::Object,
+                format: Some("uuid".to_owned()),
+                schema_ref: Some("RunSummary".to_owned()),
+                required: false,
+                citation: citation("sim/src/domain.rs", 130, 130, "    pub child: Node,"),
+                description: None,
+                properties: BTreeMap::new(),
+                items: None,
+            },
+        );
+        let error = emit(&EmitInput::new(&[schema], &[], &[])).expect_err("rejected sibling");
+        assert!(matches!(
+            error,
+            EmitError::Fragment(FragmentError::InvalidSchemaRefSibling { ref pointer, ref field })
+                if pointer == "properties.child" && field == "format"
+        ));
     }
 
     #[test]

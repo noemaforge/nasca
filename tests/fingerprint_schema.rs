@@ -207,6 +207,85 @@ fn invalid_fingerprints_are_rejected() {
 }
 
 #[test]
+fn maximal_shape_with_new_schema_fields_validates_against_the_schema() {
+    fn deep_schema(leaf: &str) -> Value {
+        let mut schema = json!({ "type": leaf });
+        for index in (0..48).rev() {
+            schema = json!({
+                "type": "object",
+                "properties": { format!("p{index}"): schema }
+            });
+        }
+        schema
+    }
+
+    let contract = json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Maximal", "version": "1.0.0" },
+        "paths": {
+            "/alias": { "$ref": "#/components/pathItems/Alias" }
+        },
+        "components": {
+            "pathItems": {
+                "Alias": {
+                    "get": {
+                        "operationId": "getAlias",
+                        "responses": { "200": { "description": "ok" } }
+                    }
+                }
+            },
+            "schemas": {
+                "Maximal": {
+                    "type": "object",
+                    "const": { "kind": "maximal" },
+                    "oneOf": [{ "type": "string" }, { "type": "integer" }],
+                    "anyOf": [{ "type": "boolean" }],
+                    "allOf": [{ "type": "object" }],
+                    "not": { "type": "null" },
+                    "patternProperties": { "^x-": { "type": "string" } },
+                    "prefixItems": [{ "type": "string" }, { "type": "number" }],
+                    "discriminator": { "propertyName": "kind" },
+                    "xml": { "name": "maximal" },
+                    "if": { "type": "string" },
+                    "properties": { "deep": deep_schema("string") }
+                }
+            }
+        }
+    });
+    let document = fingerprint(&contract);
+    let value = serde_json::to_value(&document).expect("fingerprint to JSON");
+    assert_eq!(
+        value["path_item_refs"]["/alias"],
+        "#/components/pathItems/Alias"
+    );
+    let maximal = &value["schemas"]["Maximal"];
+    assert!(maximal.get("const").is_some(), "{maximal}");
+    assert!(maximal.get("oneOf").is_some(), "{maximal}");
+    assert!(
+        maximal["x-fingerprint-unsupported"].get("if").is_some(),
+        "{maximal}"
+    );
+    fn find_truncated_sha256(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                if let Some(sha) = map
+                    .get("x-fingerprint-truncated-sha256")
+                    .and_then(Value::as_str)
+                {
+                    return Some(sha.to_owned());
+                }
+                map.values().find_map(find_truncated_sha256)
+            }
+            Value::Array(items) => items.iter().find_map(find_truncated_sha256),
+            _ => None,
+        }
+    }
+    let sha = find_truncated_sha256(maximal).expect("truncated digest present");
+    assert_eq!(sha.len(), 64);
+    assert_valid(&value);
+}
+
+#[test]
 fn real_port_conformance_fixture_fingerprints_validate_against_the_schema() {
     for side in ["axum", "fastapi"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

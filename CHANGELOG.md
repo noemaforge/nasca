@@ -12,9 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structural fingerprint module and published schema (issue #138):
   `src/fingerprint.rs` defines the versioned (`"fingerprint": 1`)
   deterministic structural-vs-prose split of an assembled OpenAPI 3.1 contract
-  (`summary`, `description`, examples, `externalDocs`, and `tags` ignored;
-  paths, methods, operation ids, parameters, statuses, headers, content types,
-  security, schema keywords, and `$ref` targets compared), with per-operation
+  (`summary`, `description`, examples, `externalDocs`, `tags`, `title`,
+  `$schema`, `$id`, and `$comment` ignored; paths, methods, operation ids,
+  parameters, request-body required, statuses, headers, content types,
+  security, schema keywords including composition/const/discriminator/xml,
+  path-item `$ref`s, retained unknown keywords, and `$ref` targets compared),
+  with per-operation
   views, a `schemas` map, depth-capped recursion, a version field changelog,
   and remove+add rename diffs with likely-rename hints.
   `schemas/fingerprint-v1.schema.json` is validated by
@@ -85,22 +88,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Port-conformance hardening from the port-gate/brief/fixture review:
-  self-referential and cascading schema renames now pair through normalized
-  `$ref` targets (suppressing the rename-following ref deltas); port-profile
-  parameter deltas resolve raw per-side contract indices for evidence lookup;
-  fingerprints model composition/const/pattern/prefix/discriminator/xml
-  keywords, retain unknown keywords under `x-fingerprint-unsupported`, record
-  path-item `$ref`s, hash depth-capped subtrees, and normalize response-header
-  case and media-type parameters; brief manifest pins (`spec_sha256` and git
-  `commit`), original-side manifest operations, and sidecar trust warnings are
-  validated; shared-schema filenames are case-insensitively unique; brief
-  Markdown renders readable tables/sections while retaining full JSON-field
-  coverage; `port brief` writes atomically via a sibling staging directory;
-  plain-mode human output no longer duplicates `mode: plain`.
-- The #143 axum/FastAPI conformance fixture is now produced by the real
-  adapter `init -> discover -> next -> submit -> assemble` loop (reverse-fitted
-  source markers removed), with an integration test asserting both assembled
-  contracts/evidence still match the committed artifacts. The standard-profile
+  self-referential and cascading schema renames pair through normalized `$ref`
+  targets and only actually vacated names can pair (suppressing rename-following
+  ref deltas without hiding same-name drift); port-profile parameter delta
+  pointers resolve to raw per-side contract pointers (including path-item
+  `/paths/<path>/parameters/N` evidence); fingerprints model
+  composition/const/pattern/prefix/discriminator/xml keywords, retain unknown
+  keywords under `x-fingerprint-unsupported`, record path-item `$ref`s, hash
+  depth-capped subtrees, normalize response-header case and sorted media-type
+  parameters, and join evidence for all new schema keywords with header case
+  folding scoped to the header-name token; `request_body.required` is modeled,
+  validated, and emitted; `PropertyDraft` rejects `format`/`nullable` siblings
+  on `schema_ref`; brief manifest pins (`spec_sha256` and git `commit`),
+  original-side manifest operations, and sidecar trust warnings are validated;
+  shared-schema filenames are case-insensitively unique; brief Markdown escapes
+  pipes in every table cell while retaining full JSON-field coverage; `port
+  brief` writes atomically via a sibling staging directory and rejects symlink
+  outputs; plain-mode human output no longer duplicates `mode: plain`.
+- The #143 axum/FastAPI conformance fixture is now discovered through the real
+  adapters and submitted/assembled by the full `init -> discover -> next ->
+  submit -> assemble` pipeline (reverse-fitted source markers removed), with an
+  integration test asserting both assembled contracts/evidence still match the
+  committed artifacts. The standard-profile
   report snapshot is a true regression capture from base `779e0ab`.
 - Formal Brief model strengthened with fuel-sufficiency/fixed-point and
   membership-characterization proofs plus modelled cycle/backedge detection,

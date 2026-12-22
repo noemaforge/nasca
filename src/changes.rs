@@ -1709,11 +1709,29 @@ fn build_port_report(
     }
 
     for change in &mut changes {
-        if let Some(before) = parameter_evidence_pointer(change, &from_fingerprint, &from_view) {
-            change.pointer_before = Some(before);
-        }
-        if let Some(after) = parameter_evidence_pointer(change, &to_fingerprint, &to_view) {
-            change.pointer_after = Some(after);
+        if let Some((before, after)) = parameter_contract_pointers(
+            change,
+            &from_fingerprint,
+            &to_fingerprint,
+            &from_view,
+            &to_view,
+        ) {
+            let public = if change.skip_before {
+                after.as_ref()
+            } else if change.skip_after {
+                before.as_ref()
+            } else {
+                after.as_ref().or(before.as_ref())
+            };
+            if let Some(public) = public {
+                change.pointer = public.clone();
+            }
+            if let Some(before) = before {
+                change.pointer_before = Some(before);
+            }
+            if let Some(after) = after {
+                change.pointer_after = Some(after);
+            }
         }
         attach_evidence(
             change,
@@ -1813,11 +1831,13 @@ fn build_port_report(
     Ok(report)
 }
 
-fn parameter_evidence_pointer(
+fn parameter_contract_pointers(
     change: &Change,
-    document: &FingerprintDocument,
-    view: &SpecView,
-) -> Option<String> {
+    from_document: &FingerprintDocument,
+    to_document: &FingerprintDocument,
+    from_view: &SpecView,
+    to_view: &SpecView,
+) -> Option<(Option<String>, Option<String>)> {
     let method = change.method.as_deref()?;
     let path = change.path.as_deref()?;
     let base = route_pointer(method, path);
@@ -1827,14 +1847,31 @@ fn parameter_evidence_pointer(
         .split_once('/')
         .map_or((rest, None), |(index, tail)| (index, Some(tail)));
     let index: usize = index.parse().ok()?;
-    let operation = document.operation(method, path)?;
+    // Changed/added deltas point at the newer fingerprint's sorted parameter
+    // list; removed deltas point at the older one. Recover the parameter
+    // identity from that side, then resolve each side's raw contract pointer.
+    let source_document = if change.skip_after {
+        from_document
+    } else {
+        to_document
+    };
+    let operation = source_document.operation(method, path)?;
     let parameter = operation.parameters.get(index)?;
-    let raw_index = parameter_index(view, method, path, &parameter.name, &parameter.location)?;
-    let pointer = append_token(&append_token(&base, "parameters"), &raw_index.to_string());
-    Some(match tail {
+    let with_tail = |pointer: String| match tail {
         Some(tail) => format!("{pointer}/{tail}"),
         None => pointer,
-    })
+    };
+    let before = parameter_pointer(
+        from_view,
+        method,
+        path,
+        &parameter.name,
+        &parameter.location,
+    )
+    .map(with_tail);
+    let after = parameter_pointer(to_view, method, path, &parameter.name, &parameter.location)
+        .map(with_tail);
+    Some((before, after))
 }
 
 fn scoped_fingerprint(
@@ -2444,12 +2481,12 @@ fn lookup_evidence<'a>(
             return Some((key.as_str(), element));
         }
         // Fingerprint header names are canonical lowercase; evidence keeps
-        // the source spelling, so match the header path case-insensitively.
+        // the source spelling, so match only the header-name token
+        // case-insensitively (path/operation/status segments stay exact).
         if candidate.contains("/headers/") {
-            let lower = candidate.to_ascii_lowercase();
             let mut matches = elements
                 .iter()
-                .filter(|(key, _)| key.to_ascii_lowercase() == lower);
+                .filter(|(key, _)| header_pointer_matches_case_insensitive(candidate, key));
             if let Some((key, element)) = matches.next()
                 && matches.next().is_none()
             {
@@ -2460,10 +2497,31 @@ fn lookup_evidence<'a>(
     None
 }
 
+fn header_pointer_matches_case_insensitive(candidate: &str, key: &str) -> bool {
+    let Some((candidate_prefix, candidate_rest)) = candidate.split_once("/headers/") else {
+        return false;
+    };
+    let Some((key_prefix, key_rest)) = key.split_once("/headers/") else {
+        return false;
+    };
+    if candidate_prefix != key_prefix {
+        return false;
+    }
+    fn split_header(rest: &str) -> (&str, Option<&str>) {
+        match rest.split_once('/') {
+            Some((header, tail)) => (header, Some(tail)),
+            None => (rest, None),
+        }
+    }
+    let (candidate_header, candidate_tail) = split_header(candidate_rest);
+    let (key_header, key_tail) = split_header(key_rest);
+    candidate_header.eq_ignore_ascii_case(key_header) && candidate_tail == key_tail
+}
+
 /// Schema keywords that may trail an element pointer in a structural diff
 /// (for example `/properties/id/type`) but are not evidence elements
 /// themselves.
-const SCHEMA_KEYWORDS: [&str; 30] = [
+const SCHEMA_KEYWORDS: [&str; 41] = [
     "type",
     "required",
     "format",
@@ -2494,6 +2552,17 @@ const SCHEMA_KEYWORDS: [&str; 30] = [
     "headers",
     "operationId",
     "x-fingerprint-truncated",
+    "const",
+    "oneOf",
+    "anyOf",
+    "allOf",
+    "not",
+    "patternProperties",
+    "prefixItems",
+    "discriminator",
+    "xml",
+    "x-fingerprint-unsupported",
+    "x-fingerprint-truncated-sha256",
 ];
 
 fn strip_schema_keywords(pointer: &str) -> String {
@@ -2502,9 +2571,13 @@ fn strip_schema_keywords(pointer: &str) -> String {
         if !SCHEMA_KEYWORDS.contains(&tail) {
             break;
         }
-        // Never strip a property that is literally named like a keyword:
-        // `/components/schemas/User/properties/type` is the property `type`.
-        if head.ends_with("/properties") {
+        // Never strip a property/pattern/tuple entry that is literally named
+        // like a keyword: `/components/schemas/User/properties/type` is the
+        // property `type`, and a patternProperties key may also be `type`.
+        if head.ends_with("/properties")
+            || head.ends_with("/patternProperties")
+            || head.ends_with("/prefixItems")
+        {
             break;
         }
         current = head.to_owned();
@@ -2593,6 +2666,9 @@ struct SpecView {
     doc: Value,
     paths: usize,
     operations: BTreeMap<OperationKey, Value>,
+    /// Path-item-level parameters keyed by operation identity. Operation
+    /// parameters override these by `(in, name)`.
+    path_item_parameters: BTreeMap<OperationKey, Vec<Value>>,
     schemas: BTreeMap<String, Value>,
     /// Schema name -> operations that reference it.
     schema_uses: BTreeMap<String, BTreeSet<String>>,
@@ -2601,17 +2677,22 @@ struct SpecView {
 impl SpecView {
     fn new(doc: &Value) -> Self {
         let mut operations = BTreeMap::new();
+        let mut path_item_parameters = BTreeMap::new();
         if let Some(paths) = doc.get("paths").and_then(Value::as_object) {
             for (path, item) in paths {
+                let item_parameters: Vec<Value> = item
+                    .get("parameters")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 for method in HTTP_METHODS {
                     if let Some(operation) = item.get(method) {
-                        operations.insert(
-                            OperationKey {
-                                method: method.to_ascii_uppercase(),
-                                path: path.clone(),
-                            },
-                            operation.clone(),
-                        );
+                        let key = OperationKey {
+                            method: method.to_ascii_uppercase(),
+                            path: path.clone(),
+                        };
+                        operations.insert(key.clone(), operation.clone());
+                        path_item_parameters.insert(key, item_parameters.clone());
                     }
                 }
             }
@@ -2641,6 +2722,7 @@ impl SpecView {
             doc: doc.clone(),
             paths,
             operations,
+            path_item_parameters,
             schemas,
             schema_uses,
         }
@@ -4146,10 +4228,10 @@ fn vimanam_pointer(change: &VimanamDiffChange, from_view: &SpecView, to_view: &S
             if let Some(location) = &native.parameter_in
                 && let Some(name) = change.details.get("name").and_then(Value::as_str)
             {
-                if let Some(index) = parameter_index(to_view, method, path, name, location)
-                    .or_else(|| parameter_index(from_view, method, path, name, location))
+                if let Some(pointer) = parameter_pointer(to_view, method, path, name, location)
+                    .or_else(|| parameter_pointer(from_view, method, path, name, location))
                 {
-                    return append_token(&append_token(&base, "parameters"), &index.to_string());
+                    return pointer;
                 }
                 return append_token(&base, "parameters");
             }
@@ -4171,26 +4253,49 @@ fn vimanam_pointer(change: &VimanamDiffChange, from_view: &SpecView, to_view: &S
     String::new()
 }
 
-fn parameter_index(
+fn parameter_pointer(
     view: &SpecView,
     method: &str,
     path: &str,
     name: &str,
     location: &str,
-) -> Option<usize> {
+) -> Option<String> {
     let key = OperationKey {
         method: method.to_ascii_uppercase(),
         path: path.to_owned(),
     };
     let operation = view.operations.get(&key)?;
-    operation
+    if let Some(index) = operation
         .get("parameters")
-        .and_then(Value::as_array)?
-        .iter()
-        .position(|parameter| {
-            parameter.get("name").and_then(Value::as_str) == Some(name)
-                && parameter.get("in").and_then(Value::as_str) == Some(location)
+        .and_then(Value::as_array)
+        .and_then(|parameters| {
+            parameters
+                .iter()
+                .position(|parameter| parameter_matches(&view.doc, parameter, name, location))
         })
+    {
+        let base = route_pointer(method, path);
+        return Some(append_token(
+            &append_token(&base, "parameters"),
+            &index.to_string(),
+        ));
+    }
+    let index = view
+        .path_item_parameters
+        .get(&key)?
+        .iter()
+        .position(|parameter| parameter_matches(&view.doc, parameter, name, location))?;
+    let base = append_token(&append_token("", "paths"), path);
+    Some(append_token(
+        &append_token(&base, "parameters"),
+        &index.to_string(),
+    ))
+}
+
+fn parameter_matches(doc: &Value, parameter: &Value, name: &str, location: &str) -> bool {
+    let parameter = resolve_json_ref(doc, parameter);
+    parameter.get("name").and_then(Value::as_str) == Some(name)
+        && parameter.get("in").and_then(Value::as_str) == Some(location)
 }
 
 fn vimanam_evidence_pointers(
@@ -4221,10 +4326,8 @@ fn vimanam_evidence_pointers(
         && location != "body"
         && let Some(name) = change.details.get("name").and_then(Value::as_str)
     {
-        let base = route_pointer(method, path);
         let side_pointer = |view: &SpecView| {
-            parameter_index(view, method, path, name, location)
-                .map(|index| append_token(&append_token(&base, "parameters"), &index.to_string()))
+            parameter_pointer(view, method, path, name, location)
                 .unwrap_or_else(|| pointer.to_owned())
         };
         return (side_pointer(from_view), side_pointer(to_view));
@@ -4553,6 +4656,61 @@ mod tests {
         assert_eq!(
             strip_schema_keywords("/components/schemas/User/properties/type"),
             "/components/schemas/User/properties/type"
+        );
+    }
+
+    #[test]
+    fn new_schema_keywords_strip_to_property_evidence() {
+        for pointer in [
+            "/components/schemas/User/properties/choice/oneOf",
+            "/components/schemas/User/properties/choice/anyOf",
+            "/components/schemas/User/properties/choice/allOf",
+            "/components/schemas/User/properties/choice/not",
+            "/components/schemas/User/properties/choice/const",
+            "/components/schemas/User/properties/choice/discriminator",
+            "/components/schemas/User/properties/choice/xml",
+            "/components/schemas/User/properties/choice/x-fingerprint-unsupported",
+            "/components/schemas/User/properties/choice/x-fingerprint-truncated-sha256",
+        ] {
+            assert_eq!(
+                strip_schema_keywords(pointer),
+                "/components/schemas/User/properties/choice",
+                "{pointer}"
+            );
+        }
+        assert_eq!(
+            strip_schema_keywords("/components/schemas/User/patternProperties/^x/type"),
+            "/components/schemas/User/patternProperties/^x"
+        );
+        // A pattern literally named like a keyword is not stripped.
+        assert_eq!(
+            strip_schema_keywords("/components/schemas/User/patternProperties/type"),
+            "/components/schemas/User/patternProperties/type"
+        );
+    }
+
+    #[test]
+    fn header_case_folding_is_scoped_to_the_header_name() {
+        let elements = BTreeMap::from([(
+            "/paths/GET ~1users/responses/200/headers/x-request-id".to_owned(),
+            element("cited", "src/users.rs", 30),
+        )]);
+        let (matched, _) = lookup_evidence(
+            &elements,
+            "/paths/GET ~1users/responses/200/headers/X-Request-Id",
+        )
+        .expect("header name case folds");
+        assert_eq!(
+            matched,
+            "/paths/GET ~1users/responses/200/headers/x-request-id"
+        );
+        assert!(
+            lookup_evidence(
+                &elements,
+                "/paths/GET ~1Users/responses/200/headers/X-Request-Id"
+            )
+            .is_none(),
+            "path case must not fold with the header-name token"
         );
     }
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json",
   "title": "Nasca structural fingerprint (format version 1)",
-  "description": "JSON Schema (Draft 2020-12) for the versioned structural fingerprint of an assembled OpenAPI 3.1 contract (issue #138). The fingerprint ignores prose fields (summary, description, example/examples, externalDocs, tags, title) and compares structural fields: paths, methods, operationId, parameter name/in/required/schema, status codes, response headers (case-insensitive, lowercase keys), content types (normalized media types), security requirements, and schema type/format/enum/pattern/bounds/nullable/default/additionalProperties/required/items/properties plus $ref targets, const, oneOf/anyOf/allOf/not, patternProperties, prefixItems, discriminator, xml, and retained unknown keywords. Path-item $ref targets are recorded in path_item_refs, and depth-capped subtrees retain a SHA-256 digest so hidden drift cannot compare equal. Ordering is deterministic (BTree maps and sorted arrays) so identical contracts serialize byte-identically. `fingerprint` is the format version; comparisons across versions are detected by the port gate and diagnosed from the version field changelog.",
+  "description": "JSON Schema (Draft 2020-12) for the versioned structural fingerprint of an assembled OpenAPI 3.1 contract (issue #138). The fingerprint ignores prose fields (summary, description, example/examples, externalDocs, tags, title, $schema, $id, $comment) and compares structural fields: paths, methods, operationId, parameter name/in/required/schema, status codes, response headers (case-insensitive, lowercase keys), content types (normalized media types), security requirements, and schema type/format/enum/pattern/bounds/nullable/default/additionalProperties/required/items/properties plus $ref targets, const, oneOf/anyOf/allOf/not, patternProperties, prefixItems, discriminator, xml, and retained unknown keywords. Path-item $ref targets are recorded in path_item_refs, and depth-capped subtrees retain a SHA-256 digest so hidden drift cannot compare equal. Ordering is deterministic (BTree maps and sorted arrays) so identical contracts serialize byte-identically. `fingerprint` is the format version; comparisons across versions are detected by the port gate and diagnosed from the version field changelog.",
   "type": "object",
   "required": [
     "fingerprint",
@@ -178,7 +178,7 @@
     },
     "schemaShape": {
       "type": "object",
-      "description": "Structural schema shape. Only structural keywords are retained; prose fields (description, examples, example, title, externalDocs, tags, summary) are ignored. Names, format, default, nullable, composition keywords, and retained unknown keywords are structural. Unknown keywords are kept verbatim under x-fingerprint-unsupported rather than ignored; depth-capped subtrees keep x-fingerprint-truncated-sha256.",
+      "description": "Structural schema shape. Only structural keywords are retained; prose fields (description, examples, example, title, externalDocs, tags, summary, $schema, $id, $comment) are ignored. Names, format, default, nullable, composition keywords, and retained unknown keywords are structural. Unknown keywords are kept verbatim under x-fingerprint-unsupported rather than ignored; depth-capped subtrees keep x-fingerprint-truncated-sha256.",
       "properties": {
         "$ref": {
           "type": "string",

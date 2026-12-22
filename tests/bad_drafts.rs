@@ -1180,6 +1180,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
         parameters: Vec::new(),
         request_body: Some(nasca::core::fragment::RequestBodyDraft {
             content_type: "application/json".to_owned(),
+            required: false,
             schema_ref: Some("CreateRun".to_owned()),
             properties: BTreeMap::new(),
             citation: fixture.citation("src/main.rs", "Json(body): Json<CreateRun>"),
