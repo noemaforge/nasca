@@ -115,8 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   membership-characterization proofs plus modelled cycle/backedge detection,
   expanded oracle vectors, and updated axiom audit. Added the Lean formal
   models for the #138 structural fingerprint (`formal/NascaProofs/Fingerprint.lean`,
-  mirrored in `src/core/fingerprint.rs`: determinism, prose-edit invariance,
-  rename as remove+add, structural completeness) and the #139 port gate
+  mirrored in `src/core/fingerprint.rs`: deterministic permutation-invariant
+  sorting, prose-edit invariance, anchored rename as remove+add with
+  cascade/swap reuse and ref-follows-rename suppression, structural
+  completeness, plus a production/model bridge test) and the #139 port gate
   (`formal/NascaProofs/PortGate.lean`, mirrored in `src/core/port_gate.rs`:
   zero-flag pass iff equality, rename needs both allow flags, delta
   classification conservation, missing-evidence and version-skew rules),

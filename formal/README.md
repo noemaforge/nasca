@@ -50,7 +50,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Merge.lean` | Flat canonical pointer table and `assembleSpec` — mirrors `src/core/merge.rs`. |
 | `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile` — mirrors `src/core/probe.rs`. |
 | `NascaProofs/Brief.lean` | Finite reference closure, fixed-point/membership characterization, cycle/backedge detection, checklist identity, and manifest scope — mirrors `src/core/brief.rs` and the brief cycle-marker decision. |
-| `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic fingerprinting, prose-edit invariance, schema diff/rename detection, and structural completeness — mirrors `src/core/fingerprint.rs`. |
+| `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic/permutation-invariant fingerprinting, prose-edit invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness — mirrors `src/core/fingerprint.rs`. |
 | `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, missing-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
@@ -74,7 +74,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(138 in total), including all supporting lemmas, and
+(145 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -143,8 +143,11 @@ audit or uses an axiom outside Lean's standard set.
 | Theorem | Rust behaviour |
 | --- | --- |
 | `deterministic` | The same contract yields the same fingerprint. |
+| `fingerprint_perm_invariant` / `fingerprint_operations_perm` / `fingerprint_schemas_perm` | Reordering operations and/or schemas (with unique keys) leaves the fingerprint unchanged. |
+| `sortOperations_sorted` / `sortSchemas_sorted` | Operation and schema sorting produces key-sorted output. |
+| `sortOperations_perm_invariant` / `sortSchemas_perm_invariant` | Sorting is invariant under permutation of unique-key input. |
 | `prose_edit_invariant` | A prose-only edit per the canonical structural/prose split yields an identical fingerprint. |
-| `rename_is_remove_add` | A changed schema name surfaces as a missing delta plus an added delta, never a silent pass or collapsed rename. |
+| `rename_is_remove_add` | A changed schema name surfaces as a missing delta plus an added delta, never a silent pass or collapsed rename. Anchored rename chains, cascade/swap reuse suppression, and ref-follows-rename suppression mirror the production diff. |
 | `structural_complete` | Two shapes have the same canonical fingerprint exactly when every field in the structural field list has the same value. |
 | Supporting lemmas (`fieldValue_append_other`, `map_eq_map_iff_forall_mem`, `canonicalShape_append_prose`, `canonicalOperation_proseEdit`, `canonicalSchema_proseEdit`, `map_canonicalOperation_proseEdit`, `map_canonicalSchema_proseEdit`, `hasSchemaName_true_iff`, `hasSchemaName_false_iff`, `diffOperationList_eq_nil_iff`, `diffSchemaList_eq_nil_iff`, `diffPathRefs_eq_nil_iff`, `diffFingerprints_eq_nil_iff`, `mem_diffFingerprints_of_mem_schema`) | Canonicalization, prose-invariance, schema-name membership, and diff completeness/rename-membership lemmas used to prove the guarantees above; all are audited. |
 
@@ -178,9 +181,11 @@ trust boundary:
 - finite port-brief reference closure with fixed-point fuel sufficiency and an
   exact reachability/membership characterization, cycle/backedge detection,
   exact checklist projection, and sound/complete manifest operation scope;
-- the structural-vs-prose canonical split, deterministic fingerprinting,
-  prose-edit invariance, schema rename as remove+add, and structural field
-  completeness;
+- the structural-vs-prose canonical split, deterministic/permutation-invariant
+  fingerprinting, prose-edit invariance, anchored schema rename as remove+add
+  (cascade/swap reuse and ref-follows-rename suppression), and structural field
+  completeness; the production/model bridge test checks representative
+  production `FingerprintDocument` deltas against the abstract model;
 - port-gate delta classification and allow flags, missing-evidence and
   version-skew rules, failure priority/exit mapping, and strict zero-flag
   pass iff fingerprint equality.

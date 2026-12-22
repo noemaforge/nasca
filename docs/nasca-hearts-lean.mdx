@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 138
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 145
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -71,9 +71,9 @@ Repository layout:
 | `formal/NascaProofs/Merge.lean` | Canonical pointer table, assembly, provenance and `$ref` closure. Mirrors `src/core/merge.rs`. |
 | `formal/NascaProofs/Probe.lean` | Primitive types, observed presence, verdicts and reconciliation. Mirrors `src/core/probe.rs`. |
 | `formal/NascaProofs/Brief.lean` | Port-brief reference closure/fixed point/membership, cycle/backedge detection, checklist identity, and manifest scope. Mirrors `src/core/brief.rs`. |
-| `formal/NascaProofs/Fingerprint.lean` | Structural-vs-prose split, deterministic fingerprinting, prose invariance, schema diff/rename detection, and structural completeness. Mirrors `src/core/fingerprint.rs`. |
+| `formal/NascaProofs/Fingerprint.lean` | Structural-vs-prose split, deterministic/permutation-invariant fingerprinting, prose invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness. Mirrors `src/core/fingerprint.rs`. |
 | `formal/NascaProofs/PortGate.lean` | Port-gate delta classification/allow flags, evidence and skew rules, failure priority/exit mapping, and zero-flag pass iff equality. Mirrors `src/core/port_gate.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (138 in total). |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (145 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -94,9 +94,9 @@ from a repository checkout.
 | `Merge.lean` | `src/core/merge.rs` | `PointerEntry`, `SpecElement`, `SidecarEntry`, `AssembledSpec`, `canonicalize`, `admissibleEntry`, `resolves`, `assembleSpec` | `Nasca.Merge.assemble_subset_of_verified`, `Nasca.Merge.every_spec_element_has_evidence`, `Nasca.Merge.resolved_refs_closed` |
 | `Probe.lean` | `src/core/probe.rs` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `Observation`, `ProbeState`, `ProbeOutcome`, `verdictOf`, `emitsTask`, `confirm`, `applyVerdict`, `reconcile` | `Nasca.Probe.mismatch_emits_task`, `Nasca.Probe.mismatch_not_observed`, `Nasca.Probe.confirmed_preserves_citation`, `Nasca.Probe.confirmed_no_requeue` |
 | `Brief.lean` | `src/core/brief.rs` | finite reference closure, `closureStep`/`closureFuel`, reachability, `closesCycle`, `isBackedge`, checklist identity, manifest scope | `Nasca.Brief.closure_fixed`, `Nasca.Brief.closure_membership`, `Nasca.Brief.closesCycle_eq_true_iff`, `Nasca.Brief.isBackedge_sound`, `Nasca.Brief.checklist_equals_fingerprint_view`, `Nasca.Brief.manifest_scope_sound` |
-| `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, schema rename hints | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
+| `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, anchored rename/cascade/ref suppression, permutation-invariant sorting | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.fingerprint_perm_invariant`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
 | `PortGate.lean` | `src/core/port_gate.rs` | `Flags`, `classifyDelta`, `deltasAllowed`, `evidenceMissingFails`, `skewFails`, `decideGate`, `gatePass` | `Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal`, `Nasca.PortGate.rename_needs_both_flags`, `Nasca.PortGate.every_delta_classified`, `Nasca.PortGate.missing_evidence_fails`, `Nasca.PortGate.skew_fails_by_default` |
-| `Audit.lean` | none (the axiom audit) | 138 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Audit.lean` | none (the axiom audit) | 145 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -138,10 +138,14 @@ from a repository checkout.
   detection; `checklist_equals_fingerprint_view` and the manifest-scope
   theorems prove exact checklist/scope projection.
 - **Fingerprint:** `deterministic` proves the same contract yields the same
-  fingerprint; `prose_edit_invariant` proves prose-only edits leave it
-  unchanged; `rename_is_remove_add` proves schema renames surface as
-  missing+added deltas; `structural_complete` proves every structural field
-  participates in canonical equality.
+  fingerprint; `fingerprint_perm_invariant` (with `sortOperations_sorted` /
+  `sortSchemas_sorted` and the permutation-invariance lemmas) proves reordering
+  operations/schemas leaves it unchanged; `prose_edit_invariant` proves
+  prose-only edits leave it unchanged; `rename_is_remove_add` proves anchored
+  schema renames surface as missing+added deltas with cascade/swap reuse and
+  ref-follows-rename suppression mirrored at the entity level;
+  `structural_complete` proves every structural field participates in
+  canonical equality.
 - **PortGate:** `zero_flag_pass_iff_fingerprints_equal` proves strict
   zero-flag pass iff equality; `rename_needs_both_flags` proves renames need
   both allow flags; `every_delta_classified` is delta conservation;
@@ -263,11 +267,14 @@ trust boundary:
 - `Brief`: finite reference closure, cycle/backedge detection, checklist
   identity, and manifest scope. Schema and operation names are opaque natural
   numbers; pointers, Markdown, and I/O stay in Rust.
-- `Fingerprint`: the canonical structural-vs-prose split, deterministic
-  canonicalization, schema-name diff/rename detection, prose-edit invariance,
-  and structural completeness. Field/value/name identities are opaque natural
-  numbers; raw JSON/YAML extraction, pointer spelling, normalization, hashing,
-  depth caps, and JSON Schema publication stay in Rust.
+- `Fingerprint`: the canonical structural-vs-prose split, deterministic and
+  permutation-invariant canonicalization, anchored schema-name diff/rename
+  detection (cascade/swap reuse and ref-follows-rename suppression),
+  prose-edit invariance, and structural completeness. Field/value/name
+  identities and `$ref` target lists are opaque natural numbers; raw
+  JSON/YAML extraction, pointer spelling, ref-string normalization syntax,
+  per-field delta granularity, hashing, depth caps, and JSON Schema
+  publication stay in Rust and are bridged by the production/model test.
 - `PortGate`: delta classification and relaxation flags, missing-evidence and
   version-skew rules, failure priority and exit-code mapping, and the strict
   zero-flag pass iff equality. Evidence presence is a boolean fact supplied by

@@ -112,17 +112,17 @@ def baseFp : Fingerprint := fingerprint baseContract
 def proseFp : Fingerprint := fingerprint proseEditedContract
 def addedFp : Fingerprint :=
   { baseFp with schemas := baseFp.schemas ++ [
-      { name := 2, shape := canonicalShape [(14, 8), (15, 2)] }
+      { name := 2, shape := canonicalShape [(14, 8), (15, 2)], refs := [] }
     ] }
 def missingFp : Fingerprint :=
   { baseFp with schemas := [] }
 def changedFp : Fingerprint :=
   { baseFp with schemas := [
-      { name := 1, shape := canonicalShape [(14, 9), (15, 2)] }
+      { name := 1, shape := canonicalShape [(14, 9), (15, 2)], refs := [] }
     ] }
 def renameFp : Fingerprint :=
   { baseFp with schemas := [
-      { name := 2, shape := canonicalShape [(14, 1), (15, 2), (39, 7)] }
+      { name := 2, shape := canonicalShape [(14, 1), (15, 2), (39, 7)], refs := [] }
     ] }
 
 def bothAllowFlags : Flags :=

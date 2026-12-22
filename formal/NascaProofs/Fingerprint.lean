@@ -18,18 +18,28 @@ the finite decision core those steps feed.
   canonical view `canonicalShape` keeps only structural fields in fixed order,
   dropping prose fields; a duplicate field uses its first value.
 * `Fingerprint` contains the version and canonically ordered operation/schema
-  views. `fingerprint` canonicalizes a `Contract` deterministically, and
-  `diffFingerprints` compares two fingerprints by operation key and schema
-  name. Schema renames are never collapsed: they surface as a missing delta
-  plus an added delta, with a likely-rename hint when shapes match uniquely.
+  views. `fingerprint` canonicalizes a `Contract` deterministically (including
+  permutation-invariant insertion sorting by key), and `diffFingerprints`
+  compares two fingerprints by operation key and schema name. Schema renames
+  are never collapsed: they surface as a missing delta plus an added delta,
+  with likely-rename hints from anchored rename chains. Pairing uses
+  reference-erased skeletons and reference-normalized tentative mappings;
+  chains are kept only when anchored by a genuinely removed old name and a
+  genuinely added new name. Same-name diffs are skipped only for reused names
+  in cascade/swap (`renamedAway && renamedInto`), and `$ref` changes following
+  a rename are suppressed while unanchored permutations/cycles remain drift.
 
 ## Boundary
 
 Not modelled here: raw OpenAPI JSON/YAML parsing, JSON-pointer spelling,
 canonical media-type/header normalization, SHA-256 subtree digests, the depth
 cap, version-changelog text, and published JSON Schema validation. Those are
-Rust's responsibility; this file proves what follows once the opaque
-structural/prose field split and shapes are supplied.
+Rust's responsibility. Rename anchoring, cascade/swap reuse suppression and
+ref-follows-rename suppression are mirrored at the abstract schema-entity
+level; per-field delta granularity and ref-string normalization syntax remain
+a Rust refinement exercised by the production/model bridge test. This file
+proves what follows once the opaque structural/prose field split, shapes and
+`$ref` target lists are supplied.
 -/
 
 namespace Nasca.Fingerprint
@@ -66,10 +76,12 @@ structure OperationEntry where
   shape : Shape
   deriving DecidableEq, Repr
 
-/-- A component schema before canonicalization. -/
+/-- A component schema before canonicalization. `refs` lists opaque `$ref`
+target names in traversal order. -/
 structure SchemaEntry where
   name : Nat
   shape : Shape
+  refs : List Nat
   deriving DecidableEq, Repr
 
 /-- An assembled contract supplied to the fingerprint model. -/
@@ -89,6 +101,7 @@ structure OperationView where
 structure SchemaView where
   name : Nat
   shape : List (Option Nat)
+  refs : List Nat
   deriving DecidableEq, Repr
 
 /-- Canonical fingerprint document. -/
@@ -105,29 +118,36 @@ def canonicalOperation (operation : OperationEntry) : OperationView :=
 
 /-- Canonical schema projection. -/
 def canonicalSchema (schema : SchemaEntry) : SchemaView :=
-  { name := schema.name, shape := canonicalShape schema.shape }
+  { name := schema.name, shape := canonicalShape schema.shape, refs := schema.refs }
 
-/-- Insert an operation view by ascending opaque key, preserving equal-key order. -/
-def insertOperation (operation : OperationView) : List OperationView → List OperationView
-  | [] => [operation]
+/-- Insert an item into a key-sorted list by ascending opaque key, preserving
+equal-key order. -/
+def insertByKey {α : Type} (key : α → Nat) (item : α) : List α → List α
+  | [] => [item]
   | head :: tail =>
-    if operation.key < head.key then operation :: head :: tail
-    else head :: insertOperation operation tail
+    if key item < key head then item :: head :: tail
+    else head :: insertByKey key item tail
+
+/-- Deterministic insertion sort by ascending opaque key. -/
+def sortByKey {α : Type} (key : α → Nat) (items : List α) : List α :=
+  items.foldr (fun item acc => insertByKey key item acc) []
+
+/-- A list is sorted by ascending opaque key. -/
+def SortedByKey {α : Type} (key : α → Nat) : List α → Prop
+  | [] => True
+  | head :: tail => (∀ item ∈ tail, key head ≤ key item) ∧ SortedByKey key tail
+
+/-- Keys in a list are unique (equal keys imply equal items). -/
+def KeysUnique {α : Type} (key : α → Nat) (items : List α) : Prop :=
+  ∀ a ∈ items, ∀ b ∈ items, key a = key b → a = b
 
 /-- Deterministic insertion sort of operation views by key. -/
 def sortOperations (operations : List OperationView) : List OperationView :=
-  operations.foldl (fun acc operation => insertOperation operation acc) []
-
-/-- Insert a schema view by ascending opaque name, preserving equal-name order. -/
-def insertSchema (schema : SchemaView) : List SchemaView → List SchemaView
-  | [] => [schema]
-  | head :: tail =>
-    if schema.name < head.name then schema :: head :: tail
-    else head :: insertSchema schema tail
+  sortByKey (fun operation => operation.key) operations
 
 /-- Deterministic insertion sort of schema views by name. -/
 def sortSchemas (schemas : List SchemaView) : List SchemaView :=
-  schemas.foldl (fun acc schema => insertSchema schema acc) []
+  sortByKey (fun schema => schema.name) schemas
 
 /-- Build the deterministic structural fingerprint of a contract. -/
 def fingerprint (contract : Contract) : Fingerprint :=
@@ -231,42 +251,222 @@ def diffOperationList (fromOps toOps : List OperationView) : List Delta :=
     let base := operationDiffBase fromOps toOps
     if base.isEmpty then [deltaChanged 0] else base
 
-/-- Missing schema delta with a unique-shape likely-rename hint. -/
-def missingSchemaDelta (schema : SchemaView) (added : List SchemaView) : Delta :=
+/-- Rename mapping from old schema name to new schema name, kept sorted by
+old name (mirrors the Rust `BTreeMap` order). -/
+abbrev RenameMap := List (Nat × Nat)
+
+/-- Lookup in a rename mapping. -/
+def renameGet (mapping : RenameMap) (key : Nat) : Option Nat :=
+  match mapping with
+  | [] => none
+  | (oldName, newName) :: rest =>
+    if oldName = key then some newName else renameGet rest key
+
+/-- Insert/overwrite in a sorted rename mapping. -/
+def renameInsert (key value : Nat) : RenameMap → RenameMap
+  | [] => [(key, value)]
+  | (oldName, newName) :: rest =>
+    if key = oldName then (key, value) :: rest
+    else if key < oldName then (key, value) :: (oldName, newName) :: rest
+    else (oldName, newName) :: renameInsert key value rest
+
+/-- Whether any mapping value equals `value`. -/
+def renameContainsValue (mapping : RenameMap) (value : Nat) : Bool :=
+  match mapping with
+  | [] => false
+  | (_, newName) :: rest =>
+    if newName = value then true else renameContainsValue rest value
+
+/-- First mapping entry (by old-name order) whose new name equals `value`. -/
+def findRenameByNew (mapping : RenameMap) (value : Nat) : Option (Nat × Nat) :=
+  match mapping with
+  | [] => none
+  | pair :: rest =>
+    if pair.2 = value then some pair else findRenameByNew rest value
+
+/-- Exact schema shape equality (structural body and `$ref` targets). -/
+def sameSchemaShape (a b : SchemaView) : Bool :=
+  decide (a.shape = b.shape ∧ a.refs = b.refs)
+
+/-- Reference-erased skeleton equality (all `$ref` targets replaced by 0). -/
+def sameSchemaSkeleton (a b : SchemaView) : Bool :=
+  decide (a.shape = b.shape ∧
+    a.refs.map (fun _ => 0) = b.refs.map (fun _ => 0))
+
+/-- Rewrite `$ref` targets through a rename mapping. -/
+def normalizeRefs (mapping : RenameMap) (refs : List Nat) : List Nat :=
+  refs.map fun reference =>
+    match renameGet mapping reference with
+    | some newName => newName
+    | none => reference
+
+/-- Whether normalizing the old schema's refs under the tentative mapping
+equals the new schema exactly. -/
+def normalizedSchemaMatches (mapping : RenameMap) (old new : SchemaView) : Bool :=
+  decide (old.shape = new.shape ∧ normalizeRefs mapping old.refs = new.refs)
+
+/-- Whether every aligned `$ref` change follows a rename mapping (or is
+unchanged); length mismatch is not suppressed. -/
+def refsFollowRename (mapping : RenameMap) : List Nat → List Nat → Bool
+  | [], [] => true
+  | oldRef :: oldRefs, newRef :: newRefs =>
+    (decide (oldRef = newRef) ||
+      decide (renameGet mapping oldRef = some newRef)) &&
+      refsFollowRename mapping oldRefs newRefs
+  | _, _ => false
+
+/-- Lock byte-identical same-name schemas so a cascade cannot steal them. -/
+def lockUnchangedSchemas (fromSchemas toSchemas : List SchemaView) :
+    RenameMap × List Nat :=
+  fromSchemas.foldl (fun state oldSchema =>
+    match findSchemaByName oldSchema.name toSchemas with
+    | none => state
+    | some newSchema =>
+      if sameSchemaShape oldSchema newSchema then
+        (renameInsert oldSchema.name oldSchema.name state.1,
+          oldSchema.name :: state.2)
+      else state) ([], [])
+
+structure RenameState where
+  mapping : RenameMap
+  usedNew : List Nat
+  progress : Bool
+
+/-- One pairing pass over schemas in sorted old-name order. -/
+def schemaRenamesStep (fromSchemas toSchemas : List SchemaView)
+    (state : RenameState) : RenameState :=
+  fromSchemas.foldl (fun current oldSchema =>
+    match renameGet current.mapping oldSchema.name with
+    | some _ => current
+    | none =>
+      let candidates := toSchemas.filter fun newSchema =>
+        !(current.usedNew.contains newSchema.name) &&
+        sameSchemaSkeleton oldSchema newSchema &&
+        normalizedSchemaMatches
+          (renameInsert oldSchema.name newSchema.name current.mapping)
+          oldSchema newSchema
+      match candidates with
+      | [newSchema] =>
+        { mapping := renameInsert oldSchema.name newSchema.name current.mapping,
+          usedNew := newSchema.name :: current.usedNew,
+          progress := true }
+      | _ => current) state
+
+/-- Fuel-bounded pairing passes; enough fuel reaches the fixed point. -/
+def schemaRenamesLoop (fuel : Nat) (fromSchemas toSchemas : List SchemaView)
+    (state : RenameState) : RenameState :=
+  match fuel with
+  | 0 => state
+  | fuel + 1 =>
+    let next := schemaRenamesStep fromSchemas toSchemas state
+    if next.progress then
+      schemaRenamesLoop fuel fromSchemas toSchemas { next with progress := false }
+    else next
+
+/-- Walk a rename chain from a removed start to see whether it reaches a
+genuinely added new name. -/
+def walkAnchored (fuel : Nat) (fromSchemas toSchemas : List SchemaView)
+    (mapping : RenameMap) (path : List Nat) (current : Nat) : List Nat :=
+  match fuel with
+  | 0 => []
+  | fuel + 1 =>
+    if path.contains current then []
+    else
+      match renameGet mapping current with
+      | none => []
+      | some newName =>
+        let path' := current :: path
+        if !(hasSchemaName newName fromSchemas) then path'
+        else walkAnchored fuel fromSchemas toSchemas mapping path' newName
+
+/-- Keep only rename chains anchored by a genuinely removed old name and a
+genuinely added new name; pure permutations/cycles are discarded together. -/
+def anchorRenames (fromSchemas toSchemas : List SchemaView)
+    (mapping : RenameMap) : RenameMap :=
+  let anchored := mapping.foldl (fun acc pair =>
+    let start := pair.1
+    if hasSchemaName start toSchemas then acc
+    else
+      let path := walkAnchored (mapping.length + 1) fromSchemas toSchemas
+        mapping [] start
+      path.foldl (fun acc name =>
+        if acc.contains name then acc else name :: acc) acc) []
+  mapping.filter fun pair =>
+    decide (pair.1 ≠ pair.2) && anchored.contains pair.1
+
+/-- Anchored schema rename pairing and chain pruning over sorted schema views. -/
+def schemaRenames (fromSchemas toSchemas : List SchemaView) : RenameMap :=
+  let fromSorted := sortSchemas fromSchemas
+  let toSorted := sortSchemas toSchemas
+  let locked := lockUnchangedSchemas fromSorted toSorted
+  let state := schemaRenamesLoop (fromSorted.length + 1) fromSorted toSorted
+    { mapping := locked.1, usedNew := locked.2, progress := false }
+  anchorRenames fromSorted toSorted state.mapping
+
+/-- Likely-rename hint for a removed schema name from the anchored mapping. -/
+def hintForRemoved (mapping : RenameMap) (oldName : Nat) : Option LikelyRename :=
+  match renameGet mapping oldName with
+  | none => none
+  | some newName => some { fromName := oldName, toName := newName }
+
+/-- Likely-rename hint for an added schema name from the anchored mapping. -/
+def hintForAdded (mapping : RenameMap) (newName : Nat) : Option LikelyRename :=
+  match findRenameByNew mapping newName with
+  | none => none
+  | some pair => some { fromName := pair.1, toName := pair.2 }
+
+/-- Missing schema delta with an anchored likely-rename hint. -/
+def missingSchemaDelta (mapping : RenameMap) (schema : SchemaView) : Delta :=
   { deltaClass := .missing,
     target := schema.name,
-    likelyRename := (uniqueMatch schema.shape added).map fun newName =>
-      { fromName := schema.name, toName := newName } }
+    likelyRename := hintForRemoved mapping schema.name }
 
-/-- Added schema delta with a unique-shape likely-rename hint. -/
-def addedSchemaDelta (schema : SchemaView) (removed : List SchemaView) : Delta :=
+/-- Added schema delta with an anchored likely-rename hint. -/
+def addedSchemaDelta (mapping : RenameMap) (schema : SchemaView) : Delta :=
   { deltaClass := .added,
     target := schema.name,
-    likelyRename := (uniqueMatch schema.shape removed).map fun oldName =>
-      { fromName := oldName, toName := schema.name } }
+    likelyRename := hintForAdded mapping schema.name }
 
-/-- Unfiltered schema diff body. -/
-def schemaDiffBase (fromSchemas toSchemas : List SchemaView) : List Delta :=
+/-- Same-name diff is skipped only when the old name moved away and the new
+name was reused by another old schema (cascade/swap reuse). -/
+def skipSameNameDiff (mapping : RenameMap) (name : Nat) : Bool :=
+  let renamedAway :=
+    match renameGet mapping name with
+    | none => false
+    | some newName => decide (newName ≠ name)
+  renamedAway && renameContainsValue mapping name
+
+/-- Whether a same-name schema pair has a structural difference that is not
+just `$ref` changes following a rename. -/
+def schemaChanged (mapping : RenameMap) (oldSchema newSchema : SchemaView) : Bool :=
+  decide (oldSchema.shape ≠ newSchema.shape) ||
+    !(refsFollowRename mapping oldSchema.refs newSchema.refs)
+
+/-- Unfiltered schema diff body using anchored renames and ref suppression. -/
+def schemaDiffBase (mapping : RenameMap)
+    (fromSchemas toSchemas : List SchemaView) : List Delta :=
   let removed :=
     fromSchemas.filter (fun schema => !hasSchemaName schema.name toSchemas)
   let added :=
     toSchemas.filter (fun schema => !hasSchemaName schema.name fromSchemas)
-  let missingDeltas := removed.map (fun schema => missingSchemaDelta schema added)
-  let addedDeltas := added.map (fun schema => addedSchemaDelta schema removed)
+  let missingDeltas := removed.map (fun schema => missingSchemaDelta mapping schema)
+  let addedDeltas := added.map (fun schema => addedSchemaDelta mapping schema)
   let changedDeltas :=
-    (fromSchemas.filter (fun schema =>
-      match findSchemaByName schema.name toSchemas with
+    (fromSchemas.filter (fun oldSchema =>
+      match findSchemaByName oldSchema.name toSchemas with
       | none => false
-      | some candidate => decide (candidate.shape ≠ schema.shape))).map
+      | some newSchema =>
+        if skipSameNameDiff mapping oldSchema.name then false
+        else schemaChanged mapping oldSchema newSchema)).map
       (fun schema => deltaChanged schema.name)
   missingDeltas ++ addedDeltas ++ changedDeltas
 
-/-- Schema diff: missing and added schema names are never collapsed into a
-rename; matching shapes attach a likely-rename hint. -/
-def diffSchemaList (fromSchemas toSchemas : List SchemaView) : List Delta :=
+/-- Schema diff: anchored missing/added pairs and same-name changed deltas. -/
+def diffSchemaList (mapping : RenameMap)
+    (fromSchemas toSchemas : List SchemaView) : List Delta :=
   if fromSchemas = toSchemas then []
   else
-    let base := schemaDiffBase fromSchemas toSchemas
+    let base := schemaDiffBase mapping fromSchemas toSchemas
     if base.isEmpty then [deltaChanged 0] else base
 
 /-- Path-item-reference shape diff. -/
@@ -276,8 +476,9 @@ def diffPathRefs (fromRefs toRefs : List (Option Nat)) : List Delta :=
 
 /-- Diff two fingerprints deterministically into classified deltas. -/
 def diffFingerprints (fromDoc toDoc : Fingerprint) : List Delta :=
+  let renames := schemaRenames fromDoc.schemas toDoc.schemas
   diffOperationList fromDoc.operations toDoc.operations ++
-    diffSchemaList fromDoc.schemas toDoc.schemas ++
+    diffSchemaList renames fromDoc.schemas toDoc.schemas ++
     diffPathRefs fromDoc.pathItemRefs toDoc.pathItemRefs
 
 /-! ## Supporting lemmas -/
@@ -414,30 +615,32 @@ theorem diffOperationList_eq_nil_iff (fromOps toOps : List OperationView) :
     · intro heq
       exact absurd heq h
 
-private theorem diffSchemaList_ne_nil (fromSchemas toSchemas : List SchemaView)
+private theorem diffSchemaList_ne_nil (mapping : RenameMap)
+    (fromSchemas toSchemas : List SchemaView)
     (hne : fromSchemas ≠ toSchemas) :
-    diffSchemaList fromSchemas toSchemas ≠ [] := by
+    diffSchemaList mapping fromSchemas toSchemas ≠ [] := by
   unfold diffSchemaList
   by_cases h : fromSchemas = toSchemas
   · exact absurd h hne
   · simp only [h, ite_false]
-    by_cases hbase : (schemaDiffBase fromSchemas toSchemas).isEmpty = true
+    by_cases hbase : (schemaDiffBase mapping fromSchemas toSchemas).isEmpty = true
     · simp [hbase]
-    · have hfalse : (schemaDiffBase fromSchemas toSchemas).isEmpty = false := by
-        cases hb : (schemaDiffBase fromSchemas toSchemas).isEmpty <;> simp_all
+    · have hfalse : (schemaDiffBase mapping fromSchemas toSchemas).isEmpty = false := by
+        cases hb : (schemaDiffBase mapping fromSchemas toSchemas).isEmpty <;> simp_all
       simp only [hfalse, Bool.false_eq_true, ite_false]
       intro hnil
       rw [hnil] at hfalse
       simp at hfalse
 
 /-- Schema diff is empty exactly when the schema lists are equal. -/
-theorem diffSchemaList_eq_nil_iff (fromSchemas toSchemas : List SchemaView) :
-    diffSchemaList fromSchemas toSchemas = [] ↔ fromSchemas = toSchemas := by
+theorem diffSchemaList_eq_nil_iff (mapping : RenameMap)
+    (fromSchemas toSchemas : List SchemaView) :
+    diffSchemaList mapping fromSchemas toSchemas = [] ↔ fromSchemas = toSchemas := by
   by_cases h : fromSchemas = toSchemas
   · simp [diffSchemaList, h]
   · constructor
     · intro hnil
-      exact absurd hnil (diffSchemaList_ne_nil fromSchemas toSchemas h)
+      exact absurd hnil (diffSchemaList_ne_nil mapping fromSchemas toSchemas h)
     · intro heq
       exact absurd heq h
 
@@ -464,11 +667,259 @@ theorem diffFingerprints_eq_nil_iff (fromDoc toDoc : Fingerprint) :
     exact ⟨⟨h.1, h.2.1⟩, h.2.2⟩
 
 /-- A delta in the schema diff is also a delta in the full fingerprint diff. -/
-theorem mem_diffFingerprints_of_mem_schema (fromDoc toDoc : Fingerprint) (delta : Delta)
-    (hmem : delta ∈ diffSchemaList fromDoc.schemas toDoc.schemas) :
+theorem mem_diffFingerprints_of_mem_schema (fromDoc toDoc : Fingerprint)
+    (delta : Delta)
+    (hmem : delta ∈ diffSchemaList (schemaRenames fromDoc.schemas toDoc.schemas)
+      fromDoc.schemas toDoc.schemas) :
     delta ∈ diffFingerprints fromDoc toDoc := by
   unfold diffFingerprints
   simp [List.mem_append, hmem]
+
+private theorem mem_insertByKey {α : Type} (key : α → Nat) (item x : α)
+    (items : List α) :
+    x ∈ insertByKey key item items ↔ x = item ∨ x ∈ items := by
+  induction items with
+  | nil => simp [insertByKey]
+  | cons head tail ih =>
+    unfold insertByKey
+    by_cases h : key item < key head
+    · simp [h]
+    · simp [h, ih, or_left_comm]
+
+private theorem insertByKey_sorted {α : Type} (key : α → Nat) (item : α) :
+    ∀ (items : List α), SortedByKey key items →
+      SortedByKey key (insertByKey key item items) := by
+  intro items
+  induction items with
+  | nil =>
+    intro _
+    simp [insertByKey, SortedByKey]
+  | cons head tail ih =>
+    intro hsorted
+    rcases hsorted with ⟨hhead, htailSorted⟩
+    unfold insertByKey
+    by_cases h : key item < key head
+    · simp only [h, ite_true]
+      unfold SortedByKey
+      constructor
+      · intro y hy
+        rcases List.mem_cons.mp hy with hyEq | hyTail
+        · subst hyEq
+          exact Nat.le_of_lt h
+        · exact Nat.le_trans (Nat.le_of_lt h) (hhead y hyTail)
+      · exact ⟨hhead, htailSorted⟩
+    · simp only [h, ite_false]
+      unfold SortedByKey
+      constructor
+      · intro y hy
+        rcases (mem_insertByKey key item y tail).mp hy with hyEq | hyTail
+        · rw [hyEq]
+          have : key head ≤ key item := by omega
+          exact this
+        · exact hhead y hyTail
+      · exact ih htailSorted
+
+private theorem sortByKey_sorted {α : Type} (key : α → Nat) :
+    ∀ items : List α, SortedByKey key (sortByKey key items) := by
+  intro items
+  induction items with
+  | nil => simp [sortByKey, SortedByKey]
+  | cons item rest ih =>
+    simp only [sortByKey, List.foldr_cons]
+    exact insertByKey_sorted key item (sortByKey key rest) ih
+
+private theorem perm_insertByKey {α : Type} (key : α → Nat) (item : α) :
+    ∀ items : List α, List.Perm (item :: items) (insertByKey key item items) := by
+  intro items
+  induction items with
+  | nil => simp [insertByKey]
+  | cons head tail ih =>
+    unfold insertByKey
+    by_cases h : key item < key head
+    · simp [h]
+    · simp only [h, ite_false]
+      have hswap : List.Perm (item :: head :: tail) (head :: item :: tail) :=
+        List.Perm.swap head item tail
+      have hcons : List.Perm (head :: item :: tail)
+          (head :: insertByKey key item tail) :=
+        List.Perm.cons head ih
+      exact List.Perm.trans hswap hcons
+
+private theorem perm_sortByKey {α : Type} (key : α → Nat) :
+    ∀ items : List α, List.Perm items (sortByKey key items) := by
+  intro items
+  induction items with
+  | nil => exact List.Perm.nil
+  | cons item rest ih =>
+    simp only [sortByKey, List.foldr_cons]
+    exact List.Perm.trans (List.Perm.cons item ih)
+      (perm_insertByKey key item (sortByKey key rest))
+
+private theorem keysUnique_of_perm {α : Type} (key : α → Nat)
+    {xs ys : List α} (hperm : List.Perm xs ys)
+    (hunique : KeysUnique key xs) : KeysUnique key ys := by
+  intro a ha b hb hk
+  exact hunique a ((hperm.mem_iff).mpr ha) b ((hperm.mem_iff).mpr hb) hk
+
+private theorem keysUnique_sortByKey {α : Type} (key : α → Nat)
+    {items : List α} (hunique : KeysUnique key items) :
+    KeysUnique key (sortByKey key items) :=
+  keysUnique_of_perm key (perm_sortByKey key items) hunique
+
+private theorem sorted_perm_eq {α : Type} (key : α → Nat) :
+    ∀ (xs ys : List α), SortedByKey key xs → SortedByKey key ys →
+      KeysUnique key xs → List.Perm xs ys → xs = ys := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro ys _ _ _ hperm
+    have hlen := hperm.length_eq
+    cases ys with
+    | nil => rfl
+    | cons y ys => simp at hlen
+  | cons x xs ih =>
+    intro ys hxsSorted hysSorted hunique hperm
+    cases ys with
+    | nil =>
+      have hlen := hperm.length_eq
+      simp at hlen
+    | cons y ys =>
+      rcases hxsSorted with ⟨hxHead, hxsTail⟩
+      rcases hysSorted with ⟨hyHead, hysTail⟩
+      have hxMem : x ∈ y :: ys := (hperm.mem_iff).mp (by simp)
+      have hyMem : y ∈ x :: xs := (hperm.symm.mem_iff).mp (by simp)
+      have hxy : x = y := by
+        by_cases heq : x = y
+        · exact heq
+        · rcases List.mem_cons.mp hxMem with hxEq | hxTail
+          · exact absurd hxEq heq
+          · rcases List.mem_cons.mp hyMem with hyEq | hyTail
+            · exact absurd hyEq.symm heq
+            · have hle1 : key y ≤ key x := hyHead x hxTail
+              have hle2 : key x ≤ key y := hxHead y hyTail
+              have hkey : key x = key y := Nat.le_antisymm hle2 hle1
+              exact absurd
+                (hunique x List.mem_cons_self y
+                  (List.mem_cons_of_mem x hyTail) hkey) heq
+      cases hxy
+      have htailPerm : List.Perm xs ys := List.Perm.cons_inv hperm
+      have huniqueTail : KeysUnique key xs := by
+        intro a ha b hb hk
+        exact hunique a (List.mem_cons_of_mem x ha) b
+          (List.mem_cons_of_mem x hb) hk
+      have htailEq := ih ys hxsTail hysTail huniqueTail htailPerm
+      rw [htailEq]
+
+private theorem sortByKey_eq_of_perm {α : Type} (key : α → Nat)
+    {xs ys : List α} (hperm : List.Perm xs ys)
+    (hunique : KeysUnique key xs) :
+    sortByKey key xs = sortByKey key ys := by
+  apply sorted_perm_eq key (sortByKey key xs) (sortByKey key ys)
+  · exact sortByKey_sorted key xs
+  · exact sortByKey_sorted key ys
+  · exact keysUnique_sortByKey key hunique
+  · exact List.Perm.trans (perm_sortByKey key xs).symm
+      (List.Perm.trans hperm (perm_sortByKey key ys))
+
+private theorem keysUnique_map_canonicalOperation {operations : List OperationEntry}
+    (hunique : KeysUnique (fun operation : OperationEntry => operation.key) operations) :
+    KeysUnique (fun view : OperationView => view.key)
+      (operations.map canonicalOperation) := by
+  intro a ha b hb hk
+  rcases List.mem_map.mp ha with ⟨a0, ha0, rfl⟩
+  rcases List.mem_map.mp hb with ⟨b0, hb0, rfl⟩
+  have hEq : a0 = b0 := hunique a0 ha0 b0 hb0 hk
+  subst hEq
+  rfl
+
+private theorem keysUnique_map_canonicalSchema {schemas : List SchemaEntry}
+    (hunique : KeysUnique (fun schema : SchemaEntry => schema.name) schemas) :
+    KeysUnique (fun view : SchemaView => view.name)
+      (schemas.map canonicalSchema) := by
+  intro a ha b hb hk
+  rcases List.mem_map.mp ha with ⟨a0, ha0, rfl⟩
+  rcases List.mem_map.mp hb with ⟨b0, hb0, rfl⟩
+  have hEq : a0 = b0 := hunique a0 ha0 b0 hb0 hk
+  subst hEq
+  rfl
+
+/-- `sortOperations` output is sorted by key. -/
+theorem sortOperations_sorted (operations : List OperationView) :
+    SortedByKey (fun operation => operation.key) (sortOperations operations) :=
+  sortByKey_sorted (fun operation => operation.key) operations
+
+/-- `sortSchemas` output is sorted by name. -/
+theorem sortSchemas_sorted (schemas : List SchemaView) :
+    SortedByKey (fun schema => schema.name) (sortSchemas schemas) :=
+  sortByKey_sorted (fun schema => schema.name) schemas
+
+/-- Sorting operation views is invariant under permutation of unique-key input. -/
+theorem sortOperations_perm_invariant {left right : List OperationView}
+    (hperm : List.Perm left right)
+    (hunique : KeysUnique (fun operation => operation.key) left) :
+    sortOperations left = sortOperations right := by
+  unfold sortOperations
+  exact sortByKey_eq_of_perm (fun operation => operation.key) hperm hunique
+
+/-- Sorting schema views is invariant under permutation of unique-name input. -/
+theorem sortSchemas_perm_invariant {left right : List SchemaView}
+    (hperm : List.Perm left right)
+    (hunique : KeysUnique (fun schema => schema.name) left) :
+    sortSchemas left = sortSchemas right := by
+  unfold sortSchemas
+  exact sortByKey_eq_of_perm (fun schema => schema.name) hperm hunique
+
+/-- Reordering a contract's operations does not change its fingerprint. -/
+theorem fingerprint_operations_perm (contract : Contract)
+    (operations : List OperationEntry)
+    (hperm : List.Perm contract.operations operations)
+    (hunique : KeysUnique (fun operation : OperationEntry => operation.key)
+      contract.operations) :
+    fingerprint { contract with operations := operations } = fingerprint contract := by
+  have hmapPerm : List.Perm (contract.operations.map canonicalOperation)
+      (operations.map canonicalOperation) := hperm.map canonicalOperation
+  have huniqueMapped := keysUnique_map_canonicalOperation hunique
+  have hsort := sortOperations_perm_invariant hmapPerm huniqueMapped
+  unfold fingerprint
+  simp only
+  rw [hsort]
+
+/-- Reordering a contract's schemas does not change its fingerprint. -/
+theorem fingerprint_schemas_perm (contract : Contract)
+    (schemas : List SchemaEntry)
+    (hperm : List.Perm contract.schemas schemas)
+    (hunique : KeysUnique (fun schema : SchemaEntry => schema.name)
+      contract.schemas) :
+    fingerprint { contract with schemas := schemas } = fingerprint contract := by
+  have hmapPerm : List.Perm (contract.schemas.map canonicalSchema)
+      (schemas.map canonicalSchema) := hperm.map canonicalSchema
+  have huniqueMapped := keysUnique_map_canonicalSchema hunique
+  have hsort := sortSchemas_perm_invariant hmapPerm huniqueMapped
+  unfold fingerprint
+  simp only
+  rw [hsort]
+
+/-- Reordering operations and schemas (with unique keys) leaves the fingerprint
+unchanged. -/
+theorem fingerprint_perm_invariant (fromContract toContract : Contract)
+    (hops : List.Perm fromContract.operations toContract.operations)
+    (hschemas : List.Perm fromContract.schemas toContract.schemas)
+    (hpath : fromContract.pathItemRefs = toContract.pathItemRefs)
+    (huniqueOps : KeysUnique (fun operation : OperationEntry => operation.key)
+      fromContract.operations)
+    (huniqueSchemas : KeysUnique (fun schema : SchemaEntry => schema.name)
+      fromContract.schemas) :
+    fingerprint fromContract = fingerprint toContract := by
+  unfold fingerprint
+  have hsortOps : sortOperations (toContract.operations.map canonicalOperation) =
+      sortOperations (fromContract.operations.map canonicalOperation) := by
+    exact (sortOperations_perm_invariant (hops.map canonicalOperation)
+      (keysUnique_map_canonicalOperation huniqueOps)).symm
+  have hsortSchemas : sortSchemas (toContract.schemas.map canonicalSchema) =
+      sortSchemas (fromContract.schemas.map canonicalSchema) := by
+    exact (sortSchemas_perm_invariant (hschemas.map canonicalSchema)
+      (keysUnique_map_canonicalSchema huniqueSchemas)).symm
+  rw [hsortOps, hsortSchemas, hpath]
 
 /-! ## Public theorems -/
 
@@ -511,6 +962,7 @@ theorem rename_is_remove_add (fromDoc toDoc : Fingerprint) (oldName newName : Na
   have hNewNotInFrom : hasSchemaName newSchema.name fromDoc.schemas = false := by
     rw [hNewName]
     exact hNewAbsent
+  let mapping := schemaRenames fromDoc.schemas toDoc.schemas
   let removed := fromDoc.schemas.filter (fun schema => !hasSchemaName schema.name toDoc.schemas)
   let added := toDoc.schemas.filter (fun schema => !hasSchemaName schema.name fromDoc.schemas)
   have hOldRemoved : oldSchema ∈ removed := by
@@ -519,46 +971,52 @@ theorem rename_is_remove_add (fromDoc toDoc : Fingerprint) (oldName newName : Na
   have hNewAdded : newSchema ∈ added := by
     refine List.mem_filter.mpr ⟨hNewMem, ?_⟩
     simp [hNewNotInFrom]
-  have hOldBase : missingSchemaDelta oldSchema added ∈ schemaDiffBase fromDoc.schemas toDoc.schemas := by
+  have hOldBase : missingSchemaDelta mapping oldSchema ∈
+      schemaDiffBase mapping fromDoc.schemas toDoc.schemas := by
     unfold schemaDiffBase
     simp only [List.mem_append]
     refine Or.inl (Or.inl ?_)
     exact List.mem_map.mpr ⟨oldSchema, by simpa [removed] using hOldRemoved, rfl⟩
-  have hNewBase : addedSchemaDelta newSchema removed ∈ schemaDiffBase fromDoc.schemas toDoc.schemas := by
+  have hNewBase : addedSchemaDelta mapping newSchema ∈
+      schemaDiffBase mapping fromDoc.schemas toDoc.schemas := by
     unfold schemaDiffBase
     simp only [List.mem_append]
     refine Or.inl (Or.inr ?_)
     exact List.mem_map.mpr ⟨newSchema, by simpa [added] using hNewAdded, rfl⟩
-  have hBaseNonempty : schemaDiffBase fromDoc.schemas toDoc.schemas ≠ [] := by
+  have hBaseNonempty : schemaDiffBase mapping fromDoc.schemas toDoc.schemas ≠ [] := by
     intro hnil
     have := hOldBase
     rw [hnil] at this
     cases this
-  have hBaseFalse : (schemaDiffBase fromDoc.schemas toDoc.schemas).isEmpty = false := by
-    cases hb : (schemaDiffBase fromDoc.schemas toDoc.schemas).isEmpty
+  have hBaseFalse : (schemaDiffBase mapping fromDoc.schemas toDoc.schemas).isEmpty = false := by
+    cases hb : (schemaDiffBase mapping fromDoc.schemas toDoc.schemas).isEmpty
     · rfl
     · exfalso
       apply hBaseNonempty
       simpa using hb
-  have hDiffSchemas : diffSchemaList fromDoc.schemas toDoc.schemas =
-      schemaDiffBase fromDoc.schemas toDoc.schemas := by
+  have hDiffSchemas : diffSchemaList mapping fromDoc.schemas toDoc.schemas =
+      schemaDiffBase mapping fromDoc.schemas toDoc.schemas := by
     unfold diffSchemaList
     by_cases h : fromDoc.schemas = toDoc.schemas
     · exact absurd h hne
     · simp [h, hBaseFalse]
-  have hOldFinal : missingSchemaDelta oldSchema added ∈ diffFingerprints fromDoc toDoc := by
-    apply mem_diffFingerprints_of_mem_schema
+  have hOldFinal : missingSchemaDelta mapping oldSchema ∈ diffFingerprints fromDoc toDoc := by
+    apply mem_diffFingerprints_of_mem_schema fromDoc toDoc
+    change missingSchemaDelta mapping oldSchema ∈
+      diffSchemaList mapping fromDoc.schemas toDoc.schemas
     rw [hDiffSchemas]
     exact hOldBase
-  have hNewFinal : addedSchemaDelta newSchema removed ∈ diffFingerprints fromDoc toDoc := by
-    apply mem_diffFingerprints_of_mem_schema
+  have hNewFinal : addedSchemaDelta mapping newSchema ∈ diffFingerprints fromDoc toDoc := by
+    apply mem_diffFingerprints_of_mem_schema fromDoc toDoc
+    change addedSchemaDelta mapping newSchema ∈
+      diffSchemaList mapping fromDoc.schemas toDoc.schemas
     rw [hDiffSchemas]
     exact hNewBase
   constructor
-  · refine ⟨missingSchemaDelta oldSchema added, hOldFinal, ?_, ?_⟩
+  · refine ⟨missingSchemaDelta mapping oldSchema, hOldFinal, ?_, ?_⟩
     · simp [missingSchemaDelta]
     · exact hOldName
-  · refine ⟨addedSchemaDelta newSchema removed, hNewFinal, ?_, ?_⟩
+  · refine ⟨addedSchemaDelta mapping newSchema, hNewFinal, ?_, ?_⟩
     · simp [addedSchemaDelta]
     · exact hNewName
 

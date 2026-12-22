@@ -94,8 +94,10 @@ T2.7 decoder must map:
   `manifestContains`, `closesCycle`, and `isBackedge`.
 - **Fingerprint**: `isStructuralField` / `isProseField` (field ids 0..50),
   `fieldValue`, `canonicalShape`, `fingerprint` (ordering and prose-edit
-  invariance), and `diffFingerprints` (prose-only, rename with/without hints,
-  added/missing/changed schemas and operations, path-item-refs, ordering).
+  invariance), and `diffFingerprints` (prose-only, anchored rename with/without
+  hints, cascade A->B/B->C, self-referential rename, swap/reuse/unanchored
+  permutation, ref-follows-rename suppression, added/missing/changed schemas
+  and operations, path-item-refs, ordering).
 - **PortGate**: `classifyDelta` (3 classes x 4 allow-flag combos),
   `evidenceMissingFails` (4 booleans), `skewAccepted` / `skewFails`
   (4 accept-skew options x 5 version pairs), `deltasAllowed` (6 delta lists x

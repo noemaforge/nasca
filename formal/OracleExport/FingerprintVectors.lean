@@ -8,8 +8,10 @@
 * `fingerprint` on base contracts, reordered input operations/schemas, and
   prose-only edits (prose invariance).
 * `diffFingerprints` on equal/prose-only pairs, schema renames (with and
-  without likely-rename hints), changed/added/missing schemas and operations,
-  path-item-ref changes, and ordering-only fallback deltas.
+  without likely-rename hints), cascade A->B/B->C, self-referential rename,
+  swap/reuse/unanchored permutation, `$ref`-follows-rename suppression,
+  changed/added/missing schemas and operations, path-item-ref changes, and
+  ordering-only fallback deltas.
 -/
 import NascaProofs.Fingerprint
 import OracleExport.Gen
@@ -24,11 +26,18 @@ def shapeJson (shape : Shape) : Json :=
 def optionNatListJson (values : List (Option Nat)) : Json :=
   arr (values.map optNatJson)
 
+def natListJson (values : List Nat) : Json :=
+  arr (values.map toJson)
+
 def operationEntryJson (operation : OperationEntry) : Json :=
   Json.mkObj [("key", toJson operation.key), ("shape", shapeJson operation.shape)]
 
 def schemaEntryJson (schema : SchemaEntry) : Json :=
-  Json.mkObj [("name", toJson schema.name), ("shape", shapeJson schema.shape)]
+  Json.mkObj [
+    ("name", toJson schema.name),
+    ("shape", shapeJson schema.shape),
+    ("refs", natListJson schema.refs)
+  ]
 
 def contractJson (contract : Contract) : Json :=
   Json.mkObj [
@@ -41,7 +50,11 @@ def operationViewJson (operation : OperationView) : Json :=
   Json.mkObj [("key", toJson operation.key), ("shape", optionNatListJson operation.shape)]
 
 def schemaViewJson (schema : SchemaView) : Json :=
-  Json.mkObj [("name", toJson schema.name), ("shape", optionNatListJson schema.shape)]
+  Json.mkObj [
+    ("name", toJson schema.name),
+    ("shape", optionNatListJson schema.shape),
+    ("refs", natListJson schema.refs)
+  ]
 
 def fingerprintJson (document : Fingerprint) : Json :=
   Json.mkObj [
@@ -84,7 +97,7 @@ def baseContract : Contract :=
       { key := 10, shape := [(14, 1), (15, 2), (40, 8)] }
     ],
     schemas := [
-      { name := 1, shape := [(14, 1), (15, 2), (39, 7)] }
+      { name := 1, shape := [(14, 1), (15, 2), (39, 7)], refs := [] }
     ],
     pathItemRefs := [(0, 1)] }
 
@@ -98,22 +111,15 @@ def proseEditedContract : Contract :=
 
 def schemaShape (fields : Shape) : List (Option Nat) := canonicalShape fields
 
-def fpWithSchemas (schemas : List SchemaView) : Fingerprint :=
-  { fingerprint baseContract with schemas := schemas }
+def mkView (name : Nat) (fields : Shape) (refs : List Nat) : SchemaView :=
+  { name := name, shape := schemaShape fields, refs := refs }
 
 def baseFp : Fingerprint := fingerprint baseContract
 
-def schemaOne : SchemaView :=
-  { name := 1, shape := schemaShape [(14, 1), (15, 2), (39, 7)] }
-
-def schemaOneChanged : SchemaView :=
-  { name := 1, shape := schemaShape [(14, 9), (15, 2), (39, 7)] }
-
-def schemaTwoSame : SchemaView :=
-  { name := 2, shape := schemaShape [(14, 1), (15, 2), (39, 7)] }
-
-def schemaTwoOther : SchemaView :=
-  { name := 2, shape := schemaShape [(14, 8), (15, 2), (39, 7)] }
+def schemaOne : SchemaView := mkView 1 [(14, 1), (15, 2), (39, 7)] []
+def schemaOneChanged : SchemaView := mkView 1 [(14, 9), (15, 2), (39, 7)] []
+def schemaTwoSame : SchemaView := mkView 2 [(14, 1), (15, 2), (39, 7)] []
+def schemaTwoOther : SchemaView := mkView 2 [(14, 8), (15, 2), (39, 7)] []
 
 def renameFp : Fingerprint :=
   { baseFp with schemas := [schemaTwoSame] }
@@ -124,7 +130,7 @@ def renameChangedShapeFp : Fingerprint :=
 def twoAddedSameShapeFp : Fingerprint :=
   { baseFp with schemas := [
       schemaTwoSame,
-      { name := 3, shape := schemaOne.shape }
+      { name := 3, shape := schemaOne.shape, refs := [] }
     ] }
 
 def addedFp : Fingerprint :=
@@ -136,10 +142,71 @@ def missingFp : Fingerprint :=
 def changedFp : Fingerprint :=
   { baseFp with schemas := [schemaOneChanged] }
 
+def selfRefRenameFrom : Fingerprint :=
+  { baseFp with schemas := [mkView 1 [(14, 1)] [1]] }
+def selfRefRenameTo : Fingerprint :=
+  { baseFp with schemas := [mkView 2 [(14, 1)] [2]] }
+
+def cascadeFrom : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 1)] [2],
+      mkView 2 [(14, 2)] []
+    ] }
+def cascadeTo : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 2 [(14, 1)] [3],
+      mkView 3 [(14, 2)] []
+    ] }
+
+def swapFrom : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 1)] [],
+      mkView 2 [(14, 2)] []
+    ] }
+def swapTo : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 2)] [],
+      mkView 2 [(14, 1)] []
+    ] }
+
+def reuseFrom : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 1)] [],
+      mkView 2 [(14, 2)] []
+    ] }
+def reuseTo : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 9)] [],
+      mkView 3 [(14, 2)] []
+    ] }
+
+def refFollowsRenameFrom : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 1)] [],
+      mkView 2 [(14, 7)] [1]
+    ] }
+def refFollowsRenameTo : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 3 [(14, 1)] [],
+      mkView 2 [(14, 7)] [3]
+    ] }
+
+def refSwapFrom : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 1)] [],
+      mkView 2 [(14, 2)] [],
+      mkView 4 [(14, 7)] [1]
+    ] }
+def refSwapTo : Fingerprint :=
+  { baseFp with schemas := [
+      mkView 1 [(14, 2)] [],
+      mkView 2 [(14, 1)] [],
+      mkView 4 [(14, 7)] [2]
+    ] }
+
 def operationAddedFp : Fingerprint :=
   { baseFp with operations := baseFp.operations ++ [
-      { key := 30, shape := schemaShape [(14, 3)]
-      }
+      { key := 30, shape := schemaShape [(14, 3)] }
     ] }
 
 def operationMissingFp : Fingerprint :=
@@ -164,6 +231,12 @@ def diffCases : List (Fingerprint × Fingerprint) := [
   (baseFp, renameFp),
   (baseFp, renameChangedShapeFp),
   (baseFp, twoAddedSameShapeFp),
+  (selfRefRenameFrom, selfRefRenameTo),
+  (cascadeFrom, cascadeTo),
+  (swapFrom, swapTo),
+  (reuseFrom, reuseTo),
+  (refFollowsRenameFrom, refFollowsRenameTo),
+  (refSwapFrom, refSwapTo),
   (baseFp, addedFp),
   (baseFp, missingFp),
   (baseFp, changedFp),
@@ -188,11 +261,11 @@ def vectors : Vectors := {
   leanFile := "Fingerprint"
   notes := [
     encodingNote,
-    "Shape is [[fieldId, valueId]]; Option Nat is null or a Nat; Fingerprint is {\"version\": Nat, \"operations\": [{\"key\": Nat, \"shape\": [Option Nat]}], \"schemas\": [{\"name\": Nat, \"shape\": [Option Nat]}], \"pathItemRefs\": [Option Nat]}.",
+    "Shape is [[fieldId, valueId]]; Option Nat is null or a Nat; Fingerprint is {\"version\": Nat, \"operations\": [{\"key\": Nat, \"shape\": [Option Nat]}], \"schemas\": [{\"name\": Nat, \"shape\": [Option Nat], \"refs\": [Nat]}], \"pathItemRefs\": [Option Nat]}.",
     "Delta is {\"deltaClass\": \"added\"|\"missing\"|\"changed\", \"target\": Nat, \"likelyRename\": null or {\"fromName\": Nat, \"toName\": Nat}}.",
     "Field ids 0..38 are structural, 39..48 are prose, and ids outside both ranges are ignored by canonicalShape.",
-    "fingerprint inputs are Contracts: {\"operations\": [{\"key\": Nat, \"shape\": Shape}], \"schemas\": [{\"name\": Nat, \"shape\": Shape}], \"pathItemRefs\": Shape}.",
-    "diffFingerprints inputs are {\"from\": Fingerprint, \"to\": Fingerprint}; rename cases surface as a missing delta plus an added delta with likely-rename hints when shapes match uniquely, and prose-only edits produce an empty diff."
+    "fingerprint inputs are Contracts: {\"operations\": [{\"key\": Nat, \"shape\": Shape}], \"schemas\": [{\"name\": Nat, \"shape\": Shape, \"refs\": [Nat]}], \"pathItemRefs\": Shape}.",
+    "diffFingerprints inputs are {\"from\": Fingerprint, \"to\": Fingerprint}; schema renames use anchored chains with ref-normalized pairing, cascade/swap reuse suppression, and ref-follows-rename suppression; prose-only edits produce an empty diff."
   ]
   fns := [
     { lean := "isStructuralField", rust := "model_is_structural_field",

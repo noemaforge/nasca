@@ -643,11 +643,16 @@ mod tests {
         }
     }
 
+    fn parse_u64_list(value: &Value, what: &str) -> Vec<u64> {
+        parse_vec(value, what, |item| expect_u64(item, what))
+    }
+
     fn parse_model_schema(value: &Value) -> ModelSchema {
         let object = expect_object(value, "ModelSchema");
         ModelSchema {
             name: expect_u64(get(object, "name", "ModelSchema"), "ModelSchema.name"),
             shape: parse_shape(get(object, "shape", "ModelSchema"), "ModelSchema.shape"),
+            refs: parse_u64_list(get(object, "refs", "ModelSchema"), "ModelSchema.refs"),
         }
     }
 
@@ -695,6 +700,10 @@ mod tests {
             shape: parse_opt_nat_list(
                 get(object, "shape", "ModelSchemaView"),
                 "ModelSchemaView.shape",
+            ),
+            refs: parse_u64_list(
+                get(object, "refs", "ModelSchemaView"),
+                "ModelSchemaView.refs",
             ),
         }
     }
@@ -868,6 +877,7 @@ mod tests {
         json!({
             "name": view.name,
             "shape": encode_opt_nat_list(&view.shape),
+            "refs": view.refs,
         })
     }
 
@@ -1934,7 +1944,7 @@ mod tests {
     #[test]
     fn replays_fingerprint_oracle_vectors() {
         let (functions, cases) = replay_model("Fingerprint", FINGERPRINT_JSON);
-        assert_eq!((functions, cases), (6, 130));
+        assert_eq!((functions, cases), (6, 136));
     }
 
     #[test]
@@ -1944,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_52_function_entries_and_2825_cases() {
+    fn oracle_files_contain_all_52_function_entries_and_2831_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -1952,7 +1962,7 @@ mod tests {
             ("Merge", MERGE_JSON, 9, 846),
             ("Probe", PROBE_JSON, 5, 734),
             ("Brief", BRIEF_JSON, 5, 33),
-            ("Fingerprint", FINGERPRINT_JSON, 6, 130),
+            ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 7, 113),
         ];
         let mut total_functions = 0usize;
@@ -1968,6 +1978,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 52);
-        assert_eq!(total_cases, 2825);
+        assert_eq!(total_cases, 2831);
     }
 }

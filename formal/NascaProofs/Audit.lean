@@ -146,6 +146,13 @@ import NascaProofs.PortGate
 #print axioms Nasca.Fingerprint.diffPathRefs_eq_nil_iff
 #print axioms Nasca.Fingerprint.diffFingerprints_eq_nil_iff
 #print axioms Nasca.Fingerprint.mem_diffFingerprints_of_mem_schema
+#print axioms Nasca.Fingerprint.sortOperations_sorted
+#print axioms Nasca.Fingerprint.sortSchemas_sorted
+#print axioms Nasca.Fingerprint.sortOperations_perm_invariant
+#print axioms Nasca.Fingerprint.sortSchemas_perm_invariant
+#print axioms Nasca.Fingerprint.fingerprint_operations_perm
+#print axioms Nasca.Fingerprint.fingerprint_schemas_perm
+#print axioms Nasca.Fingerprint.fingerprint_perm_invariant
 #print axioms Nasca.Fingerprint.deterministic
 #print axioms Nasca.Fingerprint.prose_edit_invariant
 #print axioms Nasca.Fingerprint.rename_is_remove_add

@@ -5,12 +5,16 @@
 //! versus **prose** for a contract:
 //!
 //! - **Prose (ignored):** `summary`, `description`, `example`/`examples`,
-//!   `externalDocs`, and `tags`.
-//! - **Structural (compared):** paths, methods, `operationId`, parameter
-//!   name/in/required/schema, status codes, response headers, content types,
-//!   security requirements, and schema `type`/`format`/`enum`/`pattern`/
-//!   bounds/`nullable`/`default`/`additionalProperties`/`required` sets/
-//!   `items`/`properties`, plus `$ref` targets.
+//!   `externalDocs`, `tags`, `title`, `$schema`, `$id`, and `$comment` — the
+//!   exact list is [`PROSE_FIELDS`].
+//! - **Structural (compared):** paths, path-item `$ref` targets, methods,
+//!   `operationId`, parameter name/in/required/schema, request-body required,
+//!   response statuses/headers, content types, security requirements, and
+//!   schema boolean/type/format/enum/pattern/bounds/`uniqueItems`/`nullable`/
+//!   `default`/`additionalProperties`/`required`/`items`/`properties`/`$ref`/
+//!   `const`/`oneOf`/`anyOf`/`allOf`/`not`/`patternProperties`/`prefixItems`/
+//!   `discriminator`/`xml` plus retained unsupported keywords and depth-cap
+//!   truncation markers — the exact list is [`STRUCTURAL_FIELDS`].
 //!
 //! Names are structural: a schema rename appears as a remove+add pair, never
 //! as a silent rename. `format`, `default`, and `nullable` are structural
@@ -21,6 +25,11 @@
 //! same contract serialize byte-identically. Comparisons across fingerprint
 //! versions are detectable; [`changed_fields_between`] names the fields that
 //! changed between two versions from [`FINGERPRINT_CHANGELOG`].
+//!
+//! Core-purity note: this module is a pure decision module with no filesystem,
+//! network, or process I/O. It imports only dependency-free helper functions
+//! from `crate::io::pointer` (JSON-pointer escaping/spelling) and
+//! `crate::io::sha256` (in-memory hashing); neither performs I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1122,7 +1131,9 @@ pub fn diff_fingerprints(
         let before = delta.before.as_deref().and_then(ref_target_name);
         let after = delta.after.as_deref().and_then(ref_target_name);
         match (before, after) {
-            (Some(old), Some(new)) => !renames.get(old).is_some_and(|mapped| mapped == new),
+            (Some(old), Some(new)) => {
+                !ref_change_follows_rename(&renames, &old.to_owned(), &new.to_owned())
+            }
             _ => true,
         }
     });
@@ -1599,16 +1610,31 @@ fn map_shape_refs(
     out
 }
 
-fn schema_renames(
-    from: &FingerprintDocument,
-    to: &FingerprintDocument,
-) -> BTreeMap<String, String> {
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut used_new: BTreeSet<String> = BTreeSet::new();
+/// Anchored schema-rename pairing over abstract schema shapes.
+///
+/// `erase` turns a shape into its reference-erased skeleton; `normalize`
+/// rewrites references through the current rename mapping. The loop pairs
+/// unique skeleton matches whose normalized old shape equals the new shape,
+/// locking unchanged same-name shapes first. Only chains anchored by a
+/// genuinely removed old name and a genuinely added new name survive; pure
+/// permutations/cycles are discarded together. Shared by production
+/// [`schema_renames`] and the abstract model mirror.
+fn anchored_schema_renames<K, S>(
+    from: &BTreeMap<K, S>,
+    to: &BTreeMap<K, S>,
+    erase: impl Fn(&S) -> S,
+    normalize: impl Fn(&S, &BTreeMap<K, K>) -> S,
+) -> BTreeMap<K, K>
+where
+    K: Ord + Clone,
+    S: PartialEq,
+{
+    let mut mapping: BTreeMap<K, K> = BTreeMap::new();
+    let mut used_new: BTreeSet<K> = BTreeSet::new();
     // Names present on both sides with byte-identical shapes are unchanged;
     // lock them so a cascade cannot steal an unchanged name.
-    for (name, old_shape) in &from.schemas {
-        if let Some(new_shape) = to.schemas.get(name)
+    for (name, old_shape) in from {
+        if let Some(new_shape) = to.get(name)
             && old_shape == new_shape
         {
             mapping.insert(name.clone(), name.clone());
@@ -1617,23 +1643,20 @@ fn schema_renames(
     }
     loop {
         let mut progress = false;
-        for (old_name, old_shape) in &from.schemas {
+        for (old_name, old_shape) in from {
             if mapping.contains_key(old_name) {
                 continue;
             }
-            let old_skeleton = map_shape_refs(old_shape, &mapping, true);
-            let candidates: Vec<&String> = to
-                .schemas
+            let old_skeleton = erase(old_shape);
+            let candidates: Vec<&K> = to
                 .iter()
                 .filter(|(new_name, new_shape)| {
-                    !used_new.contains(new_name.as_str())
-                        && map_shape_refs(new_shape, &mapping, true) == old_skeleton
+                    !used_new.contains(*new_name) && erase(new_shape) == old_skeleton
                 })
                 .filter_map(|(new_name, new_shape)| {
                     let mut tentative = mapping.clone();
                     tentative.insert(old_name.clone(), new_name.clone());
-                    let normalized_old = map_shape_refs(old_shape, &tentative, false);
-                    (normalized_old == *new_shape).then_some(new_name)
+                    (normalize(old_shape, &tentative) == *new_shape).then_some(new_name)
                 })
                 .collect();
             if candidates.len() == 1 {
@@ -1654,7 +1677,7 @@ fn schema_renames(
     // terminate at an added name are discarded together.
     let mut anchored = BTreeSet::new();
     for start in mapping.keys() {
-        if to.schemas.contains_key(start) {
+        if to.contains_key(start) {
             continue;
         }
         let mut path = BTreeSet::new();
@@ -1666,7 +1689,7 @@ fn schema_renames(
             let Some(new_name) = mapping.get(current) else {
                 break;
             };
-            if !from.schemas.contains_key(new_name) {
+            if !from.contains_key(new_name) {
                 anchored.extend(path);
                 break;
             }
@@ -1677,6 +1700,86 @@ fn schema_renames(
     mapping
 }
 
+/// Whether a same-name schema diff is suppressed because the old name moved
+/// elsewhere and the new name was reused by another old schema (cascade/swap).
+fn schema_rename_skip_same_name<K: Ord>(renames: &BTreeMap<K, K>, name: &K) -> bool {
+    let renamed_away = renames.get(name).is_some_and(|new_name| new_name != name);
+    let renamed_into = renames.values().any(|new_name| new_name == name);
+    renamed_away && renamed_into
+}
+
+/// Whether a changed `$ref` target follows a likely rename and is therefore
+/// accounted for by the remove+add pair rather than a drift delta.
+fn ref_change_follows_rename<K: Ord>(renames: &BTreeMap<K, K>, old: &K, new: &K) -> bool {
+    renames.get(old).is_some_and(|mapped| mapped == new)
+}
+
+fn rename_hint_for_removed<K: Ord + Clone>(renames: &BTreeMap<K, K>, old: &K) -> Option<(K, K)> {
+    renames
+        .get(old)
+        .map(|new_name| (old.clone(), new_name.clone()))
+}
+
+fn rename_hint_for_added<K: Ord + Clone>(renames: &BTreeMap<K, K>, new: &K) -> Option<(K, K)> {
+    renames
+        .iter()
+        .find(|(_, mapped)| *mapped == new)
+        .map(|(old_name, mapped)| (old_name.clone(), mapped.clone()))
+}
+
+struct SchemaDeltaPlan<K> {
+    removed: Vec<K>,
+    added: Vec<K>,
+    changed: Vec<K>,
+}
+
+fn plan_schema_deltas<K, S>(
+    from: &BTreeMap<K, S>,
+    to: &BTreeMap<K, S>,
+    renames: &BTreeMap<K, K>,
+    shapes_equal: impl Fn(&S, &S) -> bool,
+) -> SchemaDeltaPlan<K>
+where
+    K: Ord + Clone,
+{
+    let removed = from
+        .keys()
+        .filter(|name| !to.contains_key(*name))
+        .cloned()
+        .collect();
+    let added = to
+        .keys()
+        .filter(|name| !from.contains_key(*name))
+        .cloned()
+        .collect();
+    let changed = from
+        .iter()
+        .filter_map(|(name, old_shape)| {
+            let new_shape = to.get(name)?;
+            if schema_rename_skip_same_name(renames, name) {
+                return None;
+            }
+            (!shapes_equal(old_shape, new_shape)).then(|| name.clone())
+        })
+        .collect();
+    SchemaDeltaPlan {
+        removed,
+        added,
+        changed,
+    }
+}
+
+fn schema_renames(
+    from: &FingerprintDocument,
+    to: &FingerprintDocument,
+) -> BTreeMap<String, String> {
+    anchored_schema_renames(
+        &from.schemas,
+        &to.schemas,
+        |shape| map_shape_refs(shape, &BTreeMap::new(), true),
+        |shape, mapping| map_shape_refs(shape, mapping, false),
+    )
+}
 fn ref_target_name(reference: &str) -> Option<&str> {
     let token = reference.rsplit('/').next()?;
     if token.is_empty() { None } else { Some(token) }
@@ -1688,57 +1791,38 @@ fn diff_schemas(
     renames: &BTreeMap<String, String>,
     deltas: &mut Vec<FingerprintDelta>,
 ) {
-    let removed: Vec<&String> = from
-        .schemas
-        .keys()
-        .filter(|name| !to.schemas.contains_key(*name))
-        .collect();
-    let added: Vec<&String> = to
-        .schemas
-        .keys()
-        .filter(|name| !from.schemas.contains_key(*name))
-        .collect();
-    for name in &removed {
+    let plan = plan_schema_deltas(&from.schemas, &to.schemas, renames, |old, new| old == new);
+    for name in &plan.removed {
         let pointer = schema_pointer(name);
         let mut change = delta("schema_removed", FingerprintDeltaClass::Missing, pointer);
-        change.before = Some((*name).clone());
-        if let Some(new_name) = renames.get(*name) {
+        change.before = Some(name.clone());
+        if let Some((from_name, to_name)) = rename_hint_for_removed(renames, name) {
             change.likely_rename = Some(LikelyRename {
-                from: (*name).clone(),
-                to: new_name.clone(),
+                from: from_name,
+                to: to_name,
             });
         }
         deltas.push(change);
     }
-    for name in &added {
+    for name in &plan.added {
         let pointer = schema_pointer(name);
         let mut change = delta("schema_added", FingerprintDeltaClass::Added, pointer);
-        change.after = Some((*name).clone());
-        if let Some((old_name, _)) = renames.iter().find(|(_, new_name)| *new_name == *name) {
+        change.after = Some(name.clone());
+        if let Some((from_name, to_name)) = rename_hint_for_added(renames, name) {
             change.likely_rename = Some(LikelyRename {
-                from: old_name.clone(),
-                to: (*name).clone(),
+                from: from_name,
+                to: to_name,
             });
         }
         deltas.push(change);
     }
-    let renamed_into: BTreeSet<&String> = renames.values().collect();
-    for (name, old_schema) in &from.schemas {
-        let Some(new_schema) = to.schemas.get(name) else {
-            continue;
-        };
-        let renamed_away = renames.get(name).is_some_and(|new_name| new_name != name);
-        if renamed_away && renamed_into.contains(name) {
-            // The name was reused by a cascade or swap: old `name` moved
-            // elsewhere and new `name` came from another old schema, so a
-            // same-name shape diff would compare unrelated schemas.
-            continue;
-        }
+    for name in &plan.changed {
+        let old_schema = &from.schemas[name];
+        let new_schema = &to.schemas[name];
         let pointer = schema_pointer(name);
         diff_schema_shape(old_schema, new_schema, &pointer, "", "", 0, deltas);
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 fn diff_schema_shape(
     from: &SchemaShape,
@@ -2308,6 +2392,8 @@ pub struct ModelSchema {
     pub name: u64,
     /// Raw opaque `(field, value)` shape.
     pub shape: Vec<(u64, u64)>,
+    /// Opaque `$ref` target names in traversal order.
+    pub refs: Vec<u64>,
 }
 
 /// Abstract assembled contract supplied to the fingerprint model.
@@ -2337,6 +2423,15 @@ pub struct ModelSchemaView {
     pub name: u64,
     /// Canonical structural shape.
     pub shape: Vec<Option<u64>>,
+    /// Opaque `$ref` target names in traversal order.
+    pub refs: Vec<u64>,
+}
+
+/// Abstract schema shape separated from its name for rename pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelSchemaShape {
+    shape: Vec<Option<u64>>,
+    refs: Vec<u64>,
 }
 
 /// Canonical abstract fingerprint document.
@@ -2372,11 +2467,60 @@ pub struct ModelDelta {
     pub likely_rename: Option<ModelLikelyRename>,
 }
 
+fn model_insert_operation(
+    item: &ModelOperationView,
+    items: &[ModelOperationView],
+) -> Vec<ModelOperationView> {
+    let mut out = Vec::with_capacity(items.len() + 1);
+    let mut inserted = false;
+    for existing in items {
+        if !inserted && item.key < existing.key {
+            out.push(item.clone());
+            inserted = true;
+        }
+        out.push(existing.clone());
+    }
+    if !inserted {
+        out.push(item.clone());
+    }
+    out
+}
+
+fn model_sort_operations(items: &[ModelOperationView]) -> Vec<ModelOperationView> {
+    items
+        .iter()
+        .rev()
+        .fold(Vec::new(), |acc, item| model_insert_operation(item, &acc))
+}
+
+fn model_insert_schema(item: &ModelSchemaView, items: &[ModelSchemaView]) -> Vec<ModelSchemaView> {
+    let mut out = Vec::with_capacity(items.len() + 1);
+    let mut inserted = false;
+    for existing in items {
+        if !inserted && item.name < existing.name {
+            out.push(item.clone());
+            inserted = true;
+        }
+        out.push(existing.clone());
+    }
+    if !inserted {
+        out.push(item.clone());
+    }
+    out
+}
+
+fn model_sort_schemas(items: &[ModelSchemaView]) -> Vec<ModelSchemaView> {
+    items
+        .iter()
+        .rev()
+        .fold(Vec::new(), |acc, item| model_insert_schema(item, &acc))
+}
+
 /// Abstract structural fingerprint: canonical structural shapes, sorted
 /// operations and schemas.
 #[must_use]
 pub fn model_fingerprint(contract: &ModelContract) -> ModelFingerprint {
-    let mut operations: Vec<ModelOperationView> = contract
+    let operations: Vec<ModelOperationView> = contract
         .operations
         .iter()
         .map(|operation| ModelOperationView {
@@ -2384,20 +2528,19 @@ pub fn model_fingerprint(contract: &ModelContract) -> ModelFingerprint {
             shape: model_canonical_shape(&operation.shape),
         })
         .collect();
-    operations.sort_by_key(|operation| operation.key);
-    let mut schemas: Vec<ModelSchemaView> = contract
+    let schemas: Vec<ModelSchemaView> = contract
         .schemas
         .iter()
         .map(|schema| ModelSchemaView {
             name: schema.name,
             shape: model_canonical_shape(&schema.shape),
+            refs: schema.refs.clone(),
         })
         .collect();
-    schemas.sort_by_key(|schema| schema.name);
     ModelFingerprint {
         version: 1,
-        operations,
-        schemas,
+        operations: model_sort_operations(&operations),
+        schemas: model_sort_schemas(&schemas),
         path_item_refs: model_canonical_shape(&contract.path_item_refs),
     }
 }
@@ -2448,64 +2591,114 @@ fn model_diff_operations(
     }
 }
 
-fn model_unique_match(shape: &[Option<u64>], entries: &[ModelSchemaView]) -> Option<u64> {
-    let mut matches = entries.iter().filter(|candidate| candidate.shape == shape);
-    let first = matches.next()?;
-    if matches.next().is_some() {
-        None
-    } else {
-        Some(first.name)
+fn model_schema_shape(schema: &ModelSchemaView) -> ModelSchemaShape {
+    ModelSchemaShape {
+        shape: schema.shape.clone(),
+        refs: schema.refs.clone(),
     }
 }
 
-fn model_diff_schemas(from: &[ModelSchemaView], to: &[ModelSchemaView]) -> Vec<ModelDelta> {
+fn model_erase_schema_shape(shape: &ModelSchemaShape) -> ModelSchemaShape {
+    ModelSchemaShape {
+        shape: shape.shape.clone(),
+        refs: shape.refs.iter().map(|_| 0).collect(),
+    }
+}
+
+fn model_normalize_schema_shape(
+    shape: &ModelSchemaShape,
+    mapping: &BTreeMap<u64, u64>,
+) -> ModelSchemaShape {
+    ModelSchemaShape {
+        shape: shape.shape.clone(),
+        refs: shape
+            .refs
+            .iter()
+            .map(|reference| mapping.get(reference).copied().unwrap_or(*reference))
+            .collect(),
+    }
+}
+
+fn model_schema_renames(from: &[ModelSchemaView], to: &[ModelSchemaView]) -> BTreeMap<u64, u64> {
+    let from_map: BTreeMap<u64, ModelSchemaShape> = from
+        .iter()
+        .map(|schema| (schema.name, model_schema_shape(schema)))
+        .collect();
+    let to_map: BTreeMap<u64, ModelSchemaShape> = to
+        .iter()
+        .map(|schema| (schema.name, model_schema_shape(schema)))
+        .collect();
+    anchored_schema_renames(
+        &from_map,
+        &to_map,
+        model_erase_schema_shape,
+        model_normalize_schema_shape,
+    )
+}
+
+fn model_refs_follow_rename(
+    renames: &BTreeMap<u64, u64>,
+    old_refs: &[u64],
+    new_refs: &[u64],
+) -> bool {
+    old_refs.len() == new_refs.len()
+        && old_refs
+            .iter()
+            .zip(new_refs.iter())
+            .all(|(old, new)| old == new || ref_change_follows_rename(renames, old, new))
+}
+
+fn model_schema_changed(
+    renames: &BTreeMap<u64, u64>,
+    old: &ModelSchemaView,
+    new: &ModelSchemaView,
+) -> bool {
+    old.shape != new.shape || !model_refs_follow_rename(renames, &old.refs, &new.refs)
+}
+
+fn model_diff_schemas(
+    from: &[ModelSchemaView],
+    to: &[ModelSchemaView],
+    renames: &BTreeMap<u64, u64>,
+) -> Vec<ModelDelta> {
     if from == to {
         return Vec::new();
     }
-    let removed: Vec<ModelSchemaView> = from
+    let from_map: BTreeMap<u64, ModelSchemaView> = from
         .iter()
-        .filter(|schema| !to.iter().any(|candidate| candidate.name == schema.name))
-        .cloned()
+        .map(|schema| (schema.name, schema.clone()))
         .collect();
-    let added: Vec<ModelSchemaView> = to
+    let to_map: BTreeMap<u64, ModelSchemaView> = to
         .iter()
-        .filter(|schema| !from.iter().any(|candidate| candidate.name == schema.name))
-        .cloned()
+        .map(|schema| (schema.name, schema.clone()))
         .collect();
-    let missing_deltas: Vec<ModelDelta> = removed
+    let plan = plan_schema_deltas(&from_map, &to_map, renames, |old, new| {
+        !model_schema_changed(renames, old, new)
+    });
+    let missing_deltas: Vec<ModelDelta> = plan
+        .removed
         .iter()
-        .map(|schema| ModelDelta {
+        .map(|name| ModelDelta {
             class: FingerprintDeltaClass::Missing,
-            target: schema.name,
-            likely_rename: model_unique_match(&schema.shape, &added).map(|new_name| {
-                ModelLikelyRename {
-                    from_name: schema.name,
-                    to_name: new_name,
-                }
-            }),
+            target: *name,
+            likely_rename: rename_hint_for_removed(renames, name)
+                .map(|(from_name, to_name)| ModelLikelyRename { from_name, to_name }),
         })
         .collect();
-    let added_deltas: Vec<ModelDelta> = added
+    let added_deltas: Vec<ModelDelta> = plan
+        .added
         .iter()
-        .map(|schema| ModelDelta {
+        .map(|name| ModelDelta {
             class: FingerprintDeltaClass::Added,
-            target: schema.name,
-            likely_rename: model_unique_match(&schema.shape, &removed).map(|old_name| {
-                ModelLikelyRename {
-                    from_name: old_name,
-                    to_name: schema.name,
-                }
-            }),
+            target: *name,
+            likely_rename: rename_hint_for_added(renames, name)
+                .map(|(from_name, to_name)| ModelLikelyRename { from_name, to_name }),
         })
         .collect();
-    let changed_deltas: Vec<ModelDelta> = from
+    let changed_deltas: Vec<ModelDelta> = plan
+        .changed
         .iter()
-        .filter(|schema| {
-            to.iter()
-                .find(|candidate| candidate.name == schema.name)
-                .is_some_and(|candidate| candidate.shape != schema.shape)
-        })
-        .map(|schema| model_delta(FingerprintDeltaClass::Changed, schema.name))
+        .map(|name| model_delta(FingerprintDeltaClass::Changed, *name))
         .collect();
     let mut base = Vec::new();
     base.extend(missing_deltas);
@@ -2527,12 +2720,15 @@ fn model_diff_path_refs(from: &[Option<u64>], to: &[Option<u64>]) -> Vec<ModelDe
 }
 
 /// Abstract fingerprint diff: operation, schema and path-item-ref deltas in
-/// deterministic order. A schema rename is never collapsed; it surfaces as a
-/// missing plus an added delta with likely-rename hints when shapes match.
+/// deterministic order. Schema renames are anchored chains (never collapsed);
+/// they surface as missing+added deltas with likely-rename hints, suppress
+/// same-name diffs only on cascade/swap reuse, and suppress `$ref` changes
+/// following a rename.
 #[must_use]
 pub fn model_diff_fingerprints(from: &ModelFingerprint, to: &ModelFingerprint) -> Vec<ModelDelta> {
+    let renames = model_schema_renames(&from.schemas, &to.schemas);
     let mut deltas = model_diff_operations(&from.operations, &to.operations);
-    deltas.extend(model_diff_schemas(&from.schemas, &to.schemas));
+    deltas.extend(model_diff_schemas(&from.schemas, &to.schemas, &renames));
     deltas.extend(model_diff_path_refs(
         &from.path_item_refs,
         &to.path_item_refs,
@@ -2550,6 +2746,7 @@ pub fn to_json(document: &FingerprintDocument) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::port_gate::{PortFlags, classify_delta, decide_gate, gate_pass};
 
     fn base_spec() -> Value {
         json!({
@@ -3219,6 +3416,540 @@ mod tests {
             }
         });
         assert_eq!(fingerprint(&old), fingerprint(&new));
+    }
+
+    #[test]
+    fn model_field_constants_match_structural_and_prose_fields() {
+        assert_eq!(
+            MODEL_STRUCTURAL_FIELD_COUNT as usize,
+            STRUCTURAL_FIELDS.len()
+        );
+        assert_eq!(
+            (MODEL_PROSE_FIELD_END - MODEL_PROSE_FIELD_START) as usize,
+            PROSE_FIELDS.len()
+        );
+        assert_eq!(STRUCTURAL_FIELDS.first(), Some(&"paths"));
+        assert_eq!(
+            STRUCTURAL_FIELDS.last(),
+            Some(&"schema.x-fingerprint-truncated-sha256")
+        );
+        assert_eq!(PROSE_FIELDS.first(), Some(&"summary"));
+        assert_eq!(PROSE_FIELDS.last(), Some(&"$comment"));
+        for field in 0..MODEL_STRUCTURAL_FIELD_COUNT {
+            assert!(model_is_structural_field(field));
+            assert!(!model_is_prose_field(field));
+            let shape = [(field, 7)];
+            assert_eq!(
+                model_canonical_shape(&shape)[field as usize],
+                Some(7),
+                "structural field slot {field}"
+            );
+        }
+        for index in 0..PROSE_FIELDS.len() {
+            let field = MODEL_PROSE_FIELD_START + index as u64;
+            assert!(model_is_prose_field(field));
+            assert!(!model_is_structural_field(field));
+            assert!(
+                model_canonical_shape(&[(field, 7)])
+                    .iter()
+                    .all(Option::is_none)
+            );
+        }
+        assert!(!model_is_prose_field(MODEL_PROSE_FIELD_END));
+        assert!(!model_is_structural_field(MODEL_PROSE_FIELD_END));
+    }
+
+    fn bridge_erase_refs(shape: &mut SchemaShape) {
+        if shape.reference.is_some() {
+            shape.reference = Some("#ref".to_owned());
+        }
+        if let Some(items) = shape.items.as_deref_mut() {
+            bridge_erase_refs(items);
+        }
+        if let Some(not) = shape.not.as_deref_mut() {
+            bridge_erase_refs(not);
+        }
+        for child in shape.properties.values_mut() {
+            bridge_erase_refs(child);
+        }
+        for child in shape.pattern_properties.values_mut() {
+            bridge_erase_refs(child);
+        }
+        for child in &mut shape.one_of {
+            bridge_erase_refs(child);
+        }
+        for child in &mut shape.any_of {
+            bridge_erase_refs(child);
+        }
+        for child in &mut shape.all_of {
+            bridge_erase_refs(child);
+        }
+        for child in &mut shape.prefix_items {
+            bridge_erase_refs(child);
+        }
+        if let Some(AdditionalProperties::Schema(child)) = shape.additional_properties.as_mut() {
+            bridge_erase_refs(child);
+        }
+    }
+
+    fn bridge_collect_refs(shape: &SchemaShape, out: &mut Vec<String>) {
+        if let Some(reference) = shape.reference.as_deref()
+            && let Some(name) = ref_target_name(reference)
+        {
+            out.push(name.to_owned());
+        }
+        if let Some(items) = shape.items.as_deref() {
+            bridge_collect_refs(items, out);
+        }
+        if let Some(not) = shape.not.as_deref() {
+            bridge_collect_refs(not, out);
+        }
+        for child in shape.properties.values() {
+            bridge_collect_refs(child, out);
+        }
+        for child in shape.pattern_properties.values() {
+            bridge_collect_refs(child, out);
+        }
+        for child in &shape.one_of {
+            bridge_collect_refs(child, out);
+        }
+        for child in &shape.any_of {
+            bridge_collect_refs(child, out);
+        }
+        for child in &shape.all_of {
+            bridge_collect_refs(child, out);
+        }
+        for child in &shape.prefix_items {
+            bridge_collect_refs(child, out);
+        }
+        if let Some(AdditionalProperties::Schema(child)) = shape.additional_properties.as_ref() {
+            bridge_collect_refs(child, out);
+        }
+    }
+
+    fn bridge_erase_operation_refs(operation: &OperationFingerprint) -> OperationFingerprint {
+        let mut erased = operation.clone();
+        for parameter in &mut erased.parameters {
+            bridge_erase_refs(&mut parameter.schema);
+        }
+        if let Some(body) = erased.request_body.as_mut() {
+            for schema in body.content.values_mut() {
+                bridge_erase_refs(schema);
+            }
+        }
+        for response in &mut erased.responses {
+            for schema in response.headers.values_mut() {
+                bridge_erase_refs(schema);
+            }
+            for schema in response.content.values_mut() {
+                bridge_erase_refs(schema);
+            }
+        }
+        erased
+    }
+
+    struct BridgeInterner {
+        next: u64,
+        ids: BTreeMap<String, u64>,
+    }
+
+    impl BridgeInterner {
+        fn new() -> Self {
+            Self {
+                next: 0,
+                ids: BTreeMap::new(),
+            }
+        }
+
+        fn intern(&mut self, key: &str) -> u64 {
+            if let Some(id) = self.ids.get(key) {
+                return *id;
+            }
+            let id = self.next;
+            self.next += 1;
+            self.ids.insert(key.to_owned(), id);
+            id
+        }
+    }
+
+    fn bridge_model_fingerprint(
+        document: &FingerprintDocument,
+        interner: &mut BridgeInterner,
+        schema_ids: &BTreeMap<String, u64>,
+        operation_ids: &BTreeMap<String, u64>,
+    ) -> ModelFingerprint {
+        let operations = document
+            .operations
+            .iter()
+            .map(|operation| {
+                let key = format!("{} {}", operation.method, operation.path);
+                let body = serde_json::to_string(&bridge_erase_operation_refs(operation))
+                    .expect("serialize operation");
+                ModelOperationView {
+                    key: operation_ids[&key],
+                    shape: vec![Some(interner.intern(&format!("op-body:{body}")))],
+                }
+            })
+            .collect();
+        let schemas = document
+            .schemas
+            .iter()
+            .map(|(name, shape)| {
+                let mut body = shape.clone();
+                bridge_erase_refs(&mut body);
+                let body_key = serde_json::to_string(&body).expect("serialize schema body");
+                let mut refs = Vec::new();
+                bridge_collect_refs(shape, &mut refs);
+                let refs = refs
+                    .into_iter()
+                    .map(|reference| {
+                        *schema_ids
+                            .get(&reference)
+                            .unwrap_or_else(|| interner.ids.get(&reference).expect("ref id"))
+                    })
+                    .collect();
+                ModelSchemaView {
+                    name: schema_ids[name],
+                    shape: vec![Some(interner.intern(&format!("schema-body:{body_key}")))],
+                    refs,
+                }
+            })
+            .collect();
+        let path_item_refs = document
+            .path_item_refs
+            .iter()
+            .map(|(path, reference)| Some(interner.intern(&format!("path-ref:{path}={reference}"))))
+            .collect();
+        ModelFingerprint {
+            version: u64::from(document.fingerprint),
+            operations,
+            schemas,
+            path_item_refs,
+        }
+    }
+
+    fn bridge_to_model(
+        from: &FingerprintDocument,
+        to: &FingerprintDocument,
+    ) -> (ModelFingerprint, ModelFingerprint, BTreeMap<String, u64>) {
+        let mut schema_names = BTreeSet::new();
+        for document in [from, to] {
+            schema_names.extend(document.schemas.keys().cloned());
+        }
+        let mut operation_keys = BTreeSet::new();
+        for document in [from, to] {
+            for operation in &document.operations {
+                operation_keys.insert(format!("{} {}", operation.method, operation.path));
+            }
+        }
+        let mut interner = BridgeInterner::new();
+        let mut schema_ids = BTreeMap::new();
+        for name in &schema_names {
+            let id = interner.intern(&format!("schema-name:{name}"));
+            schema_ids.insert(name.clone(), id);
+        }
+        let mut operation_ids = BTreeMap::new();
+        for key in &operation_keys {
+            let id = interner.intern(&format!("operation-key:{key}"));
+            operation_ids.insert(key.clone(), id);
+        }
+        for document in [from, to] {
+            for shape in document.schemas.values() {
+                let mut refs = Vec::new();
+                bridge_collect_refs(shape, &mut refs);
+                for reference in refs {
+                    interner.intern(&format!("schema-name:{reference}"));
+                }
+            }
+        }
+        let model_from = bridge_model_fingerprint(from, &mut interner, &schema_ids, &operation_ids);
+        let model_to = bridge_model_fingerprint(to, &mut interner, &schema_ids, &operation_ids);
+        (model_from, model_to, schema_ids)
+    }
+
+    type SchemaSummaryEntry = (FingerprintDeltaClass, u64, Option<(u64, u64)>);
+
+    fn bridge_production_schema_summary(
+        deltas: &[FingerprintDelta],
+        schema_ids: &BTreeMap<String, u64>,
+    ) -> Vec<SchemaSummaryEntry> {
+        let mut entries = BTreeSet::new();
+        for delta in deltas {
+            let hint = delta
+                .likely_rename
+                .as_ref()
+                .map(|hint| (schema_ids[&hint.from], schema_ids[&hint.to]));
+            match delta.kind.as_str() {
+                "schema_removed" => {
+                    let name = delta.before.as_deref().expect("removed schema name");
+                    entries.insert((FingerprintDeltaClass::Missing, schema_ids[name], hint));
+                }
+                "schema_added" => {
+                    let name = delta.after.as_deref().expect("added schema name");
+                    entries.insert((FingerprintDeltaClass::Added, schema_ids[name], hint));
+                }
+                _ if delta.class == FingerprintDeltaClass::Changed
+                    && delta.pointer.starts_with("/components/schemas/") =>
+                {
+                    let rest = delta.pointer.trim_start_matches("/components/schemas/");
+                    let name = rest.split('/').next().expect("schema name");
+                    if let Some(id) = schema_ids.get(name) {
+                        entries.insert((FingerprintDeltaClass::Changed, *id, None));
+                    }
+                }
+                _ => {}
+            }
+        }
+        entries.into_iter().collect()
+    }
+
+    fn bridge_model_schema_summary(
+        deltas: &[ModelDelta],
+        schema_ids: &BTreeMap<String, u64>,
+    ) -> Vec<SchemaSummaryEntry> {
+        let schema_id_set: BTreeSet<u64> = schema_ids.values().copied().collect();
+        let mut entries = BTreeSet::new();
+        for delta in deltas {
+            if !schema_id_set.contains(&delta.target) {
+                continue;
+            }
+            let hint = delta
+                .likely_rename
+                .as_ref()
+                .map(|hint| (hint.from_name, hint.to_name));
+            entries.insert((delta.class, delta.target, hint));
+        }
+        entries.into_iter().collect()
+    }
+
+    fn bridge_production_gate_pass(
+        deltas: &[FingerprintDelta],
+        flags: crate::core::port_gate::PortFlags,
+    ) -> bool {
+        let drift_failed = deltas
+            .iter()
+            .any(|delta| !classify_delta(flags, delta.class).allowed);
+        decide_gate(false, false, drift_failed).passed
+    }
+
+    #[test]
+    fn production_and_model_agree_on_rename_and_gate_semantics() {
+        fn spec(schemas: Value, path_ref: &str) -> Value {
+            json!({
+                "openapi": "3.1.0",
+                "paths": {
+                    "/a": {
+                        "get": {
+                            "operationId": "getA",
+                            "responses": {
+                                "200": {
+                                    "description": "ok",
+                                    "content": {
+                                        "application/json": {
+                                            "schema": { "$ref": format!("#/components/schemas/{path_ref}") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "components": { "schemas": schemas }
+            })
+        }
+
+        let cascade_old = spec(
+            json!({
+                "A": {
+                    "type": "object",
+                    "required": ["b"],
+                    "properties": { "b": { "$ref": "#/components/schemas/B" } }
+                },
+                "B": { "type": "object", "properties": { "value": { "type": "string" } } }
+            }),
+            "A",
+        );
+        let mut cascade_new = cascade_old.clone();
+        let old_a = cascade_old["components"]["schemas"]["A"].clone();
+        let old_b = cascade_old["components"]["schemas"]["B"].clone();
+        cascade_new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("A");
+        let mut new_b = old_a;
+        replace_ref(&mut new_b, "B", "C");
+        cascade_new["components"]["schemas"]["B"] = new_b;
+        cascade_new["components"]["schemas"]["C"] = old_b;
+        replace_ref(&mut cascade_new, "A", "B");
+
+        let self_old = spec(
+            json!({
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "children": {
+                            "type": "array",
+                            "items": { "$ref": "#/components/schemas/Node" }
+                        }
+                    }
+                }
+            }),
+            "Node",
+        );
+        let mut self_new = self_old.clone();
+        let node = self_old["components"]["schemas"]["Node"].clone();
+        self_new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Node");
+        self_new["components"]["schemas"]["TreeNode"] = node;
+        replace_ref(&mut self_new, "Node", "TreeNode");
+
+        let swap_old = spec(
+            json!({
+                "A": { "type": "string" },
+                "B": { "type": "integer" },
+                "Wrapper": {
+                    "type": "object",
+                    "properties": { "w": { "$ref": "#/components/schemas/A" } }
+                }
+            }),
+            "A",
+        );
+        let mut swap_new = swap_old.clone();
+        swap_new["components"]["schemas"]["A"] = json!({ "type": "integer" });
+        swap_new["components"]["schemas"]["B"] = json!({ "type": "string" });
+        swap_new["components"]["schemas"]["Wrapper"]["properties"]["w"]["$ref"] =
+            json!("#/components/schemas/B");
+        replace_ref(&mut swap_new, "A", "B");
+
+        let reuse_old = spec(
+            json!({
+                "A": { "type": "string" },
+                "Old": { "type": "boolean" }
+            }),
+            "A",
+        );
+        let reuse_new = spec(
+            json!({
+                "A": { "type": "integer" },
+                "New": { "type": "boolean" }
+            }),
+            "A",
+        );
+
+        let prose_old = spec(
+            json!({ "A": { "type": "string", "description": "old prose" } }),
+            "A",
+        );
+        let prose_new = spec(
+            json!({ "A": { "type": "string", "description": "rewritten prose" } }),
+            "A",
+        );
+
+        let added_old = spec(
+            json!({
+                "A": { "type": "string" },
+                "B": { "type": "integer" }
+            }),
+            "A",
+        );
+        let added_new = spec(
+            json!({
+                "A": { "type": "boolean" },
+                "C": { "type": "string" }
+            }),
+            "A",
+        );
+
+        let ref_follows_old = spec(
+            json!({
+                "A": { "type": "string" },
+                "Wrapper": {
+                    "type": "object",
+                    "properties": { "w": { "$ref": "#/components/schemas/A" } }
+                }
+            }),
+            "A",
+        );
+        let mut ref_follows_new = ref_follows_old.clone();
+        let a_shape = ref_follows_old["components"]["schemas"]["A"].clone();
+        ref_follows_new["components"]["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .remove("A");
+        ref_follows_new["components"]["schemas"]["B"] = a_shape;
+        replace_ref(&mut ref_follows_new, "A", "B");
+
+        let cases: Vec<(&str, Value, Value, bool)> = vec![
+            ("cascade", cascade_old, cascade_new, true),
+            ("self_ref_rename", self_old, self_new, true),
+            ("swap", swap_old, swap_new, false),
+            ("reuse", reuse_old, reuse_new, false),
+            ("prose_edit", prose_old, prose_new, true),
+            ("added_missing_changed", added_old, added_new, false),
+            ("ref_follows_rename", ref_follows_old, ref_follows_new, true),
+        ];
+        let both_flags = PortFlags {
+            allow_added: true,
+            allow_missing: true,
+            ..PortFlags::default()
+        };
+        for (name, old_spec, new_spec, rename_only) in cases {
+            let production_from = fingerprint(&old_spec);
+            let production_to = fingerprint(&new_spec);
+            let production_deltas = diff_fingerprints(&production_from, &production_to);
+            let (model_from, model_to, schema_ids) =
+                bridge_to_model(&production_from, &production_to);
+            let model_deltas = model_diff_fingerprints(&model_from, &model_to);
+            assert_eq!(
+                bridge_production_schema_summary(&production_deltas, &schema_ids),
+                bridge_model_schema_summary(&model_deltas, &schema_ids),
+                "{name}: production vs model schema classification/hints differ; production={production_deltas:#?} model={model_deltas:#?}"
+            );
+            for flags in [PortFlags::default(), both_flags] {
+                assert_eq!(
+                    bridge_production_gate_pass(&production_deltas, flags),
+                    gate_pass(flags, &model_from, &model_to, false),
+                    "{name}: gate pass disagrees for flags={flags:?}"
+                );
+            }
+            if rename_only {
+                assert!(
+                    gate_pass(both_flags, &model_from, &model_to, false),
+                    "{name}: rename/prose case should pass under both allow flags"
+                );
+                assert!(
+                    !gate_pass(PortFlags::default(), &model_from, &model_to, false)
+                        || production_deltas.is_empty(),
+                    "{name}: non-equal case should fail zero flags"
+                );
+            }
+            if name == "ref_follows_rename" {
+                assert!(
+                    production_deltas
+                        .iter()
+                        .all(|delta| delta.kind != "schema_ref_changed"),
+                    "production should suppress ref changes following a rename: {production_deltas:#?}"
+                );
+                let wrapper_id = schema_ids["Wrapper"];
+                assert!(
+                    model_deltas.iter().all(|delta| {
+                        !(delta.class == FingerprintDeltaClass::Changed
+                            && delta.target == wrapper_id)
+                    }),
+                    "model bridge should not classify wrapper as changed: {model_deltas:#?}"
+                );
+            }
+            if name == "swap" {
+                assert!(
+                    production_deltas
+                        .iter()
+                        .any(|delta| delta.kind == "schema_ref_changed"),
+                    "unanchored swap must not suppress ref drift: {production_deltas:#?}"
+                );
+            }
+        }
     }
 
     fn replace_ref(value: &mut Value, old: &str, new: &str) {
