@@ -1281,6 +1281,13 @@ fn stdio_server_registers_fallback_route_and_serves_tool_schemas() {
             "missing {field}: {citations_schema}"
         );
     }
+    for field in ["line_start", "line_end", "line"] {
+        assert_eq!(
+            citations_schema["properties"][field]["minimum"],
+            json!(1),
+            "{field}: {citations_schema}"
+        );
+    }
 
     let init_result = server.call_tool(3, "nasca_init", json!({}));
     let init_payload = assert_success_tool_result(&init_result);
@@ -2172,6 +2179,24 @@ fn stdio_server_query_extensions_return_bounded_results_and_errors() {
     assert_error_tool_result(&bad_citations, "invalid_arguments");
     let bad_schema_limit = server.call_tool(18, "nasca_find_schema", json!({ "limit": 0 }));
     assert_error_tool_result(&bad_schema_limit, "invalid_arguments");
+    let unpaired_start = server.call_tool(
+        19,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "line_start": struct_line }),
+    );
+    assert_error_tool_result(&unpaired_start, "invalid_arguments");
+    let unpaired_end = server.call_tool(
+        20,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "line_end": struct_line }),
+    );
+    assert_error_tool_result(&unpaired_end, "invalid_arguments");
+    let zero_line = server.call_tool(
+        21,
+        "nasca_citations",
+        json!({ "file": "src/server.rs", "line": 0 }),
+    );
+    assert_error_tool_result(&zero_line, "invalid_arguments");
 
     server.finish();
 }

@@ -839,14 +839,19 @@ pub struct CitationsArgs {
     /// Optional inclusive line range `START-END` (or a single `LINE`).
     #[serde(default)]
     pub lines: Option<String>,
-    /// Optional inclusive line range start (alias `start_line`).
+    /// Optional inclusive line range start (alias `start_line`); must be
+    /// paired with `line_end`.
     #[serde(default, alias = "start_line")]
+    #[schemars(range(min = 1))]
     pub line_start: Option<u32>,
-    /// Optional inclusive line range end (alias `end_line`).
+    /// Optional inclusive line range end (alias `end_line`); must be paired
+    /// with `line_start`.
     #[serde(default, alias = "end_line")]
+    #[schemars(range(min = 1))]
     pub line_end: Option<u32>,
     /// Optional single line filter.
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub line: Option<u32>,
     /// Maximum evidence elements to return (default 20; values above 200 are
     /// clamped).
@@ -1698,13 +1703,12 @@ fn citation_line_range(args: &CitationsArgs) -> Result<Option<(u32, u32)>, ToolE
                 "pass either lines or line_start/line_end, not both",
             ));
         }
-        let start = args.line_start.ok_or_else(|| {
-            ToolError::new(
+        let (Some(start), Some(end)) = (args.line_start, args.line_end) else {
+            return Err(ToolError::new(
                 "invalid_arguments",
                 "line_start and line_end must be provided together",
-            )
-        })?;
-        let end = args.line_end.unwrap_or(start);
+            ));
+        };
         if start == 0 || end < start {
             return Err(ToolError::new(
                 "invalid_arguments",

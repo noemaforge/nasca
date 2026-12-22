@@ -1,18 +1,23 @@
-//! Read-only query views over stored workspace state (issue #130).
+//! Read-only query views over stored workspace state (issues #130 and #144).
 //!
 //! These are the functions behind the agent-facing MCP query tools
 //! (`nasca_find_operation`, `nasca_impact`, `nasca_unknowns`, `nasca_evidence`,
-//! and `nasca_changes`). Every query except `nasca_changes` reads
+//! `nasca_changes`, `nasca_find_schema`, `nasca_usages`, and
+//! `nasca_citations`). Every query except `nasca_changes` reads
 //! `.nasca/state.db` only - tasks and their payloads, verified fragment drafts
 //! and kept-element evidence, the append-only drops log, probe runs, and the
 //! derived completeness report - and never reads source files or writes to the
-//! workspace. `nasca_changes` delegates to [`crate::changes::run`], which reads
+//! workspace. Draft elements and `$ref` edges are restricted to pointers
+//! present in kept evidence; dropped/unverified draft elements are never
+//! surfaced. `nasca_changes` delegates to [`crate::changes::run`], which reads
 //! committed git revisions (and, in assembly mode, assembles them in throwaway
 //! worktrees) without touching the real workspace.
 //!
 //! Every result is bounded: list sections are truncated to the requested
-//! limit and report the total count plus a `truncated` flag, so an agent always
-//! knows what it did not see.
+//! limit and report the total count plus a `truncated` flag; nested lists such
+//! as `matched_properties` are capped at [`MAX_NESTED_ITEMS`] with total and
+//! truncation metadata, so an agent always knows what it did not see. Queries
+//! use typed filters only (no query DSL).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -31,7 +36,7 @@ use crate::core::evidence::ElementKind;
 use crate::core::fragment::{Citation, DraftFragment, PropertyDraft};
 use crate::explain::{
     DropExplanation, ElementExplanation, ExplainInputs, ExplainQuery, FindingExplanation,
-    TaskSummary, explain,
+    TaskSummary, explain, is_observed, matching_probe_runs, source_stage,
 };
 use crate::io::pointer::{
     append_token, flatten_fragment, flatten_route_fragment, flatten_schema_fragment, route_pointer,
@@ -45,6 +50,10 @@ pub const MAX_QUERY_LIMIT: usize = 200;
 /// Maximum schema-reference nesting followed by [`usages`] before stopping,
 /// matching the diff reference-walk discipline in [`crate::changes`].
 pub const MAX_USAGE_DEPTH: usize = 32;
+
+/// Maximum nested items retained per result (for example a schema's
+/// `matched_properties` list) before setting the matching truncation flag.
+pub const MAX_NESTED_ITEMS: usize = 200;
 
 /// Parse a CLI/MCP `START-END` (or single `LINE`) line range into inclusive
 /// 1-based bounds.
@@ -1654,10 +1663,12 @@ pub struct FindSchemaQuery {
     /// Exact property format (`uuid`, `date-time`, ...; case-insensitive).
     pub format: Option<String>,
     /// Evidence grade filter (`static`, `cited`, `inferred`, `observed`,
-    /// `observed:<n>`, or `unknown`).
+    /// `observed:<n>`, or `unknown`). `unknown` matches missing grades
+    /// (dropped/unverified/pending elements) and unrecognized grade spellings.
     pub grade: Option<String>,
-    /// Observed-status filter: `true` requires an `observed:<n>` grade,
-    /// `false` requires a non-observed grade.
+    /// Observed-status filter: `true` requires a present `observed:<n>`
+    /// grade; `false` requires a present non-observed grade (missing grades
+    /// match neither).
     pub observed: Option<bool>,
     /// Maximum schema matches returned.
     pub limit: usize,
@@ -1711,8 +1722,13 @@ pub struct SchemaMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<String>,
     /// Properties matching the property/type/format/grade filters, or every
-    /// property when no property-level filter was supplied.
+    /// kept property when no property-level filter was supplied. Capped at
+    /// [`MAX_NESTED_ITEMS`].
     pub matched_properties: Vec<SchemaPropertyMatch>,
+    /// Total matching properties before the nested cap.
+    pub matched_properties_total: usize,
+    /// Whether `matched_properties_total > matched_properties.len()`.
+    pub matched_properties_truncated: bool,
 }
 
 /// Bounded result of [`find_schemas`].
@@ -1800,6 +1816,17 @@ fn schema_properties(
     out
 }
 
+fn grade_filter_family(grade: Option<&str>) -> &'static str {
+    match grade {
+        None => "unknown",
+        Some(grade) if grade.eq_ignore_ascii_case("static") => "static",
+        Some(grade) if grade.eq_ignore_ascii_case("cited") => "cited",
+        Some(grade) if grade.eq_ignore_ascii_case("inferred") => "inferred",
+        Some(grade) if grade.starts_with("observed:") => "observed",
+        Some(_) => "unknown",
+    }
+}
+
 fn grade_filter_matches(
     grade: Option<&str>,
     grade_filter: Option<&str>,
@@ -1809,22 +1836,22 @@ fn grade_filter_matches(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let Some(grade) = grade else {
-            return false;
-        };
-        let grade_lower = grade.to_ascii_lowercase();
         let filter_lower = filter.to_ascii_lowercase();
-        let matches = if filter_lower == "observed" {
-            grade_lower.starts_with("observed:")
-        } else {
-            grade_lower == filter_lower
+        let matches = match filter_lower.as_str() {
+            "observed" => matches!(grade, Some(grade) if grade.starts_with("observed:")),
+            "unknown" => grade_filter_family(grade) == "unknown",
+            "static" | "cited" | "inferred" => grade_filter_family(grade) == filter_lower,
+            _ => grade.is_some_and(|grade| grade.eq_ignore_ascii_case(&filter_lower)),
         };
         if !matches {
             return false;
         }
     }
     if let Some(observed) = observed {
-        let is_observed = grade.is_some_and(|grade| grade.starts_with("observed:"));
+        let Some(grade) = grade else {
+            return false;
+        };
+        let is_observed = grade.starts_with("observed:");
         if is_observed != observed {
             return false;
         }
@@ -1876,16 +1903,17 @@ pub fn find_schemas_in(query: &FindSchemaQuery, inputs: &QueryInputs<'_>) -> Sch
             })
             .unwrap_or_default();
         let declaration = kept.get(pointer.as_str()).copied();
-        let mut properties = schema_properties(&schema.properties, &pointer);
-        for property in &mut properties {
-            if let Some(record) = kept.get(property.pointer.as_str()).copied() {
-                property.citation = record
-                    .citation
-                    .clone()
-                    .or_else(|| property.citation.clone());
-                property.grade = Some(record.evidence.clone());
-            }
-        }
+        let mut properties: Vec<SchemaPropertyCandidate> =
+            schema_properties(&schema.properties, &pointer)
+                .into_iter()
+                .filter_map(|mut property| {
+                    let record = kept.get(property.pointer.as_str()).copied()?;
+                    property.citation = record.citation.clone();
+                    property.grade = Some(record.evidence.clone());
+                    Some(property)
+                })
+                .collect();
+        properties.shrink_to_fit();
         let candidate = candidates
             .entry(fragment.task_id.clone())
             .or_insert_with(|| SchemaCandidate {
@@ -1899,9 +1927,7 @@ pub fn find_schemas_in(query: &FindSchemaQuery, inputs: &QueryInputs<'_>) -> Sch
             });
         candidate.schema = schema.name.clone();
         candidate.pointer = pointer;
-        candidate.citation = declaration
-            .and_then(|record| record.citation.clone())
-            .or_else(|| Some(schema.citation.clone()));
+        candidate.citation = declaration.and_then(|record| record.citation.clone());
         candidate.grade = declaration.map(|record| record.evidence.clone());
         candidate.properties = properties;
     }
@@ -1997,6 +2023,9 @@ pub fn find_schemas_in(query: &FindSchemaQuery, inputs: &QueryInputs<'_>) -> Sch
                 .then_with(|| left.name.cmp(&right.name))
                 .then_with(|| left.path.cmp(&right.path))
         });
+        let matched_properties_total = matched_properties.len();
+        let matched_properties_truncated = matched_properties_total > MAX_NESTED_ITEMS;
+        matched_properties.truncate(MAX_NESTED_ITEMS);
         matches.push(SchemaMatch {
             schema: candidate.schema,
             task_id: candidate.task_id,
@@ -2005,6 +2034,8 @@ pub fn find_schemas_in(query: &FindSchemaQuery, inputs: &QueryInputs<'_>) -> Sch
             citation: candidate.citation,
             grade: candidate.grade,
             matched_properties,
+            matched_properties_total,
+            matched_properties_truncated,
         });
     }
     matches.sort_by(|left, right| {
@@ -2072,7 +2103,8 @@ pub struct OperationUsage {
 pub struct UsagesResult {
     /// Target as queried (trimmed).
     pub target: String,
-    /// Canonical stored schema name when resolved, otherwise the input name.
+    /// Canonical stored schema name when resolved, otherwise the queried
+    /// target spelling unchanged (trimmed).
     pub schema: String,
     /// Whether the queried schema exists in stored state.
     pub resolved: bool,
@@ -2135,7 +2167,13 @@ pub fn usages_in(query: &UsagesQuery, inputs: &QueryInputs<'_>) -> UsagesResult 
         let Some((method, path)) = route_parts(task) else {
             continue;
         };
-        let operation_pointer = if path == crate::io::pointer::STATIC_FALLBACK_PATH {
+        let is_static_fallback = path == crate::io::pointer::STATIC_FALLBACK_PATH
+            && (task.transport.as_deref()
+                == Some(crate::core::discovery::Transport::StaticFallback.as_str())
+                || route_payload(task).is_some_and(|payload| {
+                    payload.transport == crate::core::discovery::Transport::StaticFallback
+                }));
+        let operation_pointer = if is_static_fallback {
             crate::io::pointer::static_fallback_pointer()
         } else {
             route_pointer(&method, &path)
@@ -2166,11 +2204,27 @@ pub fn usages_in(query: &UsagesQuery, inputs: &QueryInputs<'_>) -> UsagesResult 
         let Some(draft) = draft_of(fragment) else {
             continue;
         };
+        let stored_evidence = evidence_of(fragment);
+        let kept_pointers: BTreeSet<&str> = stored_evidence
+            .as_ref()
+            .map(|stored| {
+                stored
+                    .kept
+                    .iter()
+                    .map(|record| record.pointer.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
         match draft {
             DraftFragment::Schema(schema) => {
-                known_schemas.insert(schema.name.clone());
+                if kept_pointers.contains(schema_pointer(&schema.name).as_str()) {
+                    known_schemas.insert(schema.name.clone());
+                }
                 let mut edges = Vec::new();
                 for element in flatten_schema_fragment(&schema) {
+                    if !kept_pointers.contains(element.pointer.as_str()) {
+                        continue;
+                    }
                     if let Some(reference) = element.ref_target.as_deref()
                         && let Some(target) = schema_name_from_pointer(reference)
                     {
@@ -2186,18 +2240,28 @@ pub fn usages_in(query: &UsagesQuery, inputs: &QueryInputs<'_>) -> UsagesResult 
             DraftFragment::Route(route) => {
                 let task_id = fragment.task_id.clone();
                 let operation_pointer = crate::io::pointer::route_fragment_pointer(&route);
-                routes
-                    .entry(task_id.clone())
-                    .or_insert_with(|| RouteUsageInfo {
-                        task_id: task_id.clone(),
-                        operation: route.target_key(),
-                        method: route.method.as_str().to_owned(),
-                        path: route.path.clone(),
-                        status: "verified".to_owned(),
-                        operation_pointer: operation_pointer.clone(),
-                    });
+                if stored_evidence.is_some() {
+                    let route_info =
+                        routes
+                            .entry(task_id.clone())
+                            .or_insert_with(|| RouteUsageInfo {
+                                task_id: task_id.clone(),
+                                operation: route.target_key(),
+                                method: route.method.as_str().to_owned(),
+                                path: route.path.clone(),
+                                status: "verified".to_owned(),
+                                operation_pointer: operation_pointer.clone(),
+                            });
+                    route_info.operation = route.target_key();
+                    route_info.method = route.method.as_str().to_owned();
+                    route_info.path = route.path.clone();
+                    route_info.operation_pointer = operation_pointer;
+                }
                 let mut edges = Vec::new();
                 for element in flatten_route_fragment(&route) {
+                    if !kept_pointers.contains(element.pointer.as_str()) {
+                        continue;
+                    }
                     if let Some(reference) = element.ref_target.as_deref()
                         && let Some(target) = schema_name_from_pointer(reference)
                     {
@@ -2219,12 +2283,9 @@ pub fn usages_in(query: &UsagesQuery, inputs: &QueryInputs<'_>) -> UsagesResult 
                 .any(|candidate| name.eq_ignore_ascii_case(candidate))
         })
         .cloned();
-    let schema = resolved_schema.clone().unwrap_or_else(|| {
-        candidates
-            .first()
-            .cloned()
-            .unwrap_or_else(|| target_input.to_owned())
-    });
+    let schema = resolved_schema
+        .clone()
+        .unwrap_or_else(|| target_input.to_owned());
     let resolved = resolved_schema.is_some();
     let mut notes = Vec::new();
     if !resolved && !target_input.is_empty() {
@@ -2432,50 +2493,110 @@ pub fn citations(app: &App, query: &CitationsQuery) -> Result<CitationsResult, A
 
 /// Pure [`citations`] over loaded rows.
 #[must_use]
+fn task_route_identities(
+    task_id: &str,
+    tasks_by_id: &BTreeMap<&str, &Task>,
+    schema_identities: &BTreeMap<String, Vec<(String, String)>>,
+    depth: usize,
+) -> Vec<(String, String)> {
+    if depth > 4 {
+        return Vec::new();
+    }
+    let Some(task) = tasks_by_id.get(task_id) else {
+        return Vec::new();
+    };
+    match task.kind {
+        TaskKind::Route => task
+            .target_key
+            .split_once(' ')
+            .map(|(method, path)| vec![(method.to_uppercase(), path.to_owned())])
+            .unwrap_or_default(),
+        TaskKind::Schema => schema_identities
+            .get(&task.target_key)
+            .cloned()
+            .unwrap_or_default(),
+        TaskKind::Requeue => requeue_payload(task)
+            .and_then(|payload| payload.canonical_task_id)
+            .map(|canonical| {
+                task_route_identities(&canonical, tasks_by_id, schema_identities, depth + 1)
+            })
+            .unwrap_or_default(),
+    }
+}
+
 pub fn citations_in(query: &CitationsQuery, inputs: &QueryInputs<'_>) -> CitationsResult {
     let range = match (query.line_start, query.line_end) {
         (Some(start), Some(end)) => Some((start, end)),
         (Some(line), None) | (None, Some(line)) => Some((line, line)),
         (None, None) => None,
     };
-    let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for fragment in inputs.fragments {
-        let Some(stored) = evidence_of(fragment) else {
+    let pin = inputs
+        .meta
+        .map(|meta| meta.git_commit.as_str())
+        .unwrap_or("");
+    let tasks_by_id: BTreeMap<&str, &Task> = inputs
+        .tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task))
+        .collect();
+    let parsed: Vec<(
+        &VerifiedFragment,
+        Option<FragmentEvidence>,
+        Option<DraftFragment>,
+    )> = inputs
+        .fragments
+        .iter()
+        .map(|row| (row, evidence_of(row), draft_of(row)))
+        .collect();
+    let mut schema_identities: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (_, _, draft) in &parsed {
+        let Some(DraftFragment::Route(route)) = draft else {
             continue;
         };
+        let identity = (route.method.as_str().to_owned(), route.path.clone());
+        for element in flatten_route_fragment(route) {
+            if let Some(reference) = element.ref_target.as_deref()
+                && let Some(name) = schema_name_from_pointer(reference)
+            {
+                schema_identities
+                    .entry(name)
+                    .or_default()
+                    .push(identity.clone());
+            }
+        }
+    }
+    let mut matches: Vec<ElementExplanation> = Vec::new();
+    for (row, stored, _) in &parsed {
+        let Some(stored) = stored else {
+            continue;
+        };
+        let verification = verification_state(&row.verified_commit, pin).to_owned();
         for record in &stored.kept {
             let Some(citation) = record.citation.as_ref() else {
                 continue;
             };
-            if citation_matches_range(citation, &query.file, range) {
-                candidates
-                    .entry(fragment.task_id.clone())
-                    .or_default()
-                    .insert(record.pointer.clone());
+            if !citation_matches_range(citation, &query.file, range) {
+                continue;
             }
-        }
-    }
-
-    let explain_inputs = ExplainInputs {
-        tasks: inputs.tasks,
-        drops: inputs.drops,
-        fragments: inputs.fragments,
-        probe_runs: inputs.probe_runs,
-        completeness: inputs.completeness,
-        meta: inputs.meta,
-    };
-    let mut matches: Vec<ElementExplanation> = Vec::new();
-    for (task_id, pointers) in candidates {
-        let explanation = explain(&ExplainQuery::new(task_id), &explain_inputs);
-        for entry in explanation.evidence {
-            if pointers.contains(&entry.pointer)
-                && entry
-                    .citation
-                    .as_ref()
-                    .is_some_and(|citation| citation_matches_range(citation, &query.file, range))
-            {
-                matches.push(entry);
-            }
+            let observed_runs = if is_observed(&record.evidence) {
+                let identities =
+                    task_route_identities(&row.task_id, &tasks_by_id, &schema_identities, 0);
+                matching_probe_runs(inputs.probe_runs, &identities)
+            } else {
+                Vec::new()
+            };
+            matches.push(ElementExplanation {
+                task_id: row.task_id.clone(),
+                pointer: record.pointer.clone(),
+                element_kind: Some(record.element_kind.clone()),
+                grade: record.evidence.clone(),
+                citation: record.citation.clone(),
+                depends_on: record.depends_on.clone(),
+                dependency_status: Some(record.dependency_state().as_str().to_owned()),
+                source_stage: source_stage(&record.evidence).to_owned(),
+                observed_runs,
+                verification: verification.clone(),
+            });
         }
     }
     matches.sort_by(|left, right| {

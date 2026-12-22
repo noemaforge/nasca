@@ -1167,7 +1167,7 @@ fn unique_completeness_subject(
 }
 
 /// Stable evidence stage for a grade spelling.
-fn source_stage(grade: &str) -> &'static str {
+pub(crate) fn source_stage(grade: &str) -> &'static str {
     match grade {
         "static" => STAGE_ADAPTER,
         "cited" => STAGE_DRAFT,
@@ -1178,12 +1178,12 @@ fn source_stage(grade: &str) -> &'static str {
 }
 
 /// Whether a grade spelling is an `observed:n` grade.
-fn is_observed(grade: &str) -> bool {
+pub(crate) fn is_observed(grade: &str) -> bool {
     grade.starts_with("observed:")
 }
 
 /// Verification state of a fragment against the workspace pin.
-fn verification_state(verified_commit: &str, pin: &str) -> &'static str {
+pub(crate) fn verification_state(verified_commit: &str, pin: &str) -> &'static str {
     if verified_commit.is_empty() || pin.is_empty() {
         VERIFICATION_UNKNOWN
     } else if verified_commit == pin {

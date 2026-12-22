@@ -7,18 +7,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use nasca::app::{App, RouteTaskInput, SchemaTaskInput, build_route_task, build_schema_task};
+use nasca::citations::{MAX_CHANGED_LINES, MAX_CHANGED_RANGES};
 use nasca::core::discovery::{DiscoverySource, Method, Transport};
 use nasca::core::fragment::{
-    Citation, DraftFragment, PropertyDraft, ResponseDraft, RouteFragment, SchemaFragment,
-    SchemaType, SourceKind,
+    Citation, DraftFragment, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
+    SchemaFragment, SchemaType, SourceKind,
 };
 use nasca::io::store::TaskKind;
 use nasca::mcp::tools::{
     CitationsArgs, FindSchemaArgs, UsagesArgs, run_citations, run_find_schema, run_usages,
 };
 use nasca::query::{
-    CitationsQuery, EvidenceQuery, FindSchemaQuery, UsagesQuery, citations, evidence, find_schemas,
-    usages,
+    CitationsQuery, EvidenceQuery, FindSchemaQuery, MAX_NESTED_ITEMS, UsagesQuery, citations,
+    evidence, find_schemas, usages,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -128,12 +129,12 @@ fn property(
     }
 }
 
-fn submit_schema(
+fn submit_schema_fragment(
     app: &mut App,
     name: &str,
     declaration: Citation,
     properties: Vec<(&str, PropertyDraft)>,
-) {
+) -> nasca::app::SubmitResult {
     let mut input =
         SchemaTaskInput::new(name, SourceKind::DeterministicStatic, declaration.clone());
     for (property_name, property) in &properties {
@@ -157,27 +158,39 @@ fn submit_schema(
             .map(|(property_name, property)| (property_name.to_owned(), property))
             .collect(),
     };
-    let submitted = app
-        .submit_fragment(&batch.claim_id, &DraftFragment::Schema(fragment))
-        .expect("submit schema");
+    app.submit_fragment(&batch.claim_id, &DraftFragment::Schema(fragment))
+        .expect("submit schema")
+}
+
+fn submit_schema(
+    app: &mut App,
+    name: &str,
+    declaration: Citation,
+    properties: Vec<(&str, PropertyDraft)>,
+) {
+    let submitted = submit_schema_fragment(app, name, declaration, properties);
     assert_eq!(
         submitted.dropped, 0,
         "schema {name} had drops: {submitted:?}"
     );
 }
 
-fn submit_route(
+#[allow(clippy::too_many_arguments)]
+fn submit_route_fragment(
     app: &mut App,
+    method: Method,
     path: &str,
+    transport: Transport,
     operation: Citation,
     handler: Citation,
+    request_body: Option<RequestBodyDraft>,
     status: Citation,
     schema_ref: &str,
-) {
+) -> nasca::app::SubmitResult {
     let mut input = RouteTaskInput::new(
-        Method::Get,
+        method,
         path,
-        Transport::Http,
+        transport,
         DiscoverySource::AdapterStatic,
         operation.clone(),
         Some(handler.clone()),
@@ -190,18 +203,18 @@ fn submit_route(
         .expect("enqueue route task");
     let batch = app.next(Some(TaskKind::Route), 1).expect("claim route");
     let route = RouteFragment {
-        task_id: format!("route:GET {path}"),
-        method: Method::Get,
+        task_id: format!("route:{} {path}", method.as_str()),
+        method,
         operation_id: None,
         path: path.to_owned(),
-        transport: Transport::Http,
+        transport,
         operation_citation: operation,
         handler_citation: handler,
         summary: None,
         description: None,
         security: None,
         parameters: Vec::new(),
-        request_body: None,
+        request_body,
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
@@ -214,9 +227,29 @@ fn submit_route(
             },
         )]),
     };
-    let submitted = app
-        .submit_fragment(&batch.claim_id, &DraftFragment::Route(Box::new(route)))
-        .expect("submit route");
+    app.submit_fragment(&batch.claim_id, &DraftFragment::Route(Box::new(route)))
+        .expect("submit route")
+}
+
+fn submit_route(
+    app: &mut App,
+    path: &str,
+    operation: Citation,
+    handler: Citation,
+    status: Citation,
+    schema_ref: &str,
+) {
+    let submitted = submit_route_fragment(
+        app,
+        Method::Get,
+        path,
+        Transport::Http,
+        operation,
+        handler,
+        None,
+        status,
+        schema_ref,
+    );
     assert_eq!(
         submitted.dropped, 0,
         "route GET {path} had drops: {submitted:?}"
@@ -571,6 +604,7 @@ fn usages_follows_transitive_refs_and_terminates_cycles() {
     )
     .expect("missing schema");
     assert!(!missing.resolved);
+    assert_eq!(missing.schema, "NoSuchSchema");
     assert_eq!(missing.total, 0);
     assert!(
         missing
@@ -578,6 +612,27 @@ fn usages_follows_transitive_refs_and_terminates_cycles() {
             .iter()
             .any(|note| note.contains("no stored schema"))
     );
+    let missing_prefixed = run_usages(
+        repo,
+        &UsagesArgs {
+            schema: Some("schema:Missing".to_owned()),
+            ..UsagesArgs::default()
+        },
+    )
+    .expect("missing prefixed schema");
+    assert!(!missing_prefixed.resolved);
+    assert_eq!(missing_prefixed.schema, "schema:Missing");
+    assert_eq!(missing_prefixed.target, "schema:Missing");
+    let missing_pointer = run_usages(
+        repo,
+        &UsagesArgs {
+            pointer: Some("/components/schemas/Missing".to_owned()),
+            ..UsagesArgs::default()
+        },
+    )
+    .expect("missing pointer schema");
+    assert!(!missing_pointer.resolved);
+    assert_eq!(missing_pointer.schema, "/components/schemas/Missing");
 
     let blank = run_usages(repo, &UsagesArgs::default()).expect_err("blank target");
     assert_eq!(blank.code, "invalid_arguments");
@@ -906,11 +961,15 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 fn write_file(repo: &Path, rel: &str, content: &str) {
+    write_bytes(repo, rel, content.as_bytes());
+}
+
+fn write_bytes(repo: &Path, rel: &str, bytes: &[u8]) {
     let path = repo.join(rel);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create parent");
     }
-    fs::write(path, content).expect("write file");
+    fs::write(path, bytes).expect("write file");
 }
 
 fn commit_all(repo: &Path, message: &str) -> String {
@@ -971,6 +1030,16 @@ fn parse_stdout(output: &Output) -> Value {
     })
 }
 
+fn parse_stderr(output: &Output) -> Value {
+    serde_json::from_slice(&output.stderr).unwrap_or_else(|err| {
+        panic!(
+            "stderr not JSON ({err}): stderr {}, stdout {}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
 fn assert_exit(output: &Output, code: i32) {
     assert_eq!(
         output.status.code(),
@@ -979,6 +1048,62 @@ fn assert_exit(output: &Output, code: i32) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+fn real_git() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("git"))
+        .find(|path| {
+            fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
+        .expect("real git on PATH")
+}
+
+#[cfg(unix)]
+fn logged_git(fixture: &GitFixture) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = fixture._dir.path().join("logged-bin");
+    fs::create_dir_all(&bin).expect("wrapper bin");
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+line="call"
+for arg in "$@"; do
+    line="$line $arg"
+done
+printf '%s\n' "$line" >> "$NASCA_TEST_GIT_LOG"
+exec "$NASCA_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .expect("write git wrapper");
+    let mut permissions = fs::metadata(&wrapper)
+        .expect("wrapper metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&wrapper, permissions).expect("chmod git wrapper");
+    let log = fixture._dir.path().join("git-invocations.log");
+    fs::write(&log, "").expect("create git log");
+    (bin, log)
+}
+
+#[cfg(unix)]
+fn run_cli_logged(fixture: &GitFixture, bin: &Path, log: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(BIN);
+    command.current_dir(&fixture.repo).args(args);
+    hermetic_git(&mut command, &fixture.repo);
+    command
+        .env("PATH", bin)
+        .env("NASCA_TEST_REAL_GIT", real_git())
+        .env("NASCA_TEST_GIT_LOG", log);
+    command.output().expect("spawn nasca")
 }
 
 #[test]
@@ -1168,14 +1293,6 @@ fn cli_citations_changed_context_renames_and_not_comparable() {
             "end_line": 2,
             "snippet": "same 2",
             "rev": fixture.head
-        },
-        {
-            "id": "bad-rev",
-            "file": "src/limits.go",
-            "start_line": 4,
-            "end_line": 4,
-            "snippet": "line 04 old",
-            "rev": "no-such-rev"
         }
     ]);
     let claims_path = fixture._dir.path().join("claims.json");
@@ -1205,7 +1322,7 @@ fn cli_citations_changed_context_renames_and_not_comparable() {
     assert_eq!(report["query"]["kind"], "changed");
     assert_eq!(report["query"]["base_commit"], fixture.base);
     assert_eq!(report["query"]["head_commit"], fixture.head);
-    assert_eq!(report["summary"]["not_comparable"], 2);
+    assert_eq!(report["summary"]["not_comparable"], 1);
     assert!(report["summary"]["direct"].as_u64().is_some_and(|n| n >= 4));
     assert_eq!(report["summary"]["nearby"], 1);
     assert!(
@@ -1283,10 +1400,6 @@ fn cli_citations_changed_context_renames_and_not_comparable() {
             .is_some_and(|detail| detail.contains("base A")),
         "{other_commit}"
     );
-    let bad_rev = by_id("bad-rev");
-    assert_eq!(bad_rev["status"], "not_comparable");
-    assert_eq!(bad_rev["comparable"], false);
-    assert_eq!(bad_rev["reason"], "revUnresolved");
     assert!(!fixture.repo.join(".nasca").exists());
 
     // Results are in fixed deterministic order (file, line, id).
@@ -1328,4 +1441,862 @@ fn cli_citations_changed_context_renames_and_not_comparable() {
         "{no_context_report}"
     );
     assert!(!fixture.repo.join(".nasca").exists());
+}
+
+const PARTIAL_SOURCE: &str = r#"use axum::{Router, routing::get, Json};
+
+pub struct Address {
+    pub city: String,
+}
+
+pub struct User {
+    pub id: String,
+    pub dropped: String,
+    pub address: Address,
+}
+
+pub struct Pending {
+    pub value: String,
+}
+
+pub fn build() -> Router {
+    Router::new()
+        .route("/api/users", get(get_users))
+        .route("/api/partial", get(get_partial))
+}
+
+async fn get_users() -> Json<User> {
+    let status: u16 = 200;
+    Json(todo!())
+}
+
+async fn get_partial() -> Json<User> {
+    let status: u16 = 200;
+    Json(todo!())
+}
+"#;
+
+#[test]
+fn dropped_elements_are_excluded_and_unknown_grade_semantics_hold() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src")).expect("src");
+    fs::write(repo.join("src/models.rs"), PARTIAL_SOURCE).expect("source");
+    let mut app = App::init(repo).expect("init");
+
+    let address_decl = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub struct Address {");
+    let city = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub city: String,");
+    submit_schema(
+        &mut app,
+        "Address",
+        address_decl,
+        vec![("city", property(city, SchemaType::String, None, None, true))],
+    );
+
+    let user_decl = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub struct User {");
+    let id = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub id: String,");
+    let dropped = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub dropped: String,");
+    let mut bad_dropped = dropped.clone();
+    bad_dropped.snippet = "pub wrong: String,".to_owned();
+    let address = citation_for(PARTIAL_SOURCE, "src/models.rs", "pub address: Address,");
+    let mut bad_address = address.clone();
+    bad_address.snippet = "pub wrong: Address,".to_owned();
+    let submitted = submit_schema_fragment(
+        &mut app,
+        "User",
+        user_decl,
+        vec![
+            ("id", property(id, SchemaType::String, None, None, true)),
+            (
+                "dropped",
+                property(bad_dropped, SchemaType::String, Some("uuid"), None, true),
+            ),
+            (
+                "address",
+                property(bad_address, SchemaType::Object, None, Some("Address"), true),
+            ),
+        ],
+    );
+    assert!(submitted.dropped >= 2, "{submitted:?}");
+    assert!(
+        submitted
+            .kept_elements
+            .iter()
+            .any(|element| element.pointer.ends_with("/properties/id"))
+    );
+    assert!(
+        !submitted
+            .kept_elements
+            .iter()
+            .any(|element| element.pointer.ends_with("/properties/dropped"))
+    );
+
+    let handler_line = line_of(PARTIAL_SOURCE, "async fn get_users");
+    let users_submitted = submit_route_fragment(
+        &mut app,
+        Method::Get,
+        "/api/users",
+        Transport::Http,
+        citation_for(
+            PARTIAL_SOURCE,
+            "src/models.rs",
+            ".route(\"/api/users\", get(get_users))",
+        ),
+        citation_at(PARTIAL_SOURCE, "src/models.rs", handler_line),
+        None,
+        citation_at(PARTIAL_SOURCE, "src/models.rs", handler_line + 1),
+        "User",
+    );
+    assert_eq!(users_submitted.dropped, 0, "{users_submitted:?}");
+
+    let partial_handler_line = line_of(PARTIAL_SOURCE, "async fn get_partial");
+    let bad_request_citation = citation_at(
+        PARTIAL_SOURCE,
+        "src/models.rs",
+        line_of(PARTIAL_SOURCE, ".route(\"/api/partial\", get(get_partial))"),
+    );
+    let mut bad_request_citation = bad_request_citation;
+    bad_request_citation.snippet = "not the cited route line".to_owned();
+    let partial_submitted = submit_route_fragment(
+        &mut app,
+        Method::Get,
+        "/api/partial",
+        Transport::Http,
+        citation_for(
+            PARTIAL_SOURCE,
+            "src/models.rs",
+            ".route(\"/api/partial\", get(get_partial))",
+        ),
+        citation_at(PARTIAL_SOURCE, "src/models.rs", partial_handler_line),
+        Some(RequestBodyDraft {
+            content_type: "application/json".to_owned(),
+            required: true,
+            schema_ref: Some("Address".to_owned()),
+            properties: BTreeMap::new(),
+            citation: bad_request_citation,
+            description: None,
+        }),
+        citation_at(PARTIAL_SOURCE, "src/models.rs", partial_handler_line + 1),
+        "User",
+    );
+    assert!(partial_submitted.dropped >= 1, "{partial_submitted:?}");
+    assert!(
+        !partial_submitted
+            .kept_elements
+            .iter()
+            .any(|element| element.pointer.ends_with("/requestBody"))
+    );
+
+    // Enqueue a pending schema task with no verified fragment: its grade is
+    // missing (unknown family), not observed.
+    let pending_input = SchemaTaskInput::new(
+        "Pending",
+        SourceKind::DeterministicStatic,
+        citation_for(PARTIAL_SOURCE, "src/models.rs", "pub struct Pending {"),
+    );
+    let pending_task = build_schema_task(&pending_input, &[]).expect("pending task");
+    app.store_mut()
+        .expect("store")
+        .enqueue_task(&pending_task)
+        .expect("enqueue pending");
+
+    let user = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            schema: Some("User".to_owned()),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("find User");
+    assert_eq!(user.total, 1);
+    let user_match = &user.matches[0];
+    assert_eq!(user_match.grade.as_deref(), Some("static"));
+    assert!(user_match.citation.is_some());
+    let property_names: Vec<&str> = user_match
+        .matched_properties
+        .iter()
+        .map(|property| property.name.as_str())
+        .collect();
+    assert_eq!(property_names, ["id"], "{user_match:?}");
+    assert_eq!(
+        user_match.matched_properties[0].grade.as_deref(),
+        Some("static")
+    );
+    assert!(user_match.matched_properties[0].citation.is_some());
+
+    let dropped_property = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            property: Some("dropped".to_owned()),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("dropped property filter");
+    assert_eq!(dropped_property.total, 0);
+
+    let dropped_format = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            format: Some("uuid".to_owned()),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("dropped format filter");
+    assert_eq!(dropped_format.total, 0);
+
+    let unknown = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            grade: Some("unknown".to_owned()),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("unknown grade");
+    assert_eq!(unknown.total, 1, "{unknown:?}");
+    assert_eq!(unknown.matches[0].schema, "Pending");
+    assert!(unknown.matches[0].grade.is_none());
+
+    let observed_false = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            observed: Some(false),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("observed false");
+    assert!(
+        !observed_false
+            .matches
+            .iter()
+            .any(|schema| schema.schema == "Pending"),
+        "missing grade must not match observed:false: {observed_false:?}"
+    );
+    assert_eq!(observed_false.total, 2);
+
+    let observed_true = run_find_schema(
+        repo,
+        &FindSchemaArgs {
+            observed: Some(true),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("observed true");
+    assert_eq!(observed_true.total, 0);
+
+    // Dropped schema property refs and dropped route request refs are not
+    // traversed by usages.
+    let address_usages = run_usages(
+        repo,
+        &UsagesArgs {
+            schema: Some("Address".to_owned()),
+            ..UsagesArgs::default()
+        },
+    )
+    .expect("address usages");
+    assert_eq!(address_usages.total, 0, "{address_usages:?}");
+
+    let user_usages = run_usages(
+        repo,
+        &UsagesArgs {
+            schema: Some("User".to_owned()),
+            ..UsagesArgs::default()
+        },
+    )
+    .expect("user usages");
+    assert_eq!(user_usages.total, 2, "{user_usages:?}");
+    assert_eq!(
+        user_usages
+            .operations
+            .iter()
+            .map(|usage| usage.operation.as_str())
+            .collect::<Vec<_>>(),
+        ["GET /api/partial", "GET /api/users"]
+    );
+}
+
+#[test]
+fn changed_diff_ignores_hunk_content_headers_and_handles_binary_and_quoted_paths() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join("src")).expect("repo");
+    write_file(&repo, "src/hunk.go", "header\n-- old\n++ old\ntail\n");
+    write_file(&repo, "src/after.go", "a\nold\ntail\n");
+    write_bytes(&repo, "bin.dat", b"\0\x01binary");
+    write_bytes(&repo, "src/deleted \"space\" file.bin", b"\0old");
+    write_file(&repo, "src/rename \"quoted\" old.txt", "q1\nq2\nq3\n");
+    git(&repo, &["init", "-q"]);
+    let base = commit_all(&repo, "base");
+
+    write_file(&repo, "src/hunk.go", "header\n-- new\n++ new\ntail\n");
+    write_file(&repo, "src/after.go", "a\nnew\ntail\n");
+    write_bytes(&repo, "bin.dat", b"\0\x02binary");
+    fs::remove_file(repo.join("src/deleted \"space\" file.bin")).expect("delete binary");
+    fs::rename(
+        repo.join("src/rename \"quoted\" old.txt"),
+        repo.join("src/rename \"quoted\" new.txt"),
+    )
+    .expect("rename quoted");
+    let head = commit_all(&repo, "head");
+
+    let claims = json!([
+        {
+            "id": "hunk-removed",
+            "file": "src/hunk.go",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "-- old"
+        },
+        {
+            "id": "hunk-added",
+            "file": "src/hunk.go",
+            "start_line": 3,
+            "end_line": 3,
+            "snippet": "++ old"
+        },
+        {
+            "id": "after",
+            "file": "src/after.go",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "old"
+        },
+        {
+            "id": "binary",
+            "file": "bin.dat",
+            "start_line": 1,
+            "end_line": 1,
+            "snippet": "binary"
+        },
+        {
+            "id": "deleted-binary",
+            "file": "src/deleted \"space\" file.bin",
+            "start_line": 1,
+            "end_line": 1,
+            "snippet": "old"
+        },
+        {
+            "id": "renamed-quoted",
+            "file": "src/rename \"quoted\" old.txt",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "q2"
+        }
+    ]);
+    let claims_path = dir.path().join("claims.json");
+    fs::write(&claims_path, serde_json::to_vec(&claims).unwrap()).expect("claims");
+    let range = format!("{base}..{head}");
+    let output = run_cli(
+        &repo,
+        &[
+            "citations",
+            "--claims",
+            claims_path.to_str().expect("claims"),
+            "--changed",
+            &range,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    let by_id = |id: &str| {
+        results
+            .iter()
+            .find(|result| result["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {report}"))
+    };
+    for id in ["hunk-removed", "hunk-added", "after"] {
+        assert_eq!(by_id(id)["direct"], true, "{id}: {report}");
+    }
+    assert_eq!(by_id("hunk-removed")["changed_lines"], json!([2, 3]));
+    assert_eq!(by_id("hunk-added")["changed_lines"], json!([2, 3]));
+    assert_eq!(by_id("after")["changed_lines"], json!([2]));
+    let binary = by_id("binary");
+    assert_eq!(binary["direct"], true);
+    assert_eq!(binary["reason"], "binary");
+    assert_eq!(binary["changed_ranges"][0]["kind"], "binary");
+    let deleted = by_id("deleted-binary");
+    assert_eq!(deleted["direct"], true);
+    assert_eq!(deleted["reason"], "removed");
+    let renamed = by_id("renamed-quoted");
+    assert_eq!(renamed["direct"], true);
+    assert_eq!(renamed["reason"], "renamed");
+    assert_eq!(renamed["renamed_to"], "src/rename \"quoted\" new.txt");
+}
+
+#[test]
+fn usages_real_star_path_is_not_static_fallback_pointer() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    let source = r#"use axum::{Router, routing::get, Json};
+
+pub struct Thing {
+    pub id: String,
+}
+
+pub fn build() -> Router {
+    Router::new().route("/*", get(get_star))
+}
+
+async fn get_star() -> Json<Thing> {
+    let status: u16 = 200;
+    Json(todo!())
+}
+"#;
+    fs::create_dir_all(repo.join("src")).expect("src");
+    fs::write(repo.join("src/models.rs"), source).expect("source");
+    let mut app = App::init(repo).expect("init");
+    let thing_decl = citation_for(source, "src/models.rs", "pub struct Thing {");
+    let id = citation_for(source, "src/models.rs", "pub id: String,");
+    submit_schema(
+        &mut app,
+        "Thing",
+        thing_decl,
+        vec![("id", property(id, SchemaType::String, None, None, true))],
+    );
+    let handler_line = line_of(source, "async fn get_star");
+    let submitted = submit_route_fragment(
+        &mut app,
+        Method::Get,
+        "/*",
+        Transport::Http,
+        citation_for(source, "src/models.rs", ".route(\"/*\", get(get_star))"),
+        citation_at(source, "src/models.rs", handler_line),
+        None,
+        citation_at(source, "src/models.rs", handler_line + 1),
+        "Thing",
+    );
+    assert_eq!(submitted.dropped, 0, "{submitted:?}");
+
+    let usages = run_usages(
+        repo,
+        &UsagesArgs {
+            schema: Some("Thing".to_owned()),
+            ..UsagesArgs::default()
+        },
+    )
+    .expect("usages");
+    assert_eq!(usages.total, 1, "{usages:?}");
+    assert_eq!(usages.operations[0].operation_pointer, "/paths/GET ~1*");
+    assert_ne!(usages.operations[0].operation_pointer, "/x-static-fallback");
+}
+
+fn assert_invalid_claims(
+    fixture: &GitFixture,
+    claims: &Value,
+    extra_args: &[&str],
+    expected_code: &str,
+) {
+    let path = fixture._dir.path().join("invalid-claims.json");
+    fs::write(&path, serde_json::to_vec(claims).unwrap()).expect("write invalid claims");
+    let mut args = vec!["citations", "--claims", path.to_str().expect("claims")];
+    args.extend_from_slice(extra_args);
+    args.push("--json");
+    let output = run_cli(&fixture.repo, &args);
+    assert_exit(&output, 2);
+    assert_eq!(parse_stderr(&output)["error"]["code"], expected_code);
+    assert!(!fixture.repo.join(".nasca").exists());
+}
+
+#[test]
+fn claims_validation_rejects_invalid_shapes_ranges_paths_and_revs() {
+    let fixture = git_fixture();
+    let valid_base = |id: &str| {
+        json!({
+            "id": id,
+            "file": "src/limits.go",
+            "start_line": 4,
+            "end_line": 4,
+            "snippet": "line 04 old"
+        })
+    };
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "missing snippet and symbols",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 4,
+                "end_line": 4
+            }]),
+        ),
+        (
+            "empty snippet",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 4,
+                "end_line": 4,
+                "snippet": ""
+            }]),
+        ),
+        (
+            "empty symbols",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 4,
+                "end_line": 4,
+                "symbols": []
+            }]),
+        ),
+        (
+            "invalid symbol",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 4,
+                "end_line": 4,
+                "symbols": ["not-a-symbol"]
+            }]),
+        ),
+        (
+            "zero start line",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 0,
+                "end_line": 0,
+                "snippet": "x"
+            }]),
+        ),
+        (
+            "reversed range",
+            json!([{
+                "id": "x",
+                "file": "src/limits.go",
+                "start_line": 5,
+                "end_line": 4,
+                "snippet": "x"
+            }]),
+        ),
+        (
+            "unsafe path",
+            json!([{
+                "id": "x",
+                "file": "../outside.rs",
+                "start_line": 1,
+                "end_line": 1,
+                "snippet": "x"
+            }]),
+        ),
+        (
+            "duplicate id",
+            json!([valid_base("dup"), valid_base("dup")]),
+        ),
+    ];
+    for (label, claims) in cases {
+        assert_invalid_claims(
+            &fixture,
+            &claims,
+            &["--file", "src/limits.go"],
+            "invalid_input",
+        );
+        let _ = label;
+    }
+
+    // Invalid rev syntax is rejected even in file mode.
+    let mut bad_syntax = valid_base("bad-syntax");
+    bad_syntax["rev"] = json!("-bad");
+    assert_invalid_claims(
+        &fixture,
+        &json!([bad_syntax]),
+        &["--file", "src/limits.go"],
+        "invalid_git_ref",
+    );
+    // Unresolvable rev is rejected in both file and changed mode.
+    let mut unresolved = valid_base("unresolved");
+    unresolved["rev"] = json!("no-such-rev");
+    assert_invalid_claims(
+        &fixture,
+        &json!([unresolved]),
+        &["--file", "src/limits.go"],
+        "invalid_git_ref",
+    );
+    let mut unresolved_changed = valid_base("unresolved-changed");
+    unresolved_changed["rev"] = json!("no-such-rev");
+    let range = format!("{}..{}", fixture.base, fixture.head);
+    assert_invalid_claims(
+        &fixture,
+        &json!([unresolved_changed]),
+        &["--changed", &range],
+        "invalid_git_ref",
+    );
+
+    // A valid present rev is resolved and echoed in file mode.
+    let mut at_base = valid_base("at-base");
+    at_base["rev"] = json!(fixture.base);
+    let path = fixture._dir.path().join("valid-rev.json");
+    fs::write(&path, serde_json::to_vec(&json!([at_base])).unwrap()).expect("claims");
+    let output = run_cli(
+        &fixture.repo,
+        &[
+            "citations",
+            "--claims",
+            path.to_str().expect("claims"),
+            "--file",
+            "src/limits.go",
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["id"], "at-base");
+    assert_eq!(report["results"][0]["claim_commit"], fixture.base);
+}
+
+#[test]
+fn explicit_context_zero_is_validated_and_still_disables_nearby() {
+    let fixture = git_fixture();
+    let claims = json!([
+        {
+            "id": "direct",
+            "file": "src/limits.go",
+            "start_line": 4,
+            "end_line": 4,
+            "snippet": "line 04 old"
+        },
+        {
+            "id": "nearby",
+            "file": "src/limits.go",
+            "start_line": 8,
+            "end_line": 8,
+            "snippet": "line 08 near"
+        }
+    ]);
+    let path = fixture._dir.path().join("claims.json");
+    fs::write(&path, serde_json::to_vec(&claims).unwrap()).expect("claims");
+    let range = format!("{}..{}", fixture.base, fixture.head);
+
+    let without_changed = run_cli(
+        &fixture.repo,
+        &[
+            "citations",
+            "--claims",
+            path.to_str().expect("claims"),
+            "--file",
+            "src/limits.go",
+            "--context",
+            "0",
+            "--json",
+        ],
+    );
+    assert_exit(&without_changed, 2);
+    assert_eq!(
+        parse_stderr(&without_changed)["error"]["code"],
+        "invalid_input"
+    );
+
+    let with_changed = run_cli(
+        &fixture.repo,
+        &[
+            "citations",
+            "--claims",
+            path.to_str().expect("claims"),
+            "--changed",
+            &range,
+            "--context",
+            "0",
+            "--json",
+        ],
+    );
+    assert_exit(&with_changed, 0);
+    let report = parse_stdout(&with_changed);
+    let results = report["results"].as_array().expect("results");
+    assert!(results.iter().any(|result| result["id"] == "direct"));
+    assert!(
+        !results.iter().any(|result| result["id"] == "nearby"),
+        "{report}"
+    );
+    assert_eq!(report["summary"]["nearby"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn claims_rev_resolution_is_cached_across_claims() {
+    let fixture = git_fixture();
+    let claims: Vec<Value> = (0..25)
+        .map(|index| {
+            json!({
+                "id": format!("claim-{index}"),
+                "file": "src/limits.go",
+                "start_line": 4,
+                "end_line": 4,
+                "snippet": "line 04 old",
+                "rev": fixture.head
+            })
+        })
+        .collect();
+    let path = fixture._dir.path().join("many-claims.json");
+    fs::write(&path, serde_json::to_vec(&json!(claims)).unwrap()).expect("claims");
+    let (bin, log) = logged_git(&fixture);
+    let output = run_cli_logged(
+        &fixture,
+        &bin,
+        &log,
+        &[
+            "citations",
+            "--claims",
+            path.to_str().expect("claims"),
+            "--file",
+            "src/limits.go",
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    assert_eq!(report["total"], 25);
+    let invocations = fs::read_to_string(&log).expect("log");
+    let rev_parses = invocations
+        .lines()
+        .filter(|line| line.contains("rev-parse"))
+        .count();
+    assert_eq!(
+        rev_parses, 1,
+        "expected one rev-parse for shared rev, got {invocations}"
+    );
+}
+
+#[test]
+fn nested_result_lists_are_capped_with_truncation_metadata() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join("src")).expect("repo");
+    let property_count = MAX_NESTED_ITEMS + 5;
+    let mut source = String::from("pub struct Wide {\n");
+    for index in 0..property_count {
+        source.push_str(&format!("    pub field_{index:03}: String,\n"));
+    }
+    source.push_str("}\n");
+    write_file(&repo, "src/wide.rs", &source);
+    let mut app = App::init(&repo).expect("init");
+    let declaration = citation_at(&source, "src/wide.rs", 1);
+    let properties: Vec<(String, PropertyDraft)> = (0..property_count)
+        .map(|index| {
+            let name = format!("field_{index:03}");
+            let citation = citation_at(&source, "src/wide.rs", index as u32 + 2);
+            (
+                name,
+                property(citation, SchemaType::String, None, None, true),
+            )
+        })
+        .collect();
+    let borrowed: Vec<(&str, PropertyDraft)> = properties
+        .iter()
+        .map(|(name, property)| (name.as_str(), property.clone()))
+        .collect();
+    submit_schema(&mut app, "Wide", declaration, borrowed);
+    let found = run_find_schema(
+        &repo,
+        &FindSchemaArgs {
+            schema: Some("Wide".to_owned()),
+            ..FindSchemaArgs::default()
+        },
+    )
+    .expect("wide schema");
+    assert_eq!(found.total, 1);
+    let wide = &found.matches[0];
+    assert_eq!(wide.matched_properties.len(), MAX_NESTED_ITEMS);
+    assert_eq!(wide.matched_properties_total, property_count);
+    assert!(wide.matched_properties_truncated);
+
+    // Changed-range cap and changed-lines expansion cap.
+    let git_dir = tempdir().expect("git tempdir");
+    let git_repo = git_dir.path().join("repo");
+    fs::create_dir_all(&git_repo).expect("git repo");
+    let mut base_many = String::new();
+    let mut head_many = String::new();
+    for index in 0..MAX_CHANGED_RANGES + 5 {
+        base_many.push_str(&format!("old {index}\n"));
+        base_many.push_str("separator\n");
+        head_many.push_str(&format!("new {index}\n"));
+        head_many.push_str("separator\n");
+    }
+    write_file(&git_repo, "many.txt", &base_many);
+    let mut big_base = String::new();
+    let mut big_head = String::new();
+    for index in 0..MAX_CHANGED_LINES + 1 {
+        big_base.push_str(&format!("old {index}\n"));
+        big_head.push_str(&format!("new {index}\n"));
+    }
+    write_file(&git_repo, "big.txt", &big_base);
+    git(&git_repo, &["init", "-q"]);
+    let base = commit_all(&git_repo, "base");
+    write_file(&git_repo, "many.txt", &head_many);
+    write_file(&git_repo, "big.txt", &big_head);
+    let head = commit_all(&git_repo, "head");
+    let claims = json!([
+        {
+            "id": "many",
+            "file": "many.txt",
+            "start_line": 1,
+            "end_line": (MAX_CHANGED_RANGES + 5) * 2,
+            "snippet": "x"
+        },
+        {
+            "id": "big",
+            "file": "big.txt",
+            "start_line": 1,
+            "end_line": MAX_CHANGED_LINES + 1,
+            "snippet": "x"
+        }
+    ]);
+    let claims_path = git_dir.path().join("claims.json");
+    fs::write(&claims_path, serde_json::to_vec(&claims).unwrap()).expect("claims");
+    let range = format!("{base}..{head}");
+    let output = run_cli(
+        &git_repo,
+        &[
+            "citations",
+            "--claims",
+            claims_path.to_str().expect("claims"),
+            "--changed",
+            &range,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    let by_id = |id: &str| {
+        results
+            .iter()
+            .find(|result| result["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {report}"))
+    };
+    let many = by_id("many");
+    assert_eq!(
+        many["changed_ranges"].as_array().expect("ranges").len(),
+        MAX_CHANGED_RANGES
+    );
+    assert_eq!(many["changed_ranges_total"], MAX_CHANGED_RANGES + 5);
+    assert_eq!(many["changed_ranges_truncated"], true);
+    assert_eq!(
+        many["changed_lines"].as_array().expect("lines").len(),
+        MAX_CHANGED_RANGES
+    );
+    assert_eq!(many["changed_lines_total"], MAX_CHANGED_RANGES + 5);
+    assert_eq!(many["changed_lines_truncated"], true);
+    let big = by_id("big");
+    assert_eq!(big["changed_ranges"].as_array().expect("ranges").len(), 1);
+    assert_eq!(big["changed_ranges_total"], 1);
+    assert_eq!(big["changed_ranges_truncated"], false);
+    assert_eq!(
+        big["changed_lines"].as_array().expect("lines").len(),
+        MAX_CHANGED_LINES
+    );
+    assert_eq!(big["changed_lines_total"], MAX_CHANGED_LINES + 1);
+    assert_eq!(big["changed_lines_truncated"], true);
+}
+
+#[test]
+fn docs_exit_code_contract_covers_citations_claims_validation() {
+    let docs = include_str!("../docs/cli-and-mcp.mdx");
+    assert!(docs.contains("`nasca citations --claims` also exits `2`"));
+    assert!(docs.contains("invalid_input"));
+    assert!(docs.contains("at least\none of `snippet` or `symbols`"));
+    assert!(!docs.contains("optional `snippet`, `symbols`"));
+    assert!(docs.contains("App::open"));
+    assert!(docs.contains("matched_properties_total"));
+    assert!(docs.contains("changed_lines_truncated"));
 }

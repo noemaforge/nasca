@@ -2303,7 +2303,10 @@ fn span_lines(start: u32, end: u32) -> u64 {
     }
 }
 
-fn validate_claim(claim: &CitationClaim, index: usize) -> Result<(), VerifyCitationsError> {
+pub(crate) fn validate_claim(
+    claim: &CitationClaim,
+    index: usize,
+) -> Result<(), VerifyCitationsError> {
     if claim.id.is_empty() {
         return Err(VerifyCitationsError::InvalidClaim {
             index,
@@ -2395,10 +2398,8 @@ pub(crate) fn validate_claim_path(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn resolve_commit(
-    repo_root: &Path,
-    reference: &str,
-) -> Result<String, VerifyCitationsError> {
+/// Validate a git reference spelling without invoking git.
+pub(crate) fn validate_git_ref_syntax(reference: &str) -> Result<(), VerifyCitationsError> {
     if reference.trim().is_empty() {
         return Err(VerifyCitationsError::InvalidGitRef {
             reference: reference.to_owned(),
@@ -2417,6 +2418,14 @@ pub(crate) fn resolve_commit(
                     .to_owned(),
         });
     }
+    Ok(())
+}
+
+pub(crate) fn resolve_commit(
+    repo_root: &Path,
+    reference: &str,
+) -> Result<String, VerifyCitationsError> {
+    validate_git_ref_syntax(reference)?;
     let output = git_command(repo_root)
         .args([
             "rev-parse",

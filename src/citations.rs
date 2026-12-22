@@ -3,7 +3,10 @@
 //! This is the no-workspace companion to the workspace contract query
 //! `nasca_citations` / `nasca citations --file ...` (without `--claims`). It
 //! reads the same claims JSON array that `nasca verify-citations` reads and
-//! answers two questions without opening a spec, `.nasca/`, or a workspace:
+//! validates every claim with the shared claim validator (shape, snippet or
+//! symbols, symbols, safe path, duplicate ids, `1 <= start_line <= end_line`,
+//! and present-`rev` syntax/resolution) before answering two questions without
+//! opening a spec, `.nasca/`, or a workspace:
 //!
 //! - `--file PATH [--lines START-END]`: which claims cite this file (and
 //!   overlap this line range)?
@@ -13,10 +16,18 @@
 //! For `--changed`, claim line numbers are interpreted as lines at `A`. A
 //! claim with an explicit `rev` that resolves to a different commit is
 //! reported as `not_comparable` rather than silently skipped; a claim without
-//! `rev` is compared as if it were cited at `A` (documented behavior). The
-//! diff is a single `git diff --find-renames --unified=0` process for the
-//! whole commit range (no per-file git process). Output reports overlap only:
-//! a hit does not assert that the claim is wrong.
+//! `rev` is compared as if it were cited at `A` (documented behavior).
+//! Resolved revisions are cached by spelling so many claims sharing one `rev`
+//! run one `git rev-parse`. The diff is a single `git diff --find-renames
+//! --raw -z --patch --unified=0` process for the whole commit range (no
+//! per-file git process): raw NUL metadata supplies exact paths/statuses for
+//! spaces, quotes, renames, and binary files, and hunk bodies are consumed by
+//! their line counts so content lines looking like `--- `/`+++ ` headers are
+//! never misparsed. Binary modifications with no hunks are file-level direct
+//! hits (`kind: "binary"`). Output reports overlap only: a hit does not assert
+//! that the claim is wrong. Nested result lists are capped (changed ranges at
+//! [`MAX_CHANGED_RANGES`], expanded changed lines at [`MAX_CHANGED_LINES`])
+//! with total/truncation metadata.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,13 +36,21 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::app::git_command;
-use crate::query::MAX_QUERY_LIMIT;
+use crate::query::{MAX_NESTED_ITEMS, MAX_QUERY_LIMIT};
 use crate::verify_citations::{
-    CitationClaim, VerifyCitationsError, resolve_commit, validate_claim_path,
+    CitationClaim, VerifyCitationsError, resolve_commit, validate_claim, validate_git_ref_syntax,
 };
 
 /// Report mode tag emitted in JSON.
 pub const MODE: &str = "citations";
+
+/// Maximum changed ranges retained per claim result before setting
+/// `changed_ranges_truncated`.
+pub const MAX_CHANGED_RANGES: usize = MAX_NESTED_ITEMS;
+
+/// Maximum expanded old-file line numbers retained per claim result before
+/// setting `changed_lines_truncated`.
+pub const MAX_CHANGED_LINES: usize = 10_000;
 
 /// Options for [`run_claims`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +63,9 @@ pub struct ClaimsCitationsOptions {
     pub lines: Option<(u32, u32)>,
     /// Optional `A..B` git range for changed-line queries.
     pub changed: Option<String>,
-    /// Number of surrounding lines considered a nearby hit.
-    pub context: u32,
+    /// Number of surrounding lines considered a nearby hit. `None` means the
+    /// flag was not supplied; `Some(0)` is an explicit context of zero.
+    pub context: Option<u32>,
     /// Maximum results returned.
     pub limit: usize,
     /// Results skipped before the returned page.
@@ -61,7 +81,7 @@ impl ClaimsCitationsOptions {
             file: None,
             lines: None,
             changed: None,
-            context: 0,
+            context: None,
             limit: 20,
             offset: 0,
         }
@@ -113,7 +133,9 @@ pub struct ChangedRange {
     /// Last new-file line, when the hunk adds lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_end_line: Option<u32>,
-    /// Range kind: `changed`, `removed`, `added`, or `renamed`.
+    /// Range kind: `changed`, `removed`, `added`, `renamed`, or `binary`.
+    /// `binary` is a file-level hit for a binary modification where no
+    /// line-level hunks exist; it spans the claim's cited lines.
     pub kind: String,
 }
 
@@ -146,7 +168,7 @@ pub struct ClaimCitationResult {
     /// Whether a change only lands within the requested context distance.
     pub nearby: bool,
     /// Machine-readable outcome reason (`changed`, `removed`, `renamed`,
-    /// `nearby`, `revMismatch`, `revUnresolved`, `file`, ...).
+    /// `binary`, `nearby`, `revMismatch`, `file`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Human-readable detail for not-comparable entries.
@@ -161,12 +183,24 @@ pub struct ClaimCitationResult {
     /// Commit resolved from the claim's explicit `rev`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_commit: Option<String>,
-    /// Changed/removed/added/renamed ranges relevant to this claim.
+    /// Changed/removed/added/renamed/binary ranges relevant to this claim,
+    /// capped at [`MAX_CHANGED_RANGES`].
     #[serde(default)]
     pub changed_ranges: Vec<ChangedRange>,
-    /// Old-file line numbers changed/removed for this claim (bounded).
+    /// Total relevant changed ranges before the nested cap.
+    pub changed_ranges_total: usize,
+    /// Whether `changed_ranges_total > changed_ranges.len()`.
+    pub changed_ranges_truncated: bool,
+    /// Old-file line numbers changed/removed for this claim, capped at
+    /// [`MAX_CHANGED_LINES`].
     #[serde(default)]
     pub changed_lines: Vec<u32>,
+    /// Total old-file changed/removed lines represented by the relevant
+    /// ranges before the expansion cap.
+    pub changed_lines_total: usize,
+    /// Whether the expanded line list was truncated by the nested range cap
+    /// or the [`MAX_CHANGED_LINES`] expansion cap.
+    pub changed_lines_truncated: bool,
 }
 
 /// Counts for a claims citation report.
@@ -261,17 +295,20 @@ struct FileDiff {
     new_path: Option<String>,
     status: FileDiffStatus,
     hunks: Vec<DiffHunk>,
+    binary: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RawEntry {
+    old_path: Option<String>,
+    new_path: Option<String>,
+    status: char,
 }
 
 #[derive(Debug, Default)]
-struct PendingDiff {
-    old_path: Option<String>,
-    new_path: Option<String>,
-    rename_from: Option<String>,
-    rename_to: Option<String>,
-    deleted_hint: bool,
-    added_hint: bool,
+struct PatchSection {
     hunks: Vec<DiffHunk>,
+    binary: bool,
 }
 
 fn bound_git_message(message: String) -> String {
@@ -286,38 +323,11 @@ fn bound_git_message(message: String) -> String {
     format!("{}...(truncated)", &message[..end])
 }
 
-fn parse_diff_path(raw: &str) -> String {
-    let raw = raw.trim_end_matches('\r');
-    let raw = raw.split('\t').next().unwrap_or(raw);
-    if let Some(stripped) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(stripped.len());
-        let mut chars = stripped.chars();
-        while let Some(ch) = chars.next() {
-            if ch != '\\' {
-                out.push(ch);
-                continue;
-            }
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        }
-        out
-    } else {
-        raw.to_owned()
+fn malformed_diff(detail: impl Into<String>) -> VerifyCitationsError {
+    VerifyCitationsError::Git {
+        operation: "diff",
+        message: bound_git_message(format!("malformed diff output: {}", detail.into())),
     }
-}
-
-fn strip_prefix_path(path: &str, prefix: &str) -> String {
-    path.strip_prefix(prefix).unwrap_or(path).to_owned()
 }
 
 fn parse_hunk_header(line: &str) -> Option<DiffHunk> {
@@ -345,85 +355,190 @@ fn parse_hunk_header(line: &str) -> Option<DiffHunk> {
     })
 }
 
-fn finish_pending_diff(pending: PendingDiff, diffs: &mut BTreeMap<String, FileDiff>) {
-    let old_path = pending.old_path.or(pending.rename_from);
-    let new_path = pending.new_path.or(pending.rename_to);
-    let Some(old_path) = old_path else {
-        // Added files have no base-side lines for claims at A to cite.
-        return;
-    };
-    let (status, new_path) = match new_path {
-        None => (FileDiffStatus::Deleted, None),
-        Some(new_path) if new_path != old_path => (FileDiffStatus::Renamed, Some(new_path)),
-        Some(_) if pending.deleted_hint => (FileDiffStatus::Deleted, None),
-        Some(new_path) => (FileDiffStatus::Modified, Some(new_path)),
-    };
-    if pending.added_hint && status == FileDiffStatus::Modified {
-        return;
-    }
-    diffs.insert(
-        old_path.clone(),
-        FileDiff {
-            old_path,
-            new_path,
-            status,
-            hunks: pending.hunks,
-        },
-    );
+fn next_raw_path<'a>(
+    tokens: &mut impl Iterator<Item = &'a [u8]>,
+    context: &str,
+) -> Result<String, VerifyCitationsError> {
+    let token = tokens
+        .next()
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| malformed_diff(format!("missing path for {context}")))?;
+    Ok(String::from_utf8_lossy(token).into_owned())
 }
 
-fn parse_diff(stdout: &[u8]) -> BTreeMap<String, FileDiff> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut diffs = BTreeMap::new();
-    let mut current: Option<PendingDiff> = None;
+fn parse_raw_metadata(raw: &[u8]) -> Result<Vec<RawEntry>, VerifyCitationsError> {
+    let mut tokens = raw
+        .split(|byte| *byte == 0)
+        .filter(|token| !token.is_empty());
+    let mut entries = Vec::new();
+    while let Some(header) = tokens.next() {
+        let header = std::str::from_utf8(header)
+            .map_err(|_| malformed_diff("raw metadata header is not UTF-8"))?;
+        if !header.starts_with(':') {
+            return Err(malformed_diff(format!(
+                "unexpected raw metadata header {header:?}"
+            )));
+        }
+        let mut parts = header.split_ascii_whitespace();
+        for _ in 0..4 {
+            parts
+                .next()
+                .ok_or_else(|| malformed_diff("truncated raw metadata header"))?;
+        }
+        let status_field = parts
+            .next()
+            .ok_or_else(|| malformed_diff("missing raw status"))?;
+        if parts.next().is_some() {
+            return Err(malformed_diff("raw metadata header has extra fields"));
+        }
+        let status = status_field
+            .chars()
+            .next()
+            .ok_or_else(|| malformed_diff("empty raw status"))?;
+        match status {
+            'R' => {
+                let old = next_raw_path(&mut tokens, "rename source")?;
+                let new = next_raw_path(&mut tokens, "rename target")?;
+                entries.push(RawEntry {
+                    old_path: Some(old),
+                    new_path: Some(new),
+                    status: 'R',
+                });
+            }
+            'C' => {
+                let _old = next_raw_path(&mut tokens, "copy source")?;
+                let new = next_raw_path(&mut tokens, "copy target")?;
+                entries.push(RawEntry {
+                    old_path: None,
+                    new_path: Some(new),
+                    status: 'A',
+                });
+            }
+            'A' => {
+                let path = next_raw_path(&mut tokens, "added file")?;
+                entries.push(RawEntry {
+                    old_path: None,
+                    new_path: Some(path),
+                    status: 'A',
+                });
+            }
+            'D' => {
+                let path = next_raw_path(&mut tokens, "deleted file")?;
+                entries.push(RawEntry {
+                    old_path: Some(path),
+                    new_path: None,
+                    status: 'D',
+                });
+            }
+            _ => {
+                let path = next_raw_path(&mut tokens, "modified file")?;
+                entries.push(RawEntry {
+                    old_path: Some(path.clone()),
+                    new_path: Some(path),
+                    status,
+                });
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn parse_patch_sections(patch: &[u8]) -> Vec<PatchSection> {
+    let text = String::from_utf8_lossy(patch);
+    let mut sections = Vec::new();
+    let mut current: Option<PatchSection> = None;
+    let mut in_hunk = false;
+    let mut old_remaining = 0u32;
+    let mut new_remaining = 0u32;
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            if let Some(pending) = current.take() {
-                finish_pending_diff(pending, &mut diffs);
+        if in_hunk {
+            // Hunk bodies can contain lines starting `--- ` (a removed `-- `
+            // line) or `+++ ` (an added `++ ` line). Consume by hunk counts so
+            // they can never be mistaken for file headers.
+            if line.starts_with('\\') {
+                continue;
             }
-            let mut pending = PendingDiff::default();
-            // Fallback paths for binary/mode-only diffs that carry no
-            // `---`/`+++` headers. Quoted paths with spaces are handled by
-            // the explicit headers/rename lines when present.
-            if !rest.contains('"') && !rest.contains('\t') {
-                let mut parts = rest.split(' ');
-                if let (Some(old), Some(new), None) = (parts.next(), parts.next(), parts.next()) {
-                    if let Some(old) = old.strip_prefix("a/") {
-                        pending.old_path = Some(old.to_owned());
-                    }
-                    if let Some(new) = new.strip_prefix("b/") {
-                        pending.new_path = Some(new.to_owned());
-                    }
-                }
+            if line.starts_with('-') {
+                old_remaining = old_remaining.saturating_sub(1);
+            } else if line.starts_with('+') {
+                new_remaining = new_remaining.saturating_sub(1);
+            } else if line.starts_with(' ') || line.is_empty() {
+                old_remaining = old_remaining.saturating_sub(1);
+                new_remaining = new_remaining.saturating_sub(1);
             }
-            current = Some(pending);
+            if old_remaining == 0 && new_remaining == 0 {
+                in_hunk = false;
+            }
             continue;
         }
-        let Some(pending) = current.as_mut() else {
+        if line.starts_with("diff --git ") {
+            if let Some(section) = current.take() {
+                sections.push(section);
+            }
+            current = Some(PatchSection::default());
+            continue;
+        }
+        let Some(section) = current.as_mut() else {
             continue;
         };
-        if let Some(rest) = line.strip_prefix("rename from ") {
-            pending.rename_from = Some(parse_diff_path(rest));
-        } else if let Some(rest) = line.strip_prefix("rename to ") {
-            pending.rename_to = Some(parse_diff_path(rest));
-        } else if let Some(rest) = line.strip_prefix("--- ") {
-            let path = parse_diff_path(rest);
-            pending.old_path = (path != "/dev/null").then(|| strip_prefix_path(&path, "a/"));
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
-            let path = parse_diff_path(rest);
-            pending.new_path = (path != "/dev/null").then(|| strip_prefix_path(&path, "b/"));
-        } else if line.starts_with("new file mode ") {
-            pending.added_hint = true;
-        } else if line.starts_with("deleted file mode ") {
-            pending.deleted_hint = true;
-        } else if let Some(hunk) = parse_hunk_header(line) {
-            pending.hunks.push(hunk);
+        if let Some(hunk) = parse_hunk_header(line) {
+            old_remaining = hunk.old_count;
+            new_remaining = hunk.new_count;
+            section.hunks.push(hunk);
+            in_hunk = old_remaining > 0 || new_remaining > 0;
+        } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+            section.binary = true;
         }
     }
-    if let Some(pending) = current.take() {
-        finish_pending_diff(pending, &mut diffs);
+    if let Some(section) = current.take() {
+        sections.push(section);
     }
-    diffs
+    sections
+}
+
+fn parse_diff(stdout: &[u8]) -> Result<BTreeMap<String, FileDiff>, VerifyCitationsError> {
+    let (raw, patch) = match stdout.windows(2).position(|window| window == b"\0\0") {
+        Some(index) => (&stdout[..index], &stdout[index + 2..]),
+        None => (stdout, &[][..]),
+    };
+    let entries = parse_raw_metadata(raw)?;
+    let sections = parse_patch_sections(patch);
+    if entries.len() != sections.len() {
+        return Err(malformed_diff(format!(
+            "raw metadata has {} entries but patch has {} sections",
+            entries.len(),
+            sections.len()
+        )));
+    }
+    let mut diffs = BTreeMap::new();
+    for (entry, section) in entries.into_iter().zip(sections) {
+        let Some(old_path) = entry.old_path else {
+            // Added/copied files have no base-side lines for claims at A.
+            continue;
+        };
+        let (status, new_path) = match entry.status {
+            'D' => (FileDiffStatus::Deleted, None),
+            'R' => (
+                FileDiffStatus::Renamed,
+                entry.new_path.or_else(|| Some(old_path.clone())),
+            ),
+            _ => (
+                FileDiffStatus::Modified,
+                entry.new_path.or_else(|| Some(old_path.clone())),
+            ),
+        };
+        diffs.insert(
+            old_path.clone(),
+            FileDiff {
+                old_path,
+                new_path,
+                status,
+                hunks: section.hunks,
+                binary: section.binary,
+            },
+        );
+    }
+    Ok(diffs)
 }
 
 fn read_claims(path: &Path) -> Result<Vec<CitationClaim>, VerifyCitationsError> {
@@ -444,13 +559,7 @@ fn read_claims(path: &Path) -> Result<Vec<CitationClaim>, VerifyCitationsError> 
     }
     let mut seen = std::collections::BTreeSet::new();
     for (index, claim) in claims.iter().enumerate() {
-        if claim.id.is_empty() {
-            return Err(VerifyCitationsError::InvalidClaim {
-                index,
-                id: None,
-                detail: "id must not be empty".to_owned(),
-            });
-        }
+        validate_claim(claim, index)?;
         if !seen.insert(claim.id.clone()) {
             return Err(VerifyCitationsError::InvalidClaim {
                 index,
@@ -458,12 +567,16 @@ fn read_claims(path: &Path) -> Result<Vec<CitationClaim>, VerifyCitationsError> 
                 detail: "duplicate claim id".to_owned(),
             });
         }
-        validate_claim_path(&claim.file).map_err(|detail| VerifyCitationsError::InvalidPath {
-            index,
-            id: claim.id.clone(),
-            file: claim.file.clone(),
-            detail,
-        })?;
+        if claim.start_line == 0 || claim.end_line < claim.start_line {
+            return Err(VerifyCitationsError::InvalidClaim {
+                index,
+                id: Some(claim.id.clone()),
+                detail: "line range must satisfy 1 <= start_line <= end_line".to_owned(),
+            });
+        }
+        if let Some(rev) = claim.rev.as_deref() {
+            validate_git_ref_syntax(rev)?;
+        }
     }
     Ok(claims)
 }
@@ -552,23 +665,57 @@ fn hunk_distance(start: u32, end: u32, hunk: &DiffHunk) -> u32 {
     }
 }
 
-fn changed_lines_from_ranges(ranges: &[ChangedRange]) -> Vec<u32> {
-    const MAX_EXPANDED: usize = 10_000;
+fn count_changed_lines(ranges: &[ChangedRange]) -> usize {
+    ranges
+        .iter()
+        .filter(|range| range.kind != "added" && range.kind != "binary")
+        .map(|range| {
+            usize::try_from(
+                u64::from(range.end_line)
+                    .saturating_sub(u64::from(range.start_line))
+                    .saturating_add(1),
+            )
+            .unwrap_or(usize::MAX)
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+fn expand_changed_lines(ranges: &[ChangedRange]) -> (Vec<u32>, bool) {
     let mut lines = Vec::new();
+    let mut truncated = false;
     for range in ranges {
-        if range.kind == "added" {
+        if range.kind == "added" || range.kind == "binary" {
             continue;
         }
         for line in range.start_line..=range.end_line {
-            if lines.len() >= MAX_EXPANDED {
+            if lines.len() >= MAX_CHANGED_LINES {
+                truncated = true;
                 break;
             }
             lines.push(line);
         }
+        if truncated {
+            break;
+        }
     }
     lines.sort_unstable();
     lines.dedup();
-    lines
+    (lines, truncated)
+}
+
+fn apply_changed_ranges(result: &mut ClaimCitationResult, mut ranges: Vec<ChangedRange>) {
+    let total_ranges = ranges.len();
+    let total_lines = count_changed_lines(&ranges);
+    let ranges_truncated = total_ranges > MAX_CHANGED_RANGES;
+    ranges.truncate(MAX_CHANGED_RANGES);
+    let (lines, stopped) = expand_changed_lines(&ranges);
+    let lines_truncated = ranges_truncated || stopped || total_lines > lines.len();
+    result.changed_ranges = ranges;
+    result.changed_ranges_total = total_ranges;
+    result.changed_ranges_truncated = ranges_truncated;
+    result.changed_lines = lines;
+    result.changed_lines_total = total_lines;
+    result.changed_lines_truncated = lines_truncated;
 }
 
 fn base_result(
@@ -595,7 +742,11 @@ fn base_result(
         base_commit: base_commit.map(str::to_owned),
         claim_commit: None,
         changed_ranges: Vec::new(),
+        changed_ranges_total: 0,
+        changed_ranges_truncated: false,
         changed_lines: Vec::new(),
+        changed_lines_total: 0,
+        changed_lines_truncated: false,
     }
 }
 
@@ -642,8 +793,7 @@ fn evaluate_changed_claim(
                     kind: "removed".to_owned(),
                 });
             }
-            result.changed_ranges = direct_ranges;
-            result.changed_lines = changed_lines_from_ranges(&result.changed_ranges);
+            apply_changed_ranges(&mut result, direct_ranges);
             Some(result)
         }
         FileDiffStatus::Renamed => {
@@ -672,8 +822,7 @@ fn evaluate_changed_claim(
                 );
             }
             result.status = "direct".to_owned();
-            result.changed_ranges = direct_ranges;
-            result.changed_lines = changed_lines_from_ranges(&result.changed_ranges);
+            apply_changed_ranges(&mut result, direct_ranges);
             Some(result)
         }
         FileDiffStatus::Modified => {
@@ -689,22 +838,51 @@ fn evaluate_changed_claim(
                     }
                     .to_owned(),
                 );
-                result.changed_ranges = direct_ranges;
-                result.changed_lines = changed_lines_from_ranges(&result.changed_ranges);
+                apply_changed_ranges(&mut result, direct_ranges);
                 Some(result)
             } else if !nearby_ranges.is_empty() {
                 result.comparable = true;
                 result.status = "nearby".to_owned();
                 result.nearby = true;
                 result.reason = Some("nearby".to_owned());
-                result.changed_ranges = nearby_ranges;
-                result.changed_lines = changed_lines_from_ranges(&result.changed_ranges);
+                apply_changed_ranges(&mut result, nearby_ranges);
+                Some(result)
+            } else if diff.binary {
+                result.comparable = true;
+                result.status = "direct".to_owned();
+                result.direct = true;
+                result.reason = Some("binary".to_owned());
+                apply_changed_ranges(
+                    &mut result,
+                    vec![ChangedRange {
+                        file: diff.old_path.clone(),
+                        new_file: diff.new_path.clone(),
+                        start_line: claim.start_line,
+                        end_line: claim.end_line,
+                        new_start_line: None,
+                        new_end_line: None,
+                        kind: "binary".to_owned(),
+                    }],
+                );
                 Some(result)
             } else {
                 None
             }
         }
     }
+}
+
+fn resolve_cached_rev(
+    repo_root: &Path,
+    reference: &str,
+    cache: &mut BTreeMap<String, String>,
+) -> Result<String, VerifyCitationsError> {
+    if let Some(commit) = cache.get(reference) {
+        return Ok(commit.clone());
+    }
+    let commit = resolve_commit(repo_root, reference)?;
+    cache.insert(reference.to_owned(), commit.clone());
+    Ok(commit)
 }
 
 /// Run a claims-file citation query.
@@ -728,11 +906,12 @@ pub fn run_claims(
             detail: "--lines requires --file".to_owned(),
         });
     }
-    if options.context > 0 && options.changed.is_none() {
+    if options.context.is_some() && options.changed.is_none() {
         return Err(VerifyCitationsError::InvalidQuery {
             detail: "--context requires --changed".to_owned(),
         });
     }
+    let effective_context = options.context.unwrap_or(0);
 
     let claims = read_claims(&options.claims)?;
     let mut results = Vec::new();
@@ -746,16 +925,26 @@ pub fn run_claims(
         line_start: options.lines.map(|(start, _)| start),
         line_end: options.lines.map(|(_, end)| end),
         changed: options.changed.clone(),
-        context: options.context,
+        context: effective_context,
         base_commit: None,
         head_commit: None,
     };
     let mut notes = Vec::new();
+    let mut rev_cache: BTreeMap<String, String> = BTreeMap::new();
 
     if let Some(changed) = options.changed.as_deref() {
         let (from_ref, to_ref) = parse_changed_range(changed)?;
         let base_commit = resolve_commit(repo_root, &from_ref)?;
         let head_commit = resolve_commit(repo_root, &to_ref)?;
+        rev_cache.insert(from_ref, base_commit.clone());
+        rev_cache.insert(to_ref, head_commit.clone());
+        rev_cache.insert(base_commit.clone(), base_commit.clone());
+        rev_cache.insert(head_commit.clone(), head_commit.clone());
+        for claim in &claims {
+            if let Some(rev) = claim.rev.as_deref() {
+                resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
+            }
+        }
         query.base_commit = Some(base_commit.clone());
         query.head_commit = Some(head_commit.clone());
         notes.push(
@@ -766,6 +955,10 @@ pub fn run_claims(
             "results report changed-line overlap only; they do not assert that a claim is wrong"
                 .to_owned(),
         );
+        notes.push(
+            "binary modifications are reported as file-level direct hits with changed_ranges kind \"binary\""
+                .to_owned(),
+        );
 
         let output = git_command(repo_root)
             .args([
@@ -773,12 +966,13 @@ pub fn run_claims(
                 "core.quotePath=false",
                 "diff",
                 "--find-renames",
+                "--raw",
+                "-z",
+                "--patch",
                 "--unified=0",
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
                 &base_commit,
                 &head_commit,
             ])
@@ -797,7 +991,7 @@ pub fn run_claims(
                 )),
             });
         }
-        let diffs = parse_diff(&output.stdout);
+        let diffs = parse_diff(&output.stdout)?;
 
         for (index, claim) in claims.iter().enumerate() {
             if let Some(filter) = file_filter.as_deref()
@@ -811,51 +1005,39 @@ pub fn run_claims(
                 continue;
             }
             if let Some(rev) = claim.rev.as_deref() {
-                match resolve_commit(repo_root, rev) {
-                    Ok(commit) if commit != base_commit => {
-                        let mut result = base_result(index, claim, Some(&base_commit));
-                        result.comparable = false;
-                        result.not_comparable = true;
-                        result.status = "not_comparable".to_owned();
-                        result.claim_commit = Some(commit.clone());
-                        result.reason = Some("revMismatch".to_owned());
-                        result.detail = Some(format!(
-                            "claim rev {rev:?} resolves to {commit}, but base A resolves to {base_commit}"
-                        ));
-                        results.push(result);
-                        continue;
-                    }
-                    Ok(commit) => {
-                        if let Some(result) = evaluate_changed_claim(
-                            index,
-                            claim,
-                            &base_commit,
-                            &diffs,
-                            options.context,
-                        ) {
-                            let mut result = result;
-                            result.claim_commit = Some(commit);
-                            results.push(result);
-                        }
-                    }
-                    Err(err @ VerifyCitationsError::InvalidGitRef { .. }) => {
-                        let mut result = base_result(index, claim, Some(&base_commit));
-                        result.comparable = false;
-                        result.not_comparable = true;
-                        result.status = "not_comparable".to_owned();
-                        result.reason = Some("revUnresolved".to_owned());
-                        result.detail = Some(err.to_string());
-                        results.push(result);
-                    }
-                    Err(err) => return Err(err),
+                let commit = resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
+                if commit != base_commit {
+                    let mut result = base_result(index, claim, Some(&base_commit));
+                    result.comparable = false;
+                    result.not_comparable = true;
+                    result.status = "not_comparable".to_owned();
+                    result.claim_commit = Some(commit.clone());
+                    result.reason = Some("revMismatch".to_owned());
+                    result.detail = Some(format!(
+                        "claim rev {rev:?} resolves to {commit}, but base A resolves to {base_commit}"
+                    ));
+                    results.push(result);
+                    continue;
+                }
+                if let Some(result) =
+                    evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
+                {
+                    let mut result = result;
+                    result.claim_commit = Some(commit);
+                    results.push(result);
                 }
             } else if let Some(result) =
-                evaluate_changed_claim(index, claim, &base_commit, &diffs, options.context)
+                evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
             {
                 results.push(result);
             }
         }
     } else {
+        for claim in &claims {
+            if let Some(rev) = claim.rev.as_deref() {
+                resolve_cached_rev(repo_root, rev, &mut rev_cache)?;
+            }
+        }
         notes.push("results match claims by cited file and optional line-range overlap".to_owned());
         for (index, claim) in claims.iter().enumerate() {
             if let Some(filter) = file_filter.as_deref()
@@ -872,6 +1054,9 @@ pub fn run_claims(
             result.comparable = true;
             result.status = "matched".to_owned();
             result.reason = Some("file".to_owned());
+            if let Some(rev) = claim.rev.as_deref() {
+                result.claim_commit = rev_cache.get(rev).cloned();
+            }
             results.push(result);
         }
     }

@@ -18,6 +18,14 @@
 //! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`
 //!   (read-only verification of a citation list against git commits, without a
 //!   workspace)
+//! - `nasca find-schema [--schema TEXT] [--property TEXT] [--type TYPE] [--format FORMAT] [--grade GRADE] [--observed] [--limit N] [--offset N]`
+//!   (schema-centric stored query; MCP `nasca_find_schema` counterpart)
+//! - `nasca usages (--schema NAME | --pointer POINTER | --target NAME_OR_POINTER) [--limit N] [--offset N]`
+//!   (direct/transitive `$ref` operation usage graph; MCP `nasca_usages` counterpart)
+//! - `nasca citations [--file PATH] [--lines START-END] [--claims CLAIMS] [--changed A..B] [--context N] [--limit N] [--offset N]`
+//!   (workspace contract citations when `--claims` is omitted; no-workspace
+//!   claims-file file/line or changed/context query with `--claims`; MCP
+//!   `nasca_citations` counterpart for workspace mode)
 //! - `nasca assemble [--inline-evidence] [--strict] [--out DIR] [--title TITLE] [--api-version VERSION] [--server URL]... [--force]`
 //! - `nasca check [--spec PATH] [--vimanam PATH] [--sarif [PATH]]`
 //! - `nasca register-route --method M --path P --file F --start-line N --end-line N --snippet S ...`
@@ -55,10 +63,15 @@
 //!   input (malformed/empty claims JSON, non-array top level, empty claims
 //!   array, invalid `--rev`/`--from`, or without `--per-claim-errors` invalid
 //!   claim shape, duplicate id/JSON key, unsafe path, or missing/invalid
-//!   per-claim `rev`). With `--per-claim-errors`, claim shape, duplicate
-//!   id/JSON key, unsafe path, and per-claim `rev` problems become exit `1`
-//!   `invalidClaim` results instead, while malformed JSON, non-array/empty
-//!   arrays, invalid `--rev`, and invalid `--from` remain exit `2`.
+//!   per-claim `rev`), or claims-mode `nasca citations --claims` bad input
+//!   (same claim shape/snippet-or-symbols/symbols/path/duplicate-id checks,
+//!   `1 <= start_line <= end_line` sanity, invalid/unresolvable present
+//!   `rev`, invalid `--lines`, or invalid `A..B`; errors use
+//!   `invalid_input`, `invalid_git_ref`, or `usage_error`). With
+//!   `--per-claim-errors`, claim shape, duplicate id/JSON key, unsafe path,
+//!   and per-claim `rev` problems become exit `1` `invalidClaim` results
+//!   instead, while malformed JSON, non-array/empty arrays, invalid `--rev`,
+//!   and invalid `--from` remain exit `2`.
 //! - `1`: runtime or [`crate::app::AppError`]. Human mode prints
 //!   `nasca: <message>` to stderr. With `--json`, stderr receives one
 //!   structured JSON object
@@ -720,9 +733,10 @@ pub struct CitationsArgs {
     pub changed: Option<String>,
 
     /// Also report claims when a change lands within N lines of the cited
-    /// range, marked nearby (not direct). Requires `--changed`.
-    #[arg(long = "context", value_name = "N", default_value_t = 0)]
-    pub context: u32,
+    /// range, marked nearby (not direct). Requires `--changed`; an explicit
+    /// `--context 0` is still validated against `--changed`.
+    #[arg(long = "context", value_name = "N")]
+    pub context: Option<u32>,
 
     /// Maximum results returned (default 20; values above 200 are clamped).
     #[arg(long = "limit", default_value_t = 20, value_parser = parse_query_limit)]
@@ -1687,7 +1701,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 }
                 return Ok(0);
             }
-            if args.changed.is_some() || args.context > 0 {
+            if args.changed.is_some() || args.context.is_some() {
                 return Err(CliError::with_exit_code(
                     "usage_error",
                     "--changed and --context require --claims",

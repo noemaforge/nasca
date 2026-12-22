@@ -25,11 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--claims` mode reading the same claims format as `verify-citations`:
   `--file PATH [--lines START-END]` filters claims by file/line overlap, and
   `--changed A..B [--context N]` reports claims whose lines at A changed,
-  were removed, or moved to a renamed file (one `git diff --find-renames`
-  process; absent `rev` compares at A, a different or unresolved `rev` is
-  reported as `not_comparable`), with direct vs `nearby` context hits and
-  overlap-only reporting. Docs include the tools, CLI modes, filters/paging/
-  ordering, and no-DSL rationale.
+  were removed, or moved to a renamed file (one `git diff --find-renames
+  --raw -z --patch` process; raw NUL metadata preserves spaces/quotes and
+  binary statuses, hunk bodies are parsed by line counts, binary
+  modifications are file-level `binary` hits; absent `rev` compares at A, a
+  different `rev` is reported as `not_comparable`, and malformed/unresolvable
+  present `rev` is bad input), with direct vs `nearby` context hits and
+  overlap-only reporting. Claims are validated with the same shape/symbol/
+  path/range rules as `verify-citations`; nested lists are bounded
+  (`matched_properties`/`changed_ranges` at 200, `changed_lines` at 10,000)
+  with total/truncation metadata, and workspace citations are built directly
+  from loaded kept evidence. Docs include the tools, CLI modes,
+  filters/paging/ordering, and no-DSL rationale.
 - `verify-citations --per-claim-errors` (issue #173): malformed claims no
   longer reject the whole list; every claim gets a result with its zero-based
   `index`, and bad claims fail with `reason: "invalidClaim"` and the error in
