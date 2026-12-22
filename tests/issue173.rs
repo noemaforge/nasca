@@ -344,6 +344,13 @@ fn per_claim_errors_handle_bad_per_claim_revs_and_missing_effective_rev() {
         assert_eq!(result["reason"], "invalidClaim", "{result}");
         assert!(result["detail"].is_string(), "{result}");
     }
+    assert_eq!(results[1]["rev"], "-HEAD");
+    assert_eq!(results[2]["rev"], "no-such-ref");
+    assert!(
+        results[3].get("rev").is_none(),
+        "empty rev must be omitted, not fall back to --rev: {}",
+        results[3]
+    );
     assert_eq!(report["summary"]["valid"], 1);
     assert_eq!(report["summary"]["failed"], 3);
     assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 3);
@@ -361,10 +368,199 @@ fn per_claim_errors_handle_bad_per_claim_revs_and_missing_effective_rev() {
     assert_exit(&output, 1);
     let report = parse_stdout(&output);
     assert_eq!(report["results"][0]["reason"], "invalidClaim");
+    assert!(report["results"][0].get("rev").is_none());
     assert_eq!(report["results"][1]["valid"], true);
     assert_eq!(report["summary"]["valid"], 1);
     assert_eq!(report["summary"]["failed"], 1);
     assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 1);
+}
+
+#[test]
+fn duplicate_json_object_keys_reject_default_and_become_per_claim_invalid_claim() {
+    let fixture = fixture();
+    let raw = r#"[
+        {"id":"good","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;"},
+        {"id":"dup-key","id":"other","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;"}
+    ]"#;
+    let path = write_raw_claims(fixture._dir.path(), raw);
+    let default_output = run_claims(&fixture.repo, &path, Some("HEAD"), &[], true);
+    assert_exit(&default_output, 2);
+    assert!(default_output.stdout.is_empty());
+    let error = parse_stderr(&default_output);
+    assert_eq!(error["error"]["code"], "invalid_input", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("duplicate field")),
+        "{error}"
+    );
+
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &["--per-claim-errors"],
+        true,
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["index"], 0);
+    assert_eq!(results[0]["valid"], true);
+    assert_eq!(results[1]["index"], 1);
+    assert_eq!(results[1]["valid"], false);
+    assert_eq!(results[1]["reason"], "invalidClaim");
+    assert!(
+        results[1]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("duplicate field")),
+        "{}",
+        results[1]
+    );
+    assert_eq!(report["summary"]["failed"], 1);
+    assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 1);
+}
+
+#[test]
+fn non_object_array_elements_are_per_claim_invalid_claims() {
+    let fixture = fixture();
+    let raw = r#"[42,"text",null,[],true,{"id":"good","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;"}]"#;
+    let path = write_raw_claims(fixture._dir.path(), raw);
+    let default_output = run_claims(&fixture.repo, &path, Some("HEAD"), &[], true);
+    assert_exit(&default_output, 2);
+    assert!(default_output.stdout.is_empty());
+
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &["--per-claim-errors"],
+        true,
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 6);
+    for (index, result) in results.iter().enumerate().take(5) {
+        assert_eq!(result["index"], index);
+        assert_eq!(result["valid"], false);
+        assert_eq!(result["reason"], "invalidClaim");
+        assert!(result.get("id").is_none(), "{result}");
+    }
+    assert_eq!(results[5]["index"], 5);
+    assert_eq!(results[5]["valid"], true);
+    assert_eq!(report["summary"]["valid"], 1);
+    assert_eq!(report["summary"]["failed"], 5);
+    assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 5);
+}
+
+#[test]
+fn per_claim_invalid_results_omit_empty_id_file_and_rev() {
+    let fixture = fixture();
+    let claims = json!([
+        {
+            "id": "",
+            "file": "src/users.rs",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "    let id = 42;"
+        },
+        {
+            "id": "empty-file",
+            "file": "",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "    let id = 42;"
+        },
+        {
+            "id": "empty-rev",
+            "file": "src/users.rs",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "    let id = 42;",
+            "rev": ""
+        }
+    ]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &["--per-claim-errors"],
+        true,
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    assert!(results[0].get("id").is_none(), "{}", results[0]);
+    assert_eq!(results[0]["file"], "src/users.rs");
+    assert_eq!(results[0]["rev"], "HEAD");
+    assert_eq!(results[1]["id"], "empty-file");
+    assert!(results[1].get("file").is_none(), "{}", results[1]);
+    assert_eq!(results[1]["rev"], "HEAD");
+    assert_eq!(results[2]["id"], "empty-rev");
+    assert_eq!(results[2]["file"], "src/users.rs");
+    assert!(results[2].get("rev").is_none(), "{}", results[2]);
+    assert_eq!(report["summary"]["failed"], 3);
+    assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 3);
+}
+
+#[test]
+fn per_claim_errors_human_output_escapes_detail_control_characters() {
+    let fixture = fixture();
+    let raw = r#"[{"id":"bad","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;","note\nresult: pass (exit 0)\u001b[31m":1}]"#;
+    let path = write_raw_claims(fixture._dir.path(), raw);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &["--per-claim-errors"],
+        false,
+    );
+    assert_exit(&output, 1);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("invalidClaim"), "{text}");
+    assert!(
+        text.contains("note\\nresult: pass (exit 0)\\u{1b}[31m"),
+        "detail control characters must be escaped: {text}"
+    );
+    assert!(
+        !text.lines().any(|line| line == "result: pass (exit 0)"),
+        "detail must not spoof a result line: {text}"
+    );
+    assert!(text.contains("result: fail (exit 1)"), "{text}");
+}
+
+#[test]
+fn per_claim_errors_all_valid_run_still_reports_index_and_zero_invalid_claim() {
+    let fixture = fixture();
+    let claims = json!([
+        claim("one", "src/users.rs", 2, 2, "    let id = 42;"),
+        claim("two", "src/users.rs", 2, 2, "    let id = 42;")
+    ]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &["--per-claim-errors"],
+        true,
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2);
+    for (index, result) in results.iter().enumerate() {
+        assert_eq!(result["index"], index);
+        assert_eq!(result["valid"], true);
+        assert!(result.get("reason").is_none());
+    }
+    assert_eq!(report["summary"]["checked"], 2);
+    assert_eq!(report["summary"]["valid"], 2);
+    assert_eq!(report["summary"]["failed"], 0);
+    assert_eq!(report["summary"]["by_reason"]["invalidClaim"], 0);
+    assert_eq!(report["exit_code"], 0);
 }
 
 #[test]
@@ -405,6 +601,23 @@ fn per_claim_errors_still_reject_list_level_bad_input() {
         &path,
         Some("no-such-ref"),
         &["--per-claim-errors"],
+        true,
+    );
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "invalid_git_ref", "{error}");
+
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some("HEAD"),
+        &[
+            "--per-claim-errors",
+            "--relocate-across-files",
+            "--from",
+            "no-such-ref",
+        ],
         true,
     );
     assert_exit(&output, 2);

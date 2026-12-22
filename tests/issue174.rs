@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use nasca::verify_citations::{VerifyCitationsOptions, run as run_verify_citations};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -450,6 +451,192 @@ fn default_candidate_limit_caps_common_snippet_and_reports_total() {
 }
 
 #[test]
+fn same_file_and_cross_file_candidates_merge_with_total_and_ambiguity() {
+    let fixture = fixture();
+    write_str(
+        &fixture.repo,
+        "src/both_cited.go",
+        "package main\n// filler\n// filler\n// filler\n\treturn 42\n",
+    );
+    write_str(
+        &fixture.repo,
+        "src/both_other.go",
+        "package main\n\nfunc other() int {\n\treturn 42\n}\n",
+    );
+    write_str(
+        &fixture.repo,
+        "src/only_same.go",
+        "package main\n// filler\n// filler\n// filler\n\treturn 43\n",
+    );
+    let target = commit_all(&fixture.repo, "same and cross");
+    let claims = json!([
+        claim("both", "src/both_cited.go", 1, 1, "\treturn 42"),
+        claim("same-only", "src/only_same.go", 1, 1, "\treturn 43")
+    ]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some(&target),
+        &["--relocate-across-files"],
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let both = &report["results"][0];
+    assert_eq!(both["reason"], "snippetMismatch");
+    assert_eq!(both["relocation"]["total"], 2);
+    assert_eq!(both["relocation"]["ambiguous"], true);
+    assert_eq!(
+        both["relocation"]["candidates"],
+        json!([
+            {"start_line": 5, "end_line": 5},
+            {"file": "src/both_other.go", "start_line": 4, "end_line": 4, "found_by": "search"}
+        ])
+    );
+    assert!(both["relocation"].get("suggested").is_none());
+
+    let same_only = &report["results"][1];
+    assert_eq!(same_only["reason"], "snippetMismatch");
+    assert_eq!(same_only["relocation"]["total"], 1);
+    assert_eq!(same_only["relocation"]["ambiguous"], false);
+    assert_eq!(
+        same_only["relocation"]["candidates"],
+        json!([{"start_line": 5, "end_line": 5}])
+    );
+    assert_eq!(
+        same_only["relocation"]["suggested"],
+        json!({"start_line": 5, "end_line": 5})
+    );
+}
+
+#[test]
+fn range_invalid_claims_get_cross_file_relocation_candidates() {
+    let fixture = fixture();
+    let claims = json!([claim(
+        "out-of-range",
+        "src/multi_cited.go",
+        99,
+        99,
+        "\treturn 99"
+    )]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some(&fixture.head),
+        &["--relocate-across-files"],
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let result = &report["results"][0];
+    assert_eq!(result["reason"], "rangeInvalid");
+    assert_eq!(result["relocation"]["total"], 3);
+    assert_eq!(result["relocation"]["ambiguous"], true);
+    assert_eq!(
+        result["relocation"]["candidates"],
+        json!([
+            {"file": "src/multi_a.go", "start_line": 4, "end_line": 4, "found_by": "search"},
+            {"file": "src/multi_b.go", "start_line": 4, "end_line": 4, "found_by": "search"},
+            {"file": "src/multi_c.go", "start_line": 4, "end_line": 4, "found_by": "search"}
+        ])
+    );
+    assert!(result["relocation"].get("suggested").is_none());
+}
+
+#[test]
+fn multiple_spans_in_rename_target_respect_cap_total_and_suggestion() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo dir");
+    write_str(
+        &repo,
+        "src/old.go",
+        "package main\n\nfunc one() int {\n\treturn 50\n}\n\nfunc two() int {\n\treturn 50\n}\n",
+    );
+    git(&repo, &["init", "-q"]);
+    let base = commit_all(&repo, "base");
+    fs::rename(repo.join("src/old.go"), repo.join("src/new.go")).expect("rename");
+    let head = commit_all(&repo, "rename");
+
+    let claims = json!([claim("renamed", "src/old.go", 4, 4, "\treturn 50")]);
+    let path = write_claims(dir.path(), &claims);
+    let output = run_claims(
+        &repo,
+        &path,
+        Some(&head),
+        &["--relocate-across-files", "--from", base.as_str()],
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let result = &report["results"][0];
+    assert_eq!(result["relocation"]["total"], 2);
+    assert_eq!(result["relocation"]["ambiguous"], true);
+    assert_eq!(
+        result["relocation"]["candidates"],
+        json!([
+            {"file": "src/new.go", "start_line": 4, "end_line": 4, "found_by": "rename"},
+            {"file": "src/new.go", "start_line": 8, "end_line": 8, "found_by": "rename"}
+        ])
+    );
+    assert!(result["relocation"].get("suggested").is_none());
+
+    let output = run_claims(
+        &repo,
+        &path,
+        Some(&head),
+        &[
+            "--relocate-across-files",
+            "--from",
+            base.as_str(),
+            "--relocation-limit",
+            "1",
+        ],
+    );
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let result = &report["results"][0];
+    assert_eq!(result["relocation"]["total"], 2);
+    assert_eq!(result["relocation"]["ambiguous"], true);
+    assert_eq!(
+        result["relocation"]["candidates"],
+        json!([{"file": "src/new.go", "start_line": 4, "end_line": 4, "found_by": "rename"}])
+    );
+    assert!(result["relocation"].get("suggested").is_none());
+}
+
+#[test]
+fn relocation_limit_zero_is_usage_error_and_library_clamps_it() {
+    let fixture = fixture();
+    let claims = json!([claim("multi", "src/multi_cited.go", 4, 4, "\treturn 99")]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(
+        &fixture.repo,
+        &path,
+        Some(&fixture.head),
+        &["--relocate-across-files", "--relocation-limit", "0"],
+    );
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "usage_error", "{error}");
+
+    let options = VerifyCitationsOptions::new(&path, Some(fixture.head.clone()))
+        .with_relocate_across_files(true)
+        .with_relocation_limit(0);
+    assert_eq!(options.relocation_limit, 1);
+    let report = run_verify_citations(&fixture.repo, &options).expect("library run");
+    assert_eq!(report.exit_code, 1);
+    let relocation = report.results[0]
+        .relocation
+        .as_ref()
+        .expect("cross-file relocation");
+    assert_eq!(relocation.candidates.len(), 1);
+    assert_eq!(relocation.total, Some(3));
+    assert!(relocation.ambiguous);
+    assert!(relocation.suggested.is_none());
+}
+
+#[test]
 fn deleted_code_returns_no_candidate() {
     let fixture = fixture();
     let claims = json!([claim("deleted", "src/deleted.go", 4, 4, "\treturn 123")]);
@@ -713,6 +900,68 @@ fn invocation_count(log: &Path, needle: &str) -> usize {
         .lines()
         .filter(|line| line.contains(needle))
         .count()
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_git_diff_is_cached_per_target_commit_for_multiple_claims() {
+    let fixture = fixture();
+    let claims = json!([
+        claim("renamed", "src/old.go", 4, 4, "\treturn 50"),
+        claim("edited", "src/edited_old.go", 4, 4, "\treturn 88")
+    ]);
+    let path = write_claims(fixture._dir.path(), &claims);
+    let (bin, log) = logged_git(&fixture);
+    let mut command = Command::new(BIN);
+    hermetic_git(&mut command, fixture._dir.path());
+    let output = command
+        .current_dir(&fixture.repo)
+        .env("PATH", bin)
+        .env("NASCA_TEST_REAL_GIT", real_git())
+        .env("NASCA_TEST_GIT_LOG", &log)
+        .arg("verify-citations")
+        .arg(&path)
+        .args([
+            "--rev",
+            fixture.head.as_str(),
+            "--relocate-across-files",
+            "--from",
+            fixture.base.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("spawn nasca");
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    assert_eq!(
+        report["results"][0]["relocation"]["candidates"][0]["file"],
+        "src/new.go"
+    );
+    assert_eq!(
+        report["results"][1]["relocation"]["candidates"][0]["file"],
+        "src/edited_new.go"
+    );
+    let log_text = fs::read_to_string(&log).expect("read git log");
+    assert_eq!(
+        invocation_count(&log, "diff --find-renames"),
+        1,
+        "rename map must be computed once per target commit; log: {log_text}"
+    );
+    assert_eq!(
+        invocation_count(&log, "merge-base --is-ancestor"),
+        1,
+        "ancestor check must be computed once per target commit; log: {log_text}"
+    );
+    assert_eq!(
+        invocation_count(&log, "cat-file --batch"),
+        1,
+        "log: {log_text}"
+    );
+    assert_eq!(
+        invocation_count(&log, "ls-tree -r -l"),
+        1,
+        "log: {log_text}"
+    );
 }
 
 #[cfg(unix)]

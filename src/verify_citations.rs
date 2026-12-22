@@ -108,9 +108,9 @@ use crate::core::citation::{DropReason, SourceKind, VerifyResult, verify_element
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
-    citation_content_spans_with_options, identifier_occurs_in_code,
-    relocate_citation_content_with_options, verify_citation_content_with_options,
-    verify_citation_location_with_options,
+    citation_spans_in_normalized_lines, identifier_occurs_in_code, normalized_content_lines,
+    normalized_snippet_lines, relocate_citation_content_with_options,
+    verify_citation_content_with_options, verify_citation_location_with_options,
 };
 
 /// Report mode tag emitted in JSON.
@@ -259,9 +259,15 @@ impl VerifyCitationsOptions {
     }
 
     /// Set the maximum number of cross-file relocation candidates per claim.
+    /// Zero is clamped to one so `relocation.total` and ambiguity remain
+    /// meaningful; the CLI rejects zero as a usage error.
     #[must_use]
     pub const fn with_relocation_limit(mut self, relocation_limit: usize) -> Self {
-        self.relocation_limit = relocation_limit;
+        self.relocation_limit = if relocation_limit == 0 {
+            1
+        } else {
+            relocation_limit
+        };
         self
     }
 }
@@ -424,8 +430,10 @@ pub struct CitationRelocation {
     /// (same-file or a unique rename match); omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested: Option<RelocatedSpan>,
-    /// Total candidate count before applying the cross-file candidate cap;
-    /// omitted for same-file-only relocation.
+    /// Total candidate count before applying the cross-file candidate cap.
+    /// Present whenever `--relocate-across-files` is enabled and relocation
+    /// candidates exist (including same-file-only candidates); omitted without
+    /// that flag or when there are no candidates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<usize>,
 }
@@ -630,6 +638,7 @@ impl RelocationFound {
 struct PendingRelocation {
     result_index: usize,
     citation: Citation,
+    snippet_lines: Vec<Vec<u8>>,
     max_span: u32,
     ignore_indent: bool,
     limit: usize,
@@ -647,17 +656,28 @@ impl PendingRelocation {
         ignore_indent: bool,
         limit: usize,
     ) -> Self {
+        let snippet_lines = normalized_snippet_lines(&citation.snippet);
         Self {
             result_index,
             citation,
+            snippet_lines,
             max_span,
             ignore_indent,
-            limit,
+            limit: limit.max(1),
             cross_candidates: Vec::new(),
             cross_total: 0,
             found: None,
             rename_target: None,
         }
+    }
+
+    fn find_spans(&self, file_lines: &[&[u8]]) -> Vec<(u32, u32)> {
+        citation_spans_in_normalized_lines(
+            file_lines,
+            &self.snippet_lines,
+            self.max_span,
+            self.ignore_indent,
+        )
     }
 
     fn push_matches(&mut self, file: &str, found: RelocationFound, spans: Vec<(u32, u32)>) {
@@ -1138,23 +1158,150 @@ pub fn run(
     })
 }
 
+struct RawClaimElement {
+    value: serde_json::Value,
+    duplicate_field: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for RawClaimElement {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RawClaimVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RawClaimVisitor {
+            type Value = RawClaimElement;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON claim value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Bool(value),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Number(value.into()),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Number(value.into()),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let number = serde_json::Number::from_f64(value)
+                    .ok_or_else(|| E::custom("invalid JSON number"))?;
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Number(number),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::String(value.to_owned()),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::String(value),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Null,
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Null,
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                RawClaimElement::deserialize(deserializer)
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element::<serde_json::Value>()? {
+                    values.push(value);
+                }
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Array(values),
+                    duplicate_field: None,
+                })
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut object = serde_json::Map::new();
+                let mut duplicate_field = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<serde_json::Value>()?;
+                    if object.contains_key(&key) && duplicate_field.is_none() {
+                        duplicate_field = Some(key.clone());
+                    }
+                    object.insert(key, value);
+                }
+                Ok(RawClaimElement {
+                    value: serde_json::Value::Object(object),
+                    duplicate_field,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(RawClaimVisitor)
+    }
+}
+
 fn parse_raw_claim_array(
     bytes: &[u8],
     path: &Path,
-) -> Result<Vec<serde_json::Value>, VerifyCitationsError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|err| VerifyCitationsError::ParseClaims {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
-    let serde_json::Value::Array(claims) = value else {
-        return Err(VerifyCitationsError::ParseClaims {
-            path: path.to_path_buf(),
-            message: format!(
-                "claims JSON must be an array, found {}",
-                json_value_type(&value)
-            ),
-        });
+) -> Result<Vec<RawClaimElement>, VerifyCitationsError> {
+    let claims: Vec<RawClaimElement> = match serde_json::from_slice(bytes) {
+        Ok(claims) => claims,
+        Err(err) => {
+            let message = match serde_json::from_slice::<serde_json::Value>(bytes) {
+                Ok(value) if !value.is_array() => format!(
+                    "claims JSON must be an array, found {}",
+                    json_value_type(&value)
+                ),
+                _ => err.to_string(),
+            };
+            return Err(VerifyCitationsError::ParseClaims {
+                path: path.to_path_buf(),
+                message,
+            });
+        }
     };
     if claims.is_empty() {
         return Err(VerifyCitationsError::ParseClaims {
@@ -1237,12 +1384,12 @@ fn build_strict_entries(
 fn build_per_claim_entries(
     repo_root: &Path,
     options: &VerifyCitationsOptions,
-    raw_claims: Vec<serde_json::Value>,
+    raw_claims: Vec<RawClaimElement>,
     resolved: &mut BTreeMap<String, String>,
 ) -> Result<Vec<ClaimEntry>, VerifyCitationsError> {
     let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
     for raw in &raw_claims {
-        if let Some(id) = raw.get("id").and_then(serde_json::Value::as_str)
+        if let Some(id) = raw.value.get("id").and_then(serde_json::Value::as_str)
             && !id.is_empty()
         {
             *id_counts.entry(id.to_owned()).or_default() += 1;
@@ -1250,7 +1397,15 @@ fn build_per_claim_entries(
     }
     let mut entries = Vec::with_capacity(raw_claims.len());
     for (index, raw) in raw_claims.into_iter().enumerate() {
+        if let Some(field) = raw.duplicate_field {
+            let detail = format!("duplicate field `{field}`");
+            entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
+                index, &raw.value, None, &detail, options,
+            )));
+            continue;
+        }
         if let Some(id) = raw
+            .value
             .get("id")
             .and_then(serde_json::Value::as_str)
             .filter(|id| !id.is_empty())
@@ -1263,16 +1418,16 @@ fn build_per_claim_entries(
             }
             .to_string();
             entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
-                index, &raw, None, &detail, options,
+                index, &raw.value, None, &detail, options,
             )));
             continue;
         }
-        let claim = match serde_json::from_value::<CitationClaim>(raw.clone()) {
+        let claim = match serde_json::from_value::<CitationClaim>(raw.value.clone()) {
             Ok(claim) => claim,
             Err(err) => {
                 let detail = err.to_string();
                 entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
-                    index, &raw, None, &detail, options,
+                    index, &raw.value, None, &detail, options,
                 )));
                 continue;
             }
@@ -1281,7 +1436,7 @@ fn build_per_claim_entries(
             let detail = err.to_string();
             entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
                 index,
-                &raw,
+                &raw.value,
                 Some(&claim),
                 &detail,
                 options,
@@ -1299,7 +1454,7 @@ fn build_per_claim_entries(
                 .to_string();
                 entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
                     index,
-                    &raw,
+                    &raw.value,
                     Some(&claim),
                     &detail,
                     options,
@@ -1318,7 +1473,7 @@ fn build_per_claim_entries(
                     let detail = err.to_string();
                     entries.push(ClaimEntry::Invalid(invalid_result_from_raw(
                         index,
-                        &raw,
+                        &raw.value,
                         Some(&claim),
                         &detail,
                         options,
@@ -1361,14 +1516,17 @@ fn invalid_result_from_raw(
                 .map(str::to_owned)
         })
         .filter(|file| !file.is_empty());
-    let rev = claim
-        .and_then(|claim| claim.rev.clone())
-        .or_else(|| {
-            raw.get("rev")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| options.rev.clone());
+    let rev_present = raw.get("rev").is_some();
+    let raw_rev = claim.and_then(|claim| claim.rev.clone()).or_else(|| {
+        raw.get("rev")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    });
+    let rev = if rev_present || raw_rev.is_some() {
+        raw_rev.filter(|rev| !rev.is_empty())
+    } else {
+        options.rev.clone().filter(|rev| !rev.is_empty())
+    };
     let start_line = claim.map(|claim| claim.start_line).or_else(|| {
         raw.get("start_line")
             .and_then(serde_json::Value::as_u64)
@@ -1636,36 +1794,30 @@ fn resolve_pending_work(
             .filter(|entry| is_scannable_entry(entry))
             .map(|entry| (entry.path.as_str(), entry))
             .collect();
-        let mut rename_contents: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
-
         // Renames first: search the file git says each cited path became.
-        for relocation in &mut relocations {
-            let Some(target) = relocation.rename_target.clone() else {
-                continue;
-            };
-            if target == relocation.citation.file {
-                continue;
+        // Group by target so only one target's normalized content is live at a
+        // time instead of retaining an unbounded per-commit content cache.
+        let mut rename_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, relocation) in relocations.iter().enumerate() {
+            if let Some(target) = &relocation.rename_target
+                && target != &relocation.citation.file
+            {
+                rename_groups.entry(target.clone()).or_default().push(index);
             }
+        }
+        for (target, indices) in rename_groups {
             let Some(entry) = entries_by_path.get(target.as_str()).copied() else {
                 continue;
             };
-            let content = if let Some(cached) = rename_contents.get(&target) {
-                cached.clone()
-            } else {
-                let loaded = read_scan_content(&mut batch, entry)?;
-                rename_contents.insert(target.clone(), loaded.clone());
-                loaded
-            };
-            let Some(content) = content else {
+            let Some(content) = read_scan_content(&mut batch, entry)? else {
                 continue;
             };
-            let spans = citation_content_spans_with_options(
-                &relocation.citation,
-                &content,
-                relocation.max_span,
-                relocation.ignore_indent,
-            );
-            relocation.push_matches(&target, RelocationFound::Rename, spans);
+            let file_lines = normalized_content_lines(&content);
+            for index in indices {
+                let relocation = &mut relocations[index];
+                let spans = relocation.find_spans(&file_lines);
+                relocation.push_matches(&target, RelocationFound::Rename, spans);
+            }
         }
 
         let mut found_symbols: BTreeMap<String, (String, u32)> = BTreeMap::new();
@@ -1680,46 +1832,37 @@ fn resolve_pending_work(
                     relocation.found != Some(RelocationFound::Rename)
                         && relocation.citation.file != entry.path
                 });
-                let symbol_candidates: Vec<String> = if remaining_symbols.is_empty() {
+                let symbol_candidates: Vec<&str> = if remaining_symbols.is_empty() {
                     Vec::new()
                 } else {
-                    remaining_symbols
+                    symbols
                         .iter()
-                        .filter(|symbol| {
-                            !symbols
-                                .get(*symbol)
-                                .is_some_and(|pending| pending.cited_files.contains(&entry.path))
+                        .filter_map(|(symbol, pending)| {
+                            (remaining_symbols.contains(symbol)
+                                && !pending.cited_files.contains(&entry.path))
+                            .then_some(symbol.as_str())
                         })
-                        .cloned()
                         .collect()
                 };
                 let needs_symbol = !symbol_candidates.is_empty();
                 if !needs_snippet && !needs_symbol {
                     continue;
                 }
-                let key = (commit.clone(), entry.path.clone());
-                let cached_code = code.get(&key).cloned();
+                let code_key = needs_symbol.then(|| (commit.clone(), entry.path.clone()));
+                let cached_code = code_key.as_ref().and_then(|key| code.get(key).cloned());
                 let mut content_arc: Option<Arc<[u8]>> = None;
                 if needs_snippet || (needs_symbol && cached_code.is_none()) {
-                    content_arc = if let Some(cached) = rename_contents.get(&entry.path) {
-                        cached.clone()
-                    } else {
-                        read_scan_content(&mut batch, entry)?
-                    };
+                    content_arc = read_scan_content(&mut batch, entry)?;
                 }
                 if needs_snippet && let Some(content) = content_arc.as_ref() {
+                    let file_lines = normalized_content_lines(content);
                     for relocation in &mut relocations {
                         if relocation.found == Some(RelocationFound::Rename)
                             || relocation.citation.file == entry.path
                         {
                             continue;
                         }
-                        let spans = citation_content_spans_with_options(
-                            &relocation.citation,
-                            content,
-                            relocation.max_span,
-                            relocation.ignore_indent,
-                        );
+                        let spans = relocation.find_spans(&file_lines);
                         relocation.push_matches(&entry.path, RelocationFound::Search, spans);
                     }
                 }
@@ -1729,7 +1872,8 @@ fn resolve_pending_work(
                     } else if let Some(content) = content_arc.as_ref() {
                         let text =
                             Arc::<str>::from(lexed_code_text(Path::new(&entry.path), content));
-                        if code.len() < MAX_CODE_CACHE_ENTRIES
+                        if let Some(key) = code_key
+                            && code.len() < MAX_CODE_CACHE_ENTRIES
                             && code_bytes.saturating_add(text.len()) <= MAX_CODE_CACHE_BYTES
                         {
                             *code_bytes += text.len();
@@ -1743,10 +1887,10 @@ fn resolve_pending_work(
                         let language = anchor_language(Path::new(&entry.path));
                         for symbol in symbol_candidates {
                             if let Some(line) =
-                                first_identifier_line_in_code(&text, language, &symbol)
-                                && remaining_symbols.remove(&symbol)
+                                first_identifier_line_in_code(&text, language, symbol)
+                                && remaining_symbols.remove(symbol)
                             {
-                                found_symbols.insert(symbol, (entry.path.clone(), line));
+                                found_symbols.insert(symbol.to_owned(), (entry.path.clone(), line));
                             }
                         }
                     }
@@ -1812,6 +1956,9 @@ fn read_scan_content(
 
 fn apply_pending_relocation(results: &mut [CitationResult], relocation: PendingRelocation) {
     if relocation.cross_candidates.is_empty() {
+        if let Some(existing) = results[relocation.result_index].relocation.as_mut() {
+            existing.total = Some(existing.candidates.len());
+        }
         return;
     }
     let result = &mut results[relocation.result_index];
@@ -1892,34 +2039,79 @@ fn rename_map_between(
             )),
         });
     }
-    Ok(parse_rename_status(&output.stdout))
+    parse_rename_status(&output.stdout)
 }
 
-fn parse_rename_status(stdout: &[u8]) -> BTreeMap<String, String> {
+fn malformed_rename_status(detail: impl Into<String>) -> VerifyCitationsError {
+    VerifyCitationsError::Git {
+        operation: "diff",
+        message: bound_git_message(format!("malformed rename status output: {}", detail.into())),
+    }
+}
+
+fn parse_rename_status(stdout: &[u8]) -> Result<BTreeMap<String, String>, VerifyCitationsError> {
     let mut renames = BTreeMap::new();
-    let mut fields = stdout
-        .split(|byte| *byte == 0)
-        .filter(|field| !field.is_empty());
-    while let Some(status) = fields.next() {
-        let status = String::from_utf8_lossy(status);
-        if status.starts_with('R') || status.starts_with('C') {
-            let Some(old) = fields.next() else {
-                break;
-            };
-            let Some(new) = fields.next() else {
-                break;
-            };
-            if status.starts_with('R') {
-                renames.insert(
-                    String::from_utf8_lossy(old).into_owned(),
-                    String::from_utf8_lossy(new).into_owned(),
-                );
+    if stdout.is_empty() {
+        return Ok(renames);
+    }
+    let mut fields: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
+    if !fields.last().is_some_and(|last| last.is_empty()) {
+        return Err(malformed_rename_status("missing NUL terminator"));
+    }
+    fields.pop();
+    let mut fields = fields.into_iter();
+    while let Some(status_bytes) = fields.next() {
+        if status_bytes.is_empty() {
+            return Err(malformed_rename_status("empty status record"));
+        }
+        let status = std::str::from_utf8(status_bytes)
+            .map_err(|_| malformed_rename_status("status is not UTF-8"))?;
+        let kind = status
+            .chars()
+            .next()
+            .ok_or_else(|| malformed_rename_status("empty status"))?;
+        match kind {
+            'A' | 'D' | 'M' | 'T' => {
+                if status.len() != 1 {
+                    return Err(malformed_rename_status(format!(
+                        "unexpected status {status:?}"
+                    )));
+                }
+                let path = fields
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| malformed_rename_status(format!("truncated {status} record")))?;
+                let _ = path;
             }
-        } else if fields.next().is_none() {
-            break;
+            'R' | 'C' => {
+                if !status[1..].chars().all(|ch| ch.is_ascii_digit()) {
+                    return Err(malformed_rename_status(format!(
+                        "unexpected status {status:?}"
+                    )));
+                }
+                let old = fields
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| malformed_rename_status(format!("truncated {status} record")))?;
+                let new = fields
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| malformed_rename_status(format!("truncated {status} record")))?;
+                if kind == 'R' {
+                    renames.insert(
+                        String::from_utf8_lossy(old).into_owned(),
+                        String::from_utf8_lossy(new).into_owned(),
+                    );
+                }
+            }
+            _ => {
+                return Err(malformed_rename_status(format!(
+                    "unknown status {status:?}"
+                )));
+            }
         }
     }
-    renames
+    Ok(renames)
 }
 
 fn resolve_pending_symbols(
@@ -2492,6 +2684,53 @@ mod tests {
             read_batch_blob(&mut response, "def", 4).expect("next response"),
             Some(b"x".to_vec())
         );
+    }
+
+    #[test]
+    fn relocation_limit_zero_is_clamped_for_library_callers() {
+        let options = VerifyCitationsOptions::new("claims.json", None).with_relocation_limit(0);
+        assert_eq!(options.relocation_limit, 1);
+        let explicit = VerifyCitationsOptions::new("claims.json", None).with_relocation_limit(7);
+        assert_eq!(explicit.relocation_limit, 7);
+    }
+
+    #[test]
+    fn rename_status_parser_accepts_git_statuses_and_empty_output() {
+        assert!(parse_rename_status(b"").expect("empty output").is_empty());
+        let parsed = parse_rename_status(
+            b"R100\0old.rs\0new.rs\0C100\0copy_src.rs\0copy_dst.rs\0A\0added.rs\0D\0deleted.rs\0M\0modified.rs\0T\0type.rs\0",
+        )
+        .expect("valid status records");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.get("old.rs").map(String::as_str), Some("new.rs"));
+        assert!(!parsed.contains_key("copy_src.rs"));
+        let bare = parse_rename_status(b"R\0old.rs\0new.rs\0").expect("bare R score");
+        assert_eq!(bare.get("old.rs").map(String::as_str), Some("new.rs"));
+    }
+
+    #[test]
+    fn rename_status_parser_rejects_truncated_and_unknown_records() {
+        let cases: &[(&[u8], &str)] = &[
+            (b"R100\0old.rs\0", "truncated R"),
+            (b"R100\0old.rs\0new.rs\0C100\0a.rs\0", "truncated C"),
+            (b"R100\0old.rs", "missing NUL"),
+            (b"R100\0old.rs\0new.rs", "missing NUL terminator"),
+            (b"X\0path.rs\0", "unknown status"),
+            (b"Rbad\0old.rs\0new.rs\0", "unexpected status"),
+            (b"M100\0path.rs\0", "unexpected status"),
+            (b"M\0\0", "truncated M"),
+            (b"R100\0old.rs\0\0new.rs\0", "truncated R"),
+            (b"\0", "empty status"),
+        ];
+        for (input, expected) in cases {
+            let error = parse_rename_status(input)
+                .expect_err("malformed rename status must fail")
+                .to_string();
+            assert!(
+                error.contains(expected),
+                "expected {expected:?} in error {error:?} for input {input:?}"
+            );
+        }
     }
 
     #[test]

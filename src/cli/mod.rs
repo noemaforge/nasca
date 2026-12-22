@@ -30,10 +30,16 @@
 //! - `1` — runtime or [`crate::app::AppError`] failure. Human mode writes
 //!   `nasca: <message>` to stderr; `--json` mode writes one structured JSON
 //!   object `{"error":{"code":"<kind>","message":"..."}}` to stderr and keeps
-//!   stdout empty.
-//! - `2` — `verify-citations` bad input (malformed claims, unsafe paths,
-//!   missing input file, invalid revision), reported through the same error
-//!   envelope; clap usage errors also exit `2`.
+//!   stdout empty. `verify-citations` reports with failed citations also exit
+//!   `1`, including per-claim `invalidClaim` results from
+//!   `--per-claim-errors` (invalid claim shape, duplicate ids/JSON keys,
+//!   missing/invalid per-claim `rev`) and failed claims with relocation
+//!   suggestions from `--relocate-across-files`.
+//! - `2` — `verify-citations` bad input (malformed claims JSON, non-array top
+//!   level, empty array, unsafe paths, missing input file, invalid `--rev` or
+//!   `--from`), reported through the same error envelope; clap usage errors
+//!   also exit `2`. Without `--per-claim-errors`, invalid claim shape,
+//!   duplicate ids, and missing/invalid per-claim `rev` are also exit `2`.
 //! - `3`/`4`/`5` — `nasca changes --profile port` gate failures (structural
 //!   drift, missing evidence, fingerprint skew); the report is printed without
 //!   an error envelope.

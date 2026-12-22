@@ -7678,6 +7678,73 @@ pub fn relocate_citation_content_with_options(
     relocate_in_lines(citation, &normalized, max_span_line_diff, ignore_indent)
 }
 
+/// Normalize file content into lines once for repeated snippet searches.
+///
+/// Uses the same normalization as snippet comparison: split on `\n`, drop the
+/// extra empty line from a final line ending, and trim trailing ASCII
+/// whitespace.
+#[must_use]
+pub(crate) fn normalized_content_lines(content: &[u8]) -> Vec<&[u8]> {
+    normalized_lines(content)
+}
+
+/// Normalize a snippet into owned lines once for repeated cross-file searches.
+///
+/// The returned lines are already trailing-whitespace trimmed; leading
+/// whitespace is left in place and handled by `ignore_indent` at match time.
+#[must_use]
+pub(crate) fn normalized_snippet_lines(snippet: &str) -> Vec<Vec<u8>> {
+    normalized_lines(snippet.as_bytes())
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Find every matching span in pre-normalized `file_lines` for pre-normalized
+/// `snippet_lines`, sorted by ascending start line and including the cited
+/// range itself.
+///
+/// This is the allocation-free-per-file counterpart of
+/// [`citation_content_spans_with_options`] used by
+/// `verify-citations --relocate-across-files` so each tree blob is normalized
+/// once and each claim's snippet lines are normalized once.
+#[must_use]
+pub(crate) fn citation_spans_in_normalized_lines(
+    file_lines: &[&[u8]],
+    snippet_lines: &[Vec<u8>],
+    max_span_line_diff: u32,
+    ignore_indent: bool,
+) -> Vec<(u32, u32)> {
+    if snippet_lines.is_empty() || snippet_lines.len() > file_lines.len() {
+        return Vec::new();
+    }
+    let span_lines = snippet_lines.len();
+    let span_diff = u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX);
+    if max_span_line_diff != 0 && span_diff > max_span_line_diff {
+        return Vec::new();
+    }
+    (0..=file_lines.len() - span_lines)
+        .filter(|start| {
+            file_lines[*start..*start + span_lines]
+                .iter()
+                .zip(snippet_lines)
+                .all(|(file, snippet)| {
+                    if ignore_indent {
+                        file.trim_ascii_start() == snippet.trim_ascii_start()
+                    } else {
+                        *file == snippet.as_slice()
+                    }
+                })
+        })
+        .map(|start| {
+            let start_line = u32::try_from(start + 1).unwrap_or(u32::MAX);
+            let end_line = start_line
+                .saturating_add(u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX));
+            (start_line, end_line)
+        })
+        .collect()
+}
+
 /// Find every matching span in `content` for this citation's exact normalized
 /// snippet, sorted by ascending start line and including the cited range
 /// itself.
@@ -7696,30 +7763,13 @@ pub fn citation_content_spans_with_options(
     ignore_indent: bool,
 ) -> Vec<(u32, u32)> {
     let normalized = normalized_lines(content);
-    let snippet_lines = normalized_lines(citation.snippet.as_bytes());
-    if snippet_lines.is_empty() || snippet_lines.len() > normalized.len() {
-        return Vec::new();
-    }
-    let span_lines = snippet_lines.len();
-    let span_diff = u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX);
-    if max_span_line_diff != 0 && span_diff > max_span_line_diff {
-        return Vec::new();
-    }
-    (0..=normalized.len() - span_lines)
-        .filter(|start| {
-            lines_match(
-                &normalized[*start..*start + span_lines],
-                &snippet_lines,
-                ignore_indent,
-            )
-        })
-        .map(|start| {
-            let start_line = u32::try_from(start + 1).unwrap_or(u32::MAX);
-            let end_line = start_line
-                .saturating_add(u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX));
-            (start_line, end_line)
-        })
-        .collect()
+    let snippet_lines = normalized_snippet_lines(&citation.snippet);
+    citation_spans_in_normalized_lines(
+        &normalized,
+        &snippet_lines,
+        max_span_line_diff,
+        ignore_indent,
+    )
 }
 
 /// Shared relocation scan over normalized lines.

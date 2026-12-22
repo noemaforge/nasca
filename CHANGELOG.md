@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or existing unique same-file candidate); search matches are never suggested.
   Default output is unchanged.
 
+### Changed
+
+- Rust API note for #173/#174: `verify_citations::CitationResult` identity
+  fields (`id`, `rev`, `commit`, `file`, `start_line`, `end_line`) are now
+  `Option` so per-claim `invalidClaim` results can omit unavailable values;
+  `ReasonCounts::invalid_claim` is an `Option<usize>` serialized as
+  `invalidClaim` only with `--per-claim-errors`; `RelocatedSpan` gained
+  optional `file` and `found_by`; `CitationRelocation` gained optional `total`.
+  Existing JSON output without the new flags is unchanged.
+
 ### Fixed
 
 - `verify-citations` repository-wide symbol fallback now collects all

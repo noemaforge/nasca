@@ -32,8 +32,8 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | `0` | Success, including clean degradation from `nasca check` and probe mismatch results from `nasca probe`. `nasca doctor` also exits `0` when every check is `ok` or `warn`; `nasca verify-citations` exits `0` when every citation is valid. |
-| `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); a git runtime failure after input validation exits `1` as an error: human mode prints `nasca: <message>` to stderr, and `--json` mode emits the structured error envelope with code `git_error` on stderr (stdout stays empty). |
-| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, or unsafe citation path), using the same error envelope. |
+| `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); with `--per-claim-errors`, invalid claim shape, duplicate ids, duplicate JSON object keys, and missing or invalid per-claim `rev` values become failed `invalidClaim` results and exit `1`. Cross-file and same-file relocation suggestions from `--relocate-across-files` leave the citation failed (exit `1`). A git runtime failure after input validation exits `1` as an error: human mode prints `nasca: <message>` to stderr, and `--json` mode emits the structured error envelope with code `git_error` on stderr (stdout stays empty). |
+| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, non-array top level, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, invalid `--from`, or unsafe citation path), using the same error envelope; `--per-claim-errors` moves claim shape, duplicate id, duplicate JSON key, and per-claim `rev` failures into exit `1` results, while malformed JSON, non-array/empty arrays, invalid `--rev`, and invalid `--from` remain exit `2`. See the `verify-citations` section for the full flag and exit-code table. |
 | `3` | `nasca changes --profile port` structural fingerprint drift: any changed fingerprint delta, or an added/missing delta not relaxed by `--allow-added`/`--allow-missing`. The full report is still printed (no error envelope). |
 | `4` | `nasca changes --profile port` missing `evidence.json` on either side (without `--skip-evidence`). The full report is still printed (no error envelope). |
 | `5` | `nasca changes --profile port` fingerprint version skew between sides (without a matching `--accept-fingerprint-skew FROM:TO`). The full report is still printed (no error envelope), and the failure message names the changed fields from the fingerprint version changelog. |
@@ -1216,9 +1216,13 @@ agent-friendly per-claim handling: every input element gets a result, and a
 malformed claim becomes `valid: false` with `reason: "invalidClaim"` and the
 error message in `detail`. Every result then carries its zero-based `index`
 (omitted without the flag); a bad claim's `id` is omitted when it is missing,
-non-string, or empty. All claims sharing a duplicate `id` fail as
-`invalidClaim` because the caller cannot distinguish them, and a malformed or
-unresolvable per-claim `rev` fails only that claim. `--per-claim-errors` still
+non-string, or empty (likewise empty/unavailable `file` and `rev` fields are
+omitted rather than emitted empty). Duplicate JSON object keys within a claim
+are rejected per claim as `invalidClaim` just as the default strict parser
+rejects duplicate fields for the whole list. All claims sharing a duplicate
+`id` fail as `invalidClaim` because the caller cannot distinguish them, and a
+malformed or unresolvable per-claim `rev` fails only that claim.
+`--per-claim-errors` still
 exits `2` for invalid JSON, a non-array top level, an empty array, an invalid
 `--rev`, or an invalid `--from`; unsafe paths are still never read. The default
 (without the flag) is unchanged.
@@ -1243,8 +1247,11 @@ as the symbol fallback, honors `--max-span` and `--ignore-indent`, and shares
 one path-sorted tree pass and one persistent `git cat-file --batch` process
 with unresolved symbol scans at the same commit (no per-file git process).
 Cross-file candidates follow any same-file candidates in path/line order and
-are capped by `--relocation-limit N` (default `20`, minimum `1`); the
-`relocation.total` field reports the total match count before the cap.
+are capped by `--relocation-limit N` (default `20`, minimum `1`); the flag only
+limits cross-file candidates and has no effect without
+`--relocate-across-files`. Whenever `--relocate-across-files` is enabled and
+relocation candidates exist (same-file-only included), `relocation.total`
+reports the total candidate count before the cross-file cap.
 `relocation.suggested` is present only for a unique same-file candidate or a
 unique rename match; a search match is never suggested, even when it is the
 only match. Without the flag the output is unchanged.
@@ -1378,7 +1385,8 @@ dedented snippet can relocate when the option is enabled. Symbol-only claims do
 not have snippet relocation. With `--relocate-across-files`, cross-file
 candidates are appended after same-file candidates and carry `file` and
 `found_by` (`"rename"` or `"search"`); `relocation.total` gives the count before
-the `--relocation-limit` cap. `relocation.ambiguous` is true when the total is
+the cross-file `--relocation-limit` cap and is also present for same-file-only
+candidates when that flag is enabled. `relocation.ambiguous` is true when the total is
 greater than one; `relocation.suggested` is omitted for any search match or
 multiple candidates, and is present only for a unique same-file candidate or a
 unique rename match. Example cross-file relocation:

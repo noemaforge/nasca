@@ -52,15 +52,19 @@
 //! - `0`: success.
 //! - `2`: clap usage/validation error (unknown flag, missing argument,
 //!   invalid `--kind`, `--batch` below 1, ...), or `verify-citations` bad
-//!   input (malformed/empty claims, invalid claim shape, unsafe path,
-//!   invalid/unresolvable revision).
+//!   input (malformed/empty claims JSON, non-array top level, empty claims
+//!   array, unsafe path, invalid `--rev`/`--from`, or without
+//!   `--per-claim-errors` invalid claim shape, duplicate id, or missing/
+//!   invalid per-claim `rev`).
 //! - `1`: runtime or [`crate::app::AppError`]. Human mode prints
 //!   `nasca: <message>` to stderr. With `--json`, stderr receives one
 //!   structured JSON object
 //!   `{"error":{"code":"<kind>","message":"<message>"}}` and stdout stays
 //!   empty. `doctor` hard failures and failed `verify-citations` reports also
-//!   exit `1` after printing their full report (no error envelope); error
-//!   messages never echo submitted fragment payloads or environment secrets.
+//!   exit `1` after printing their full report (no error envelope), including
+//!   `--per-claim-errors` `invalidClaim` results and failed claims with
+//!   `--relocate-across-files` suggestions; error messages never echo
+//!   submitted fragment payloads or environment secrets.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -606,7 +610,8 @@ pub struct VerifyCitationsArgs {
     pub from: Option<String>,
 
     /// Maximum cross-file relocation candidates returned per claim (default
-    /// 20); the total match count is still reported.
+    /// 20); the total match count is still reported. Limits only cross-file
+    /// candidates and has no effect without `--relocate-across-files`.
     #[arg(
         long = "relocation-limit",
         value_name = "N",
@@ -2605,7 +2610,7 @@ fn print_verify_citations_human(
             };
             out.push_str(&format!("  {label}: invalidClaim"));
             if let Some(detail) = &result.detail {
-                out.push_str(&format!(" - {detail}"));
+                out.push_str(&format!(" - {}", escape_human_id(detail)));
             }
             out.push('\n');
             continue;
