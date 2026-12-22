@@ -90,14 +90,16 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RepoScope.lean"
-read_digest = ""
+read_against = "7ea5025c3b98"
+read_digest = "v1:sha256:ca75197adfbfd6dd3cd60b160f7c9f2c42337fbea8f864317eaf46a8a98a876f"
 rust = [
   "src/core/repo_scope.rs",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/ClaimScan.lean"
-read_digest = ""
+read_against = "7ea5025c3b98"
+read_digest = "v1:sha256:1b6545b84326fd449d75aec71a0db15c2839c4fd588d9fe9d977f53c1d7b57fc"
 rust = [
   "src/core/claim_scan.rs",
 ]
