@@ -34,11 +34,15 @@
 //! - `2` — `verify-citations` bad input (malformed claims, unsafe paths,
 //!   missing input file, invalid revision), reported through the same error
 //!   envelope; clap usage errors also exit `2`.
+//! - `3`/`4`/`5` — `nasca changes --profile port` gate failures (structural
+//!   drift, missing evidence, fingerprint skew); the report is printed without
+//!   an error envelope.
 //!
-//! `doctor` and `verify-citations` are commands that can exit `1` without an
-//! error envelope: `doctor` prints its full report when a check is a hard
-//! failure, and `verify-citations` prints its report when any citation fails
-//! (warnings never change `doctor`'s exit code).
+//! `doctor`, `verify-citations`, and port-profile `changes` are commands that
+//! can exit nonzero without an error envelope: `doctor` prints its full report
+//! when a check is a hard failure, `verify-citations` prints its report when
+//! any citation fails, and `changes --profile port` prints its report on gate
+//! failures (warnings never change `doctor`'s exit code).
 
 use std::ffi::OsString;
 

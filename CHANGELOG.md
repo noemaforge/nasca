@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Structural fingerprint module and published schema (issue #138):
+  `src/fingerprint.rs` defines the versioned (`"fingerprint": 1`)
+  deterministic structural-vs-prose split of an assembled OpenAPI 3.1 contract
+  (`summary`, `description`, examples, `externalDocs`, and `tags` ignored;
+  paths, methods, operation ids, parameters, statuses, headers, content types,
+  security, schema keywords, and `$ref` targets compared), with per-operation
+  views, a `schemas` map, depth-capped recursion, a version field changelog,
+  and remove+add rename diffs with likely-rename hints.
+  `schemas/fingerprint-v1.schema.json` is validated by
+  `tests/fingerprint_schema.rs`.
+- `nasca changes` plain-files comparison mode (issue #137):
+  `--spec-a PATH --spec-b PATH [--evidence-a PATH] [--evidence-b PATH]`
+  compares two standalone spec+evidence pairs read-only with no git
+  subprocess, worktree, or workspace copy; evidence defaults to sibling
+  `evidence.json`; `ChangeReport.mode` is `plain` and side provenance records
+  paths plus `spec_sha256`/`evidence_sha256`; combining the flags with
+  `--from`/`--to`/`--spec` is a usage error (exit `2`).
+- `nasca changes --profile port` port conformance gate (issue #139): strict
+  fingerprint equality with `--allow-added`, `--allow-missing`,
+  `--skip-evidence`, version-pair-scoped `--accept-fingerprint-skew X:Y`, and a
+  reserved `--briefs DIR` hook; works in git and plain-files modes, reports
+  per-delta grades (`PORT-DRIFT`, `PORT-ADDED`, `PORT-MISSING`,
+  `EVIDENCE-MISSING`, `FINGERPRINT-SKEW`), supports an optional
+  `fingerprint.json` sidecar for skew testing, and uses distinct exit codes
+  `3` (drift), `4` (missing evidence), and `5` (skew) with priority skew >
+  evidence > drift while still printing the report. Standard profile output
+  is unchanged.
 - `nasca verify-citations CLAIMS [--rev REF]` (issue #165): verify a JSON array
   of citations against committed git blobs without a spec, adapter, or
   `.nasca/` workspace. Paths are confined to repo-root-relative git tree

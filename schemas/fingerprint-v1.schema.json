@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json",
+  "title": "Nasca structural fingerprint (format version 1)",
+  "description": "JSON Schema (Draft 2020-12) for the versioned structural fingerprint of an assembled OpenAPI 3.1 contract (issue #138). The fingerprint ignores prose fields (summary, description, example/examples, externalDocs, tags) and compares structural fields: paths, methods, operationId, parameter name/in/required/schema, status codes, response headers, content types, security requirements, and schema type/format/enum/pattern/bounds/nullable/default/additionalProperties/required/items/properties plus $ref targets. Ordering is deterministic (BTree maps and sorted arrays) so identical contracts serialize byte-identically. `fingerprint` is the format version; comparisons across versions are detected by the port gate and diagnosed from the version field changelog.",
+  "type": "object",
+  "required": ["fingerprint", "operations", "schemas"],
+  "properties": {
+    "fingerprint": {
+      "const": 1,
+      "description": "Structural fingerprint format version. Version 1 is the initial versioned definition."
+    },
+    "operations": {
+      "type": "array",
+      "description": "Per-operation structural view, sorted by (method, path). Reusable by the port-brief checklist.",
+      "items": { "$ref": "#/$defs/operation" }
+    },
+    "schemas": {
+      "type": "object",
+      "description": "Component schema shapes keyed by schema name (names are structural), sorted by name.",
+      "additionalProperties": { "$ref": "#/$defs/schemaShape" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "operation": {
+      "type": "object",
+      "required": ["method", "path", "parameters", "responses", "security"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"],
+          "description": "Uppercase HTTP method."
+        },
+        "path": {
+          "type": "string",
+          "description": "OpenAPI path template."
+        },
+        "operation_id": {
+          "type": "string",
+          "description": "OpenAPI operationId, when present."
+        },
+        "parameters": {
+          "type": "array",
+          "description": "Parameters sorted by (in, name).",
+          "items": { "$ref": "#/$defs/parameter" }
+        },
+        "request_body": { "$ref": "#/$defs/requestBody" },
+        "responses": {
+          "type": "array",
+          "description": "Responses sorted by status key.",
+          "items": { "$ref": "#/$defs/response" }
+        },
+        "security": {
+          "type": "array",
+          "description": "Effective security requirements, canonicalized and sorted.",
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["name", "in", "required", "schema"],
+      "properties": {
+        "name": { "type": "string" },
+        "in": { "type": "string" },
+        "required": { "type": "boolean" },
+        "schema": { "$ref": "#/$defs/schemaShape" }
+      },
+      "additionalProperties": false
+    },
+    "requestBody": {
+      "type": "object",
+      "required": ["required", "content"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "content": {
+          "type": "object",
+          "description": "Lowercase content types mapped to schema shapes.",
+          "additionalProperties": { "$ref": "#/$defs/schemaShape" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "required": ["status", "headers", "content"],
+      "properties": {
+        "status": { "type": "string" },
+        "headers": {
+          "type": "object",
+          "description": "Response header names mapped to their schema shapes.",
+          "additionalProperties": { "$ref": "#/$defs/schemaShape" }
+        },
+        "content": {
+          "type": "object",
+          "description": "Lowercase content types mapped to schema shapes.",
+          "additionalProperties": { "$ref": "#/$defs/schemaShape" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "schemaShape": {
+      "type": "object",
+      "description": "Structural schema shape. Only structural keywords are retained; prose fields (description, examples, example, title, externalDocs, tags, summary) are ignored. Names, format, default, and nullable are structural.",
+      "properties": {
+        "$ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reference target (local or external), compared by name."
+        },
+        "boolean": {
+          "type": "boolean",
+          "description": "JSON Schema boolean schema value (true/false)."
+        },
+        "type": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Canonical sorted type set."
+        },
+        "format": { "type": "string" },
+        "enum": {
+          "type": "array",
+          "description": "Enum values in canonical serialized order."
+        },
+        "pattern": { "type": "string" },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "exclusiveMinimum": { "type": "number" },
+        "exclusiveMaximum": { "type": "number" },
+        "multipleOf": { "type": "number" },
+        "minLength": { "type": "number" },
+        "maxLength": { "type": "number" },
+        "minItems": { "type": "number" },
+        "maxItems": { "type": "number" },
+        "minProperties": { "type": "number" },
+        "maxProperties": { "type": "number" },
+        "uniqueItems": { "type": "boolean" },
+        "nullable": { "type": "boolean" },
+        "default": {
+          "description": "Default value when the field is omitted (any JSON value, including null)."
+        },
+        "additionalProperties": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "$ref": "#/$defs/schemaShape" }
+          ]
+        },
+        "required": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Required property names, sorted as a set."
+        },
+        "items": { "$ref": "#/$defs/schemaShape" },
+        "properties": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/schemaShape" }
+        },
+        "x-fingerprint-truncated": {
+          "type": "boolean",
+          "description": "Set when schema traversal stopped at the maximum nesting depth."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

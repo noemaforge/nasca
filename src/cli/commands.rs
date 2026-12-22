@@ -8,7 +8,7 @@
 //! - `nasca init [REPO] [--repin]`
 //! - `nasca discover [REPO] [--include GLOB]... [--include-tests]`
 //! - `nasca refresh [--since REF] ...`
-//! - `nasca changes --from REF [--to REF] [--spec PATH] [--vimanam PATH]`
+//! - `nasca changes --from REF [--to REF] [--spec PATH] [--vimanam PATH] [--profile standard|port]` or `nasca changes --spec-a PATH --spec-b PATH [--evidence-a PATH] [--evidence-b PATH]`
 //! - `nasca next [--kind schema|route|requeue] [--batch N] [--lease-secs N]`
 //! - `nasca submit <FILE|-> --claim-id ID`
 //! - `nasca renew --claim-id ID [--lease-secs N]`
@@ -268,30 +268,141 @@ pub struct RefreshArgs {
     pub repin: bool,
 }
 
-/// Arguments for `nasca changes --from REF [--to REF] [--spec PATH]
-/// [--vimanam PATH]`.
+/// Profile selected by `nasca changes --profile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileArg {
+    /// Existing breaking/review/non-breaking change report.
+    Standard,
+    /// Strict port conformance gate over structural fingerprints.
+    Port,
+}
+
+impl From<ProfileArg> for crate::changes::ChangeProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Standard => Self::Standard,
+            ProfileArg::Port => Self::Port,
+        }
+    }
+}
+
+/// Parse `--accept-fingerprint-skew X:Y`.
+fn parse_fingerprint_skew(value: &str) -> Result<crate::changes::FingerprintSkew, String> {
+    crate::changes::FingerprintSkew::parse(value)
+}
+
+/// Arguments for `nasca changes` (git revisions or plain-files comparison,
+/// standard report or port conformance gate).
 #[derive(Debug, Args)]
 pub struct ChangesArgs {
-    /// Older git revision (commit, branch, tag, or remote ref).
-    #[arg(long = "from", value_name = "REF")]
-    pub from: String,
+    /// Older git revision (commit, branch, tag, or remote ref). Required in
+    /// git mode; mutually exclusive with --spec-a/--spec-b.
+    #[arg(
+        long = "from",
+        value_name = "REF",
+        required_unless_present_any = ["spec_a", "spec_b"],
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub from: Option<String>,
 
     /// Newer git revision (default: HEAD). Only committed revisions are
     /// compared; uncommitted working-tree changes are ignored with a warning.
-    #[arg(long = "to", value_name = "REF", default_value = crate::changes::DEFAULT_TO_REF)]
-    pub to: String,
+    #[arg(
+        long = "to",
+        value_name = "REF",
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub to: Option<String>,
 
     /// Committed spec path read at both revisions (its sibling
     /// `evidence.json` is read alongside it) instead of assembling the
     /// workspace into throwaway worktrees.
-    #[arg(long = "spec", value_name = "PATH")]
+    #[arg(
+        long = "spec",
+        value_name = "PATH",
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
     pub spec: Option<PathBuf>,
+
+    /// Plain-files mode: older standalone spec path (read-only, no git).
+    #[arg(
+        long = "spec-a",
+        value_name = "PATH",
+        requires = "spec_b",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub spec_a: Option<PathBuf>,
+
+    /// Plain-files mode: newer standalone spec path (read-only, no git).
+    #[arg(
+        long = "spec-b",
+        value_name = "PATH",
+        requires = "spec_a",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub spec_b: Option<PathBuf>,
+
+    /// Plain-files mode: older evidence sidecar (default: sibling
+    /// `evidence.json` next to --spec-a).
+    #[arg(
+        long = "evidence-a",
+        value_name = "PATH",
+        requires = "spec_a",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub evidence_a: Option<PathBuf>,
+
+    /// Plain-files mode: newer evidence sidecar (default: sibling
+    /// `evidence.json` next to --spec-b).
+    #[arg(
+        long = "evidence-b",
+        value_name = "PATH",
+        requires = "spec_b",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub evidence_b: Option<PathBuf>,
 
     /// Path or name of the `vimanam` CLI binary for the structural diff
     /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
     /// Nasca's own diff when the binary or its `diff` subcommand is missing.
     #[arg(long = "vimanam", value_name = "PATH")]
     pub vimanam: Option<PathBuf>,
+
+    /// Diff profile: `standard` (default) reports breaking/review/non-breaking
+    /// changes; `port` is the strict fingerprint conformance gate.
+    #[arg(
+        long = "profile",
+        value_enum,
+        default_value = "standard",
+        value_name = "PROFILE"
+    )]
+    pub profile: ProfileArg,
+
+    /// Port profile: permit added fingerprint deltas (PORT-ADDED).
+    #[arg(long = "allow-added")]
+    pub allow_added: bool,
+
+    /// Port profile: permit missing fingerprint deltas (PORT-MISSING).
+    #[arg(long = "allow-missing")]
+    pub allow_missing: bool,
+
+    /// Port profile: downgrade missing evidence.json to a loud warning.
+    #[arg(long = "skip-evidence")]
+    pub skip_evidence: bool,
+
+    /// Port profile: accept one exact fingerprint version pair (X:Y, for
+    /// example 1:2); warns and diffs best-effort instead of failing on skew.
+    #[arg(
+        long = "accept-fingerprint-skew",
+        value_name = "X:Y",
+        value_parser = parse_fingerprint_skew
+    )]
+    pub accept_fingerprint_skew: Option<crate::changes::FingerprintSkew>,
+
+    /// Port brief bundle directory hook (issue #140; reserved, not
+    /// implemented in this phase).
+    #[arg(long = "briefs", value_name = "DIR")]
+    pub briefs: Option<PathBuf>,
 }
 
 /// Task-kind filter accepted by `nasca next --kind`.
@@ -1040,12 +1151,52 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Changes(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            let mut options = crate::changes::ChangesOptions::new(&args.from, &args.to);
+            let profile: crate::changes::ChangeProfile = args.profile.into();
+            if args.briefs.is_some() {
+                return Err(CliError::with_exit_code(
+                    "briefs_unsupported",
+                    "--briefs is reserved for the port brief bundle workflow (issue #140) and is not implemented yet",
+                    2,
+                ));
+            }
+            if profile == crate::changes::ChangeProfile::Standard
+                && (args.allow_added
+                    || args.allow_missing
+                    || args.skip_evidence
+                    || args.accept_fingerprint_skew.is_some())
+            {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--allow-added, --allow-missing, --skip-evidence, and --accept-fingerprint-skew require --profile port",
+                    2,
+                ));
+            }
+            let from = args.from.unwrap_or_default();
+            let to = args
+                .to
+                .unwrap_or_else(|| crate::changes::DEFAULT_TO_REF.to_owned());
+            let mut options = crate::changes::ChangesOptions::new(from, to).with_profile(profile);
             if let Some(spec) = args.spec {
                 options = options.with_spec(spec);
             }
+            if let (Some(spec_a), Some(spec_b)) = (args.spec_a, args.spec_b) {
+                options = options.with_plain_specs(spec_a, spec_b);
+            }
+            if let Some(evidence_a) = args.evidence_a {
+                options = options.with_evidence_a(evidence_a);
+            }
+            if let Some(evidence_b) = args.evidence_b {
+                options = options.with_evidence_b(evidence_b);
+            }
             if let Some(vimanam) = args.vimanam {
                 options = options.with_vimanam(vimanam);
+            }
+            options = options
+                .with_allow_added(args.allow_added)
+                .with_allow_missing(args.allow_missing)
+                .with_skip_evidence(args.skip_evidence);
+            if let Some(skew) = args.accept_fingerprint_skew {
+                options = options.with_accept_fingerprint_skew(skew);
             }
             let report = crate::changes::run(&repo, &options)
                 .map_err(|err| CliError::new(err.code(), err.to_string()))?;
@@ -1054,6 +1205,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             } else {
                 write_stdout(&report.render_markdown())?;
             }
+            return Ok(report.exit_code());
         }
         Command::Next(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);

@@ -56,7 +56,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::{App, AppError, AssembleOptions};
+use crate::fingerprint::{
+    FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
+    changed_fields_between, diff_fingerprints, fingerprint,
+};
 use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
+use crate::io::sha256::sha256_hex;
 use crate::io::store::backup_workspace_read_only;
 use crate::io::vimanam::{VimanamOptions, detect_diff, diff_json};
 
@@ -72,6 +77,18 @@ pub const ENGINE_NASCA: &str = "nasca";
 /// Structural diff engine backed by the external `vimanam diff`.
 pub const ENGINE_VIMANAM: &str = "vimanam";
 
+/// Port-profile exit code: structural fingerprint drift (changed delta, or an
+/// added/missing delta not relaxed by `--allow-added`/`--allow-missing`).
+pub const PORT_EXIT_DRIFT: i32 = 3;
+
+/// Port-profile exit code: `evidence.json` missing on either side and not
+/// relaxed by `--skip-evidence`.
+pub const PORT_EXIT_EVIDENCE_MISSING: i32 = 4;
+
+/// Port-profile exit code: fingerprint version skew between sides and not
+/// accepted by `--accept-fingerprint-skew X:Y`.
+pub const PORT_EXIT_SKEW: i32 = 5;
+
 /// Scratch directory (relative to the repository root) for throwaway
 /// worktrees.
 const SCRATCH_DIR: &str = ".scratch";
@@ -86,6 +103,148 @@ const HTTP_METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
+/// Report comparison mode (`git` revisions vs plain files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportMode {
+    /// Compare two committed revisions of one repository (default; omitted
+    /// from serialized reports for backward compatibility).
+    #[default]
+    Git,
+    /// Compare two standalone spec+evidence file pairs without git (#137).
+    Plain,
+}
+
+impl ReportMode {
+    /// Whether this is the default git mode (omitted from JSON when true).
+    #[must_use]
+    pub const fn is_git(&self) -> bool {
+        matches!(self, Self::Git)
+    }
+}
+
+/// Diff profile for `nasca changes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeProfile {
+    /// Existing breaking/review/non-breaking report (default; omitted from
+    /// serialized reports for backward compatibility).
+    #[default]
+    Standard,
+    /// Strict port conformance gate over structural fingerprints (#139).
+    Port,
+}
+
+impl ChangeProfile {
+    /// Whether this is the default standard profile (omitted from JSON when
+    /// true).
+    #[must_use]
+    pub const fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+}
+
+/// Per-delta grade in the port profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING-KEBAB-CASE")]
+pub enum PortGrade {
+    /// Structural field changed; always fails the port gate.
+    PortDrift,
+    /// Structural element only in the newer (port) fingerprint.
+    PortAdded,
+    /// Structural element only in the older (original) fingerprint.
+    PortMissing,
+    /// Evidence sidecar missing on a side.
+    EvidenceMissing,
+    /// Fingerprint versions differ between sides.
+    FingerprintSkew,
+}
+
+impl PortGrade {
+    /// Stable uppercase spelling used in human output and JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PortDrift => "PORT-DRIFT",
+            Self::PortAdded => "PORT-ADDED",
+            Self::PortMissing => "PORT-MISSING",
+            Self::EvidenceMissing => "EVIDENCE-MISSING",
+            Self::FingerprintSkew => "FINGERPRINT-SKEW",
+        }
+    }
+}
+
+/// Failure class of the port profile gate, used for distinct exit codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortFailureClass {
+    /// Unrelaxed structural fingerprint drift.
+    StructuralDrift,
+    /// Missing evidence sidecar on either side.
+    MissingEvidence,
+    /// Fingerprint version skew between sides.
+    FingerprintSkew,
+}
+
+/// Version-pair scope accepted by `--accept-fingerprint-skew X:Y`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FingerprintSkew {
+    /// Older/from side fingerprint version.
+    pub from: u32,
+    /// Newer/to side fingerprint version.
+    pub to: u32,
+}
+
+impl FingerprintSkew {
+    /// Parse `X:Y` with positive integer versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human message when the spelling is not exactly `X:Y` or a
+    /// version is zero.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let mut parts = value.split(':');
+        let from = parts.next().unwrap_or("");
+        let to = parts.next().unwrap_or("");
+        if parts.next().is_some() || from.is_empty() || to.is_empty() {
+            return Err(format!(
+                "invalid fingerprint skew {value:?}: expected FROM:TO (for example 1:2)"
+            ));
+        }
+        let parse = |part: &str| -> Result<u32, String> {
+            let version: u32 = part
+                .parse()
+                .map_err(|_| format!("invalid fingerprint version {part:?} in {value:?}"))?;
+            if version == 0 {
+                return Err(format!(
+                    "fingerprint versions in {value:?} must be positive integers"
+                ));
+            }
+            Ok(version)
+        };
+        let from = parse(from)?;
+        let to = parse(to)?;
+        if from == to {
+            return Err(format!(
+                "invalid fingerprint skew {value:?}: versions must differ"
+            ));
+        }
+        Ok(Self { from, to })
+    }
+
+    /// Whether this pair scopes the observed side versions.
+    #[must_use]
+    pub const fn matches(self, from: u32, to: u32) -> bool {
+        self.from == from && self.to == to
+    }
+}
+
+impl fmt::Display for FingerprintSkew {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.from, self.to)
+    }
+}
+
 /// Options for one `nasca changes` run.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChangesOptions {
@@ -98,6 +257,26 @@ pub struct ChangesOptions {
     pub spec: Option<PathBuf>,
     /// `vimanam` binary override for the structural diff.
     pub vimanam: Option<PathBuf>,
+    /// Plain-files mode: older spec path (#137).
+    pub spec_a: Option<PathBuf>,
+    /// Plain-files mode: newer spec path (#137).
+    pub spec_b: Option<PathBuf>,
+    /// Plain-files mode: older evidence sidecar override.
+    pub evidence_a: Option<PathBuf>,
+    /// Plain-files mode: newer evidence sidecar override.
+    pub evidence_b: Option<PathBuf>,
+    /// Diff profile (`standard` default or `port` gate).
+    pub profile: ChangeProfile,
+    /// Port profile: permit added fingerprint deltas.
+    pub allow_added: bool,
+    /// Port profile: permit missing fingerprint deltas.
+    pub allow_missing: bool,
+    /// Port profile: downgrade missing evidence to a warning.
+    pub skip_evidence: bool,
+    /// Port profile: accept one exact fingerprint version pair (X:Y).
+    pub accept_fingerprint_skew: Option<FingerprintSkew>,
+    /// Port brief bundle directory hook (issue #140, next phase).
+    pub briefs: Option<PathBuf>,
 }
 
 impl ChangesOptions {
@@ -107,8 +286,7 @@ impl ChangesOptions {
         Self {
             from: from.into(),
             to: to.into(),
-            spec: None,
-            vimanam: None,
+            ..Self::default()
         }
     }
 
@@ -124,6 +302,80 @@ impl ChangesOptions {
     pub fn with_vimanam(mut self, vimanam: impl Into<PathBuf>) -> Self {
         self.vimanam = Some(vimanam.into());
         self
+    }
+
+    /// Compare two standalone spec+evidence pairs instead of git revisions.
+    #[must_use]
+    pub fn with_plain_specs(
+        mut self,
+        spec_a: impl Into<PathBuf>,
+        spec_b: impl Into<PathBuf>,
+    ) -> Self {
+        self.spec_a = Some(spec_a.into());
+        self.spec_b = Some(spec_b.into());
+        self
+    }
+
+    /// Override the older evidence sidecar in plain-files mode.
+    #[must_use]
+    pub fn with_evidence_a(mut self, evidence_a: impl Into<PathBuf>) -> Self {
+        self.evidence_a = Some(evidence_a.into());
+        self
+    }
+
+    /// Override the newer evidence sidecar in plain-files mode.
+    #[must_use]
+    pub fn with_evidence_b(mut self, evidence_b: impl Into<PathBuf>) -> Self {
+        self.evidence_b = Some(evidence_b.into());
+        self
+    }
+
+    /// Select the diff profile.
+    #[must_use]
+    pub fn with_profile(mut self, profile: ChangeProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Permit added fingerprint deltas in the port profile.
+    #[must_use]
+    pub fn with_allow_added(mut self, allow_added: bool) -> Self {
+        self.allow_added = allow_added;
+        self
+    }
+
+    /// Permit missing fingerprint deltas in the port profile.
+    #[must_use]
+    pub fn with_allow_missing(mut self, allow_missing: bool) -> Self {
+        self.allow_missing = allow_missing;
+        self
+    }
+
+    /// Downgrade missing evidence to a warning in the port profile.
+    #[must_use]
+    pub fn with_skip_evidence(mut self, skip_evidence: bool) -> Self {
+        self.skip_evidence = skip_evidence;
+        self
+    }
+
+    /// Accept one exact fingerprint version pair in the port profile.
+    #[must_use]
+    pub fn with_accept_fingerprint_skew(mut self, skew: FingerprintSkew) -> Self {
+        self.accept_fingerprint_skew = Some(skew);
+        self
+    }
+
+    /// Reserve the brief bundle directory hook for issue #140.
+    #[must_use]
+    pub fn with_briefs(mut self, briefs: impl Into<PathBuf>) -> Self {
+        self.briefs = Some(briefs.into());
+        self
+    }
+
+    /// Whether this run uses plain-files comparison mode.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        self.spec_a.is_some() || self.spec_b.is_some()
     }
 }
 
@@ -181,6 +433,27 @@ pub enum ChangesError {
         /// Why it was rejected.
         detail: String,
     },
+    /// Plain-files options are incomplete or contradictory.
+    PlainOptions {
+        /// Why the options were rejected.
+        detail: String,
+    },
+    /// A plain-mode file could not be read.
+    FileIo {
+        /// Path that failed.
+        path: PathBuf,
+        /// Underlying message.
+        message: String,
+    },
+    /// An optional `fingerprint.json` sidecar cannot be parsed.
+    Fingerprint {
+        /// Revision/path label.
+        source: String,
+        /// Parser message.
+        message: String,
+    },
+    /// `--briefs` is reserved for issue #140 and not implemented yet.
+    BriefsUnsupported,
 }
 
 impl ChangesError {
@@ -197,6 +470,10 @@ impl ChangesError {
             Self::WorkspaceMissing { .. } => "workspace_missing",
             Self::Assembly { .. } => "assembly_error",
             Self::SpecPath { .. } => "invalid_spec_path",
+            Self::PlainOptions { .. } => "invalid_arguments",
+            Self::FileIo { .. } => "io_error",
+            Self::Fingerprint { .. } => "fingerprint_error",
+            Self::BriefsUnsupported => "briefs_unsupported",
         }
     }
 }
@@ -229,6 +506,17 @@ impl fmt::Display for ChangesError {
             Self::SpecPath { path, detail } => {
                 write!(f, "invalid --spec path {}: {detail}", path.display())
             }
+            Self::PlainOptions { detail } => write!(f, "invalid plain-files options: {detail}"),
+            Self::FileIo { path, message } => {
+                write!(f, "could not read {}: {message}", path.display())
+            }
+            Self::Fingerprint { source, message } => {
+                write!(f, "invalid fingerprint sidecar at {source}: {message}")
+            }
+            Self::BriefsUnsupported => write!(
+                f,
+                "--briefs is reserved for the port brief bundle workflow (issue #140) and is not implemented yet"
+            ),
         }
     }
 }
@@ -244,7 +532,11 @@ impl std::error::Error for ChangesError {
             | Self::Evidence { .. }
             | Self::WorkspaceMissing { .. }
             | Self::Assembly { .. }
-            | Self::SpecPath { .. } => None,
+            | Self::SpecPath { .. }
+            | Self::PlainOptions { .. }
+            | Self::FileIo { .. }
+            | Self::Fingerprint { .. }
+            | Self::BriefsUnsupported => None,
         }
     }
 }
@@ -286,6 +578,16 @@ pub struct SideInfo {
     /// Spec path read or assembled, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_path: Option<String>,
+    /// Evidence sidecar path in plain-files mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_path: Option<String>,
+    /// SHA-256 of the spec bytes in plain-files mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_sha256: Option<String>,
+    /// SHA-256 of the evidence sidecar bytes in plain-files mode (omitted
+    /// when the sidecar is missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_sha256: Option<String>,
     /// Distinct OpenAPI path keys.
     #[serde(default)]
     pub paths: usize,
@@ -447,6 +749,15 @@ pub struct Change {
     /// Operations that reach the changed schema (or the operation itself).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected_operations: Vec<String>,
+    /// Port-profile per-delta grade (`PORT-DRIFT`, `PORT-ADDED`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<PortGrade>,
+    /// Likely schema rename hint for a remove+add pair in the port profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub likely_rename: Option<LikelyRename>,
+    /// Extra diagnostic detail (for example skew changed fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Pointer to look up on the older side (differs for moves/renames).
     #[serde(skip)]
     pub(crate) pointer_before: Option<String>,
@@ -491,6 +802,9 @@ impl Change {
             evidence_before: None,
             evidence_after: None,
             affected_operations: Vec::new(),
+            grade: None,
+            likely_rename: None,
+            detail: None,
             pointer_before: None,
             pointer_after: None,
             skip_before,
@@ -520,6 +834,20 @@ impl Change {
         self
     }
 
+    /// Record the older value when present.
+    #[must_use]
+    pub fn with_before_opt(mut self, before: Option<String>) -> Self {
+        self.before = before;
+        self
+    }
+
+    /// Record the newer value when present.
+    #[must_use]
+    pub fn with_after_opt(mut self, after: Option<String>) -> Self {
+        self.after = after;
+        self
+    }
+
     /// Look up older evidence at a different pointer (moves/renames).
     #[must_use]
     pub fn with_pointer_before(mut self, pointer: impl Into<String>) -> Self {
@@ -541,6 +869,27 @@ impl Change {
         self
     }
 
+    /// Attach a port-profile grade.
+    #[must_use]
+    pub fn with_grade(mut self, grade: PortGrade) -> Self {
+        self.grade = Some(grade);
+        self
+    }
+
+    /// Attach a likely schema rename hint.
+    #[must_use]
+    pub fn with_likely_rename(mut self, likely_rename: LikelyRename) -> Self {
+        self.likely_rename = Some(likely_rename);
+        self
+    }
+
+    /// Attach extra diagnostic detail.
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
     /// `METHOD /path` label when the change is operation-scoped.
     #[must_use]
     fn operation_label(&self) -> Option<String> {
@@ -549,6 +898,44 @@ impl Change {
             .zip(self.path.as_deref())
             .map(|(method, path)| format!("{method} {path}"))
     }
+}
+
+/// Port-profile gate summary and exit-code class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortGateSummary {
+    /// Whether the gate passed (exit code `0`).
+    pub passed: bool,
+    /// Process exit code implied by this report (`0` or a port failure code).
+    pub exit_code: i32,
+    /// Added fingerprint deltas observed.
+    pub added: usize,
+    /// Missing fingerprint deltas observed.
+    pub missing: usize,
+    /// Changed fingerprint deltas observed.
+    pub changed: usize,
+    /// Whether `--allow-added` was set.
+    pub allowed_added: bool,
+    /// Whether `--allow-missing` was set.
+    pub allowed_missing: bool,
+    /// Whether evidence was missing on either side.
+    pub evidence_missing: bool,
+    /// Whether `--skip-evidence` was set.
+    pub skip_evidence: bool,
+    /// Whether fingerprint versions differed between sides.
+    pub fingerprint_skew: bool,
+    /// Accepted version pair (`FROM:TO`), when `--accept-fingerprint-skew`
+    /// matched the observed pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_skew: Option<String>,
+    /// Version of the older/from fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_fingerprint: Option<u32>,
+    /// Version of the newer/to fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_fingerprint: Option<u32>,
+    /// Winning failure class when the gate failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<PortFailureClass>,
 }
 
 /// The full contract change report.
@@ -561,6 +948,12 @@ pub struct ChangeReport {
     /// Spec path compared, when a committed spec was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_path: Option<String>,
+    /// Comparison mode; omitted when `git` for backward compatibility.
+    #[serde(default, skip_serializing_if = "ReportMode::is_git")]
+    pub mode: ReportMode,
+    /// Diff profile; omitted when `standard` for backward compatibility.
+    #[serde(default, skip_serializing_if = "ChangeProfile::is_standard")]
+    pub profile: ChangeProfile,
     /// Structural diff engine actually used (`nasca` or `vimanam`).
     pub engine: String,
     /// Version reported by the selected Vimanam binary, when it was used.
@@ -570,8 +963,12 @@ pub struct ChangeReport {
     pub summary: ChangeSummary,
     /// How each side was obtained.
     pub sides: Sides,
-    /// Sorted, de-duplicated changes.
+    /// Sorted, de-duplicated changes. In the `port` profile these are
+    /// fingerprint-level delta records carrying `grade`.
     pub changes: Vec<Change>,
+    /// Port-profile gate summary; present only in the `port` profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_gate: Option<PortGateSummary>,
     /// Non-fatal notes (degraded Vimanam, missing evidence, dirty tree, ...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -590,6 +987,9 @@ impl ChangeReport {
                 .then_with(|| left.path.cmp(&right.path))
                 .then_with(|| left.before.cmp(&right.before))
                 .then_with(|| left.after.cmp(&right.after))
+                .then_with(|| left.grade.cmp(&right.grade))
+                .then_with(|| left.likely_rename.cmp(&right.likely_rename))
+                .then_with(|| left.detail.cmp(&right.detail))
         });
         self.changes.dedup_by(|left, right| {
             left.kind == right.kind
@@ -597,10 +997,21 @@ impl ChangeReport {
                 && left.pointer == right.pointer
                 && left.before == right.before
                 && left.after == right.after
+                && left.grade == right.grade
         });
         self.summary.breaking = count_severity(&self.changes, Severity::Breaking);
         self.summary.non_breaking = count_severity(&self.changes, Severity::NonBreaking);
         self.summary.review = count_severity(&self.changes, Severity::Review);
+    }
+
+    /// Process exit code implied by this report.
+    ///
+    /// Standard reports always return `0` (the report is the product, not a
+    /// gate). Port reports return the winning gate failure code (`3` drift,
+    /// `4` missing evidence, `5` fingerprint skew) or `0` when the gate passes.
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        self.port_gate.as_ref().map_or(0, |gate| gate.exit_code)
     }
 
     /// Render the report as a Markdown PR comment.
@@ -609,19 +1020,44 @@ impl ChangeReport {
         use std::fmt::Write as _;
         let mut out = String::new();
         out.push_str("# Contract change report\n\n");
+        let mode_suffix = if self.mode == ReportMode::Plain {
+            " · mode `plain`"
+        } else {
+            ""
+        };
+        let profile_suffix = if self.profile == ChangeProfile::Port {
+            " · profile `port`"
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "{} → {} · engine `{}`{}",
+            "{} → {} · engine `{}`{}{}{}",
             self.from.label(),
             self.to.label(),
             self.engine,
             self.vimanam_version
                 .as_deref()
                 .map(|version| format!(" (vimanam {version})"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            mode_suffix,
+            profile_suffix
         );
         if let Some(spec) = &self.spec_path {
             let _ = writeln!(out, "\nspec: `{spec}`");
+        }
+        if self.mode == ReportMode::Plain {
+            let _ = writeln!(out, "\nmode: `plain`");
+            for (label, side) in [("from", &self.sides.from), ("to", &self.sides.to)] {
+                let _ = writeln!(
+                    out,
+                    "- {label}: spec `{}` (sha256 `{}`) · evidence `{}` (sha256 `{}`)",
+                    side.spec_path.as_deref().unwrap_or("(none)"),
+                    side.spec_sha256.as_deref().unwrap_or("(none)"),
+                    side.evidence_path.as_deref().unwrap_or("(none)"),
+                    side.evidence_sha256.as_deref().unwrap_or("(none)")
+                );
+            }
         }
         let _ = writeln!(
             out,
@@ -634,16 +1070,35 @@ impl ChangeReport {
             self.summary.operations_removed,
             self.summary.operations_changed
         );
+        if let Some(gate) = &self.port_gate {
+            let _ = writeln!(
+                out,
+                "\n**Port gate:** {} (exit {}) · added {} · missing {} · changed {}",
+                if gate.passed { "pass" } else { "fail" },
+                gate.exit_code,
+                gate.added,
+                gate.missing,
+                gate.changed
+            );
+        }
         for warning in &self.warnings {
             let _ = writeln!(out, "\n> warning: {warning}");
         }
         if self.changes.is_empty() {
-            let _ = writeln!(
-                out,
-                "\nNo contract changes between `{}` and `{}`.",
-                short_commit(&self.from.commit),
-                short_commit(&self.to.commit)
-            );
+            if self.profile == ChangeProfile::Port {
+                let _ = writeln!(
+                    out,
+                    "\nNo structural fingerprint changes between `{}` and `{}`.",
+                    self.from.reference, self.to.reference
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "\nNo contract changes between `{}` and `{}`.",
+                    short_commit(&self.from.commit),
+                    short_commit(&self.to.commit)
+                );
+            }
             return out;
         }
         for severity in [Severity::Breaking, Severity::Review, Severity::NonBreaking] {
@@ -673,12 +1128,14 @@ fn count_severity(changes: &[Change], severity: Severity) -> usize {
 
 fn render_change_markdown(out: &mut String, change: &Change) {
     use std::fmt::Write as _;
+    let label = change.grade.map_or_else(
+        || change.severity.label().to_owned(),
+        |grade| grade.as_str().to_owned(),
+    );
     let _ = writeln!(
         out,
         "- **{}** {} at `{}`",
-        change.severity.label(),
-        change.kind,
-        change.pointer
+        label, change.kind, change.pointer
     );
     if let Some(label) = change.operation_label() {
         let _ = writeln!(out, "  - subject: `{label}`");
@@ -688,6 +1145,12 @@ fn render_change_markdown(out: &mut String, change: &Change) {
     }
     if let Some(after) = &change.after {
         let _ = writeln!(out, "  - after: `{}`", one_line(after));
+    }
+    if let Some(hint) = &change.likely_rename {
+        let _ = writeln!(out, "  - likely rename: `{}` -> `{}`", hint.from, hint.to);
+    }
+    if let Some(detail) = &change.detail {
+        let _ = writeln!(out, "  - detail: {}", one_line(detail));
     }
     match &change.evidence_before {
         Some(evidence) => {
@@ -738,7 +1201,16 @@ fn short_commit(commit: &str) -> &str {
 }
 
 /// Run a change report for `repo_root`.
+///
+/// Plain-files mode (`--spec-a`/`--spec-b`) ignores `repo_root` and never runs
+/// git or creates scratch worktrees; git mode compares committed revisions.
 pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, ChangesError> {
+    if options.briefs.is_some() {
+        return Err(ChangesError::BriefsUnsupported);
+    }
+    if options.is_plain() {
+        return run_plain(options);
+    }
     let repo_root = fs::canonicalize(repo_root)?;
     let from_commit = resolve_ref(&repo_root, &options.from)?;
     let to_commit = resolve_ref(&repo_root, &options.to)?;
@@ -788,7 +1260,126 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
         options,
         &mut warnings,
     )?;
+    let from_info = RevisionInfo {
+        reference: options.from.clone(),
+        commit: from_commit,
+    };
+    let to_info = RevisionInfo {
+        reference: options.to.clone(),
+        commit: to_commit,
+    };
+    let spec_path = options
+        .spec
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    compare_loaded(
+        options,
+        from_side,
+        to_side,
+        from_info,
+        to_info,
+        ReportMode::Git,
+        spec_path,
+        warnings,
+    )
+}
 
+fn run_plain(options: &ChangesOptions) -> Result<ChangeReport, ChangesError> {
+    let spec_a = options
+        .spec_a
+        .as_ref()
+        .ok_or_else(|| ChangesError::PlainOptions {
+            detail: "both --spec-a and --spec-b are required".to_owned(),
+        })?;
+    let spec_b = options
+        .spec_b
+        .as_ref()
+        .ok_or_else(|| ChangesError::PlainOptions {
+            detail: "both --spec-a and --spec-b are required".to_owned(),
+        })?;
+    if options.evidence_a.is_some() && options.spec_a.is_none() {
+        return Err(ChangesError::PlainOptions {
+            detail: "--evidence-a requires --spec-a".to_owned(),
+        });
+    }
+    if options.evidence_b.is_some() && options.spec_b.is_none() {
+        return Err(ChangesError::PlainOptions {
+            detail: "--evidence-b requires --spec-b".to_owned(),
+        });
+    }
+    if options.spec.is_some() {
+        return Err(ChangesError::PlainOptions {
+            detail: "--spec cannot be combined with --spec-a/--spec-b".to_owned(),
+        });
+    }
+    let mut warnings = Vec::new();
+    let load_fingerprint = options.profile == ChangeProfile::Port;
+    let from_side = load_plain_side(
+        spec_a,
+        options.evidence_a.as_deref(),
+        load_fingerprint,
+        &mut warnings,
+    )?;
+    let to_side = load_plain_side(
+        spec_b,
+        options.evidence_b.as_deref(),
+        load_fingerprint,
+        &mut warnings,
+    )?;
+    let from_sha = from_side.info.spec_sha256.clone().unwrap_or_default();
+    let to_sha = to_side.info.spec_sha256.clone().unwrap_or_default();
+    let from_info = RevisionInfo {
+        reference: spec_a.to_string_lossy().into_owned(),
+        commit: from_sha,
+    };
+    let to_info = RevisionInfo {
+        reference: spec_b.to_string_lossy().into_owned(),
+        commit: to_sha,
+    };
+    compare_loaded(
+        options,
+        from_side,
+        to_side,
+        from_info,
+        to_info,
+        ReportMode::Plain,
+        None,
+        warnings,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_loaded(
+    options: &ChangesOptions,
+    from_side: LoadedSide,
+    to_side: LoadedSide,
+    from_info: RevisionInfo,
+    to_info: RevisionInfo,
+    mode: ReportMode,
+    spec_path: Option<String>,
+    warnings: Vec<String>,
+) -> Result<ChangeReport, ChangesError> {
+    match options.profile {
+        ChangeProfile::Standard => build_standard_report(
+            options, from_side, to_side, from_info, to_info, mode, spec_path, warnings,
+        ),
+        ChangeProfile::Port => build_port_report(
+            options, from_side, to_side, from_info, to_info, mode, spec_path, warnings,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_standard_report(
+    options: &ChangesOptions,
+    from_side: LoadedSide,
+    to_side: LoadedSide,
+    from_info: RevisionInfo,
+    to_info: RevisionInfo,
+    mode: ReportMode,
+    spec_path: Option<String>,
+    mut warnings: Vec<String>,
+) -> Result<ChangeReport, ChangesError> {
     let from_view = SpecView::new(&from_side.spec);
     let to_view = SpecView::new(&to_side.spec);
 
@@ -822,18 +1413,11 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
     }
 
     let mut report = ChangeReport {
-        from: RevisionInfo {
-            reference: options.from.clone(),
-            commit: from_commit,
-        },
-        to: RevisionInfo {
-            reference: options.to.clone(),
-            commit: to_commit,
-        },
-        spec_path: options
-            .spec
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
+        from: from_info,
+        to: to_info,
+        spec_path,
+        mode,
+        profile: ChangeProfile::Standard,
         engine: engine.to_owned(),
         vimanam_version,
         summary: ChangeSummary {
@@ -847,6 +1431,238 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
             to: to_side.info,
         },
         changes,
+        port_gate: None,
+        warnings,
+    };
+    report.finalize();
+    Ok(report)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_port_report(
+    options: &ChangesOptions,
+    from_side: LoadedSide,
+    to_side: LoadedSide,
+    from_info: RevisionInfo,
+    to_info: RevisionInfo,
+    mode: ReportMode,
+    spec_path: Option<String>,
+    mut warnings: Vec<String>,
+) -> Result<ChangeReport, ChangesError> {
+    let from_view = SpecView::new(&from_side.spec);
+    let to_view = SpecView::new(&to_side.spec);
+    let from_fingerprint = from_side
+        .fingerprint
+        .clone()
+        .unwrap_or_else(|| fingerprint(&from_side.spec));
+    let to_fingerprint = to_side
+        .fingerprint
+        .clone()
+        .unwrap_or_else(|| fingerprint(&to_side.spec));
+
+    let mut changes: Vec<Change> = Vec::new();
+    let mut added = 0usize;
+    let mut missing = 0usize;
+    let mut changed = 0usize;
+    let mut drift_failed = false;
+    let deltas = diff_fingerprints(&from_fingerprint, &to_fingerprint);
+    for delta in deltas {
+        let (grade, severity, allowed) = match delta.class {
+            FingerprintDeltaClass::Added => {
+                added += 1;
+                (
+                    PortGrade::PortAdded,
+                    Severity::NonBreaking,
+                    options.allow_added,
+                )
+            }
+            FingerprintDeltaClass::Missing => {
+                missing += 1;
+                (
+                    PortGrade::PortMissing,
+                    Severity::Breaking,
+                    options.allow_missing,
+                )
+            }
+            FingerprintDeltaClass::Changed => {
+                changed += 1;
+                (PortGrade::PortDrift, Severity::Breaking, false)
+            }
+        };
+        if !allowed {
+            drift_failed = true;
+        }
+        let mut change = Change::new(delta.kind, severity, delta.pointer)
+            .with_grade(grade)
+            .with_before_opt(delta.before)
+            .with_after_opt(delta.after);
+        if let Some(method) = &delta.method
+            && let Some(path) = &delta.path
+        {
+            change = change.with_operation(method, path);
+        }
+        if let Some(hint) = delta.likely_rename {
+            change = change.with_likely_rename(hint);
+        }
+        change.skip_before = delta.class == FingerprintDeltaClass::Added;
+        change.skip_after = delta.class == FingerprintDeltaClass::Missing;
+        changes.push(change);
+    }
+
+    let mut skew_failed = false;
+    let mut fingerprint_skew = false;
+    let mut accepted_skew = None;
+    if from_fingerprint.fingerprint != to_fingerprint.fingerprint {
+        fingerprint_skew = true;
+        let from_version = from_fingerprint.fingerprint;
+        let to_version = to_fingerprint.fingerprint;
+        let changed_fields = changed_fields_between(from_version, to_version);
+        let detail = format!(
+            "fingerprint versions differ (from {from_version}, to {to_version}); changed fields: {changed_fields}"
+        );
+        let accepted = options
+            .accept_fingerprint_skew
+            .is_some_and(|skew| skew.matches(from_version, to_version));
+        if accepted {
+            accepted_skew = Some(format!("{from_version}:{to_version}"));
+            warnings.push(format!(
+                "fingerprint version skew {from_version}:{to_version} accepted by --accept-fingerprint-skew; comparison is best-effort; {detail}"
+            ));
+        } else {
+            skew_failed = true;
+            warnings.push(format!(
+                "port gate fails: fingerprint version skew {from_version}:{to_version} is not accepted (pass --accept-fingerprint-skew {from_version}:{to_version} to warn and continue best-effort); {detail}"
+            ));
+        }
+        let mut change = Change::new("fingerprint_skew", Severity::Review, "/fingerprint")
+            .with_grade(PortGrade::FingerprintSkew)
+            .with_before(from_version.to_string())
+            .with_after(to_version.to_string())
+            .with_detail(detail);
+        change.skip_before = true;
+        change.skip_after = true;
+        changes.push(change);
+    }
+
+    let missing_sides = [
+        (!from_side.evidence_present).then(|| ("from", from_side.evidence_path_label.clone())),
+        (!to_side.evidence_present).then(|| ("to", to_side.evidence_path_label.clone())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let evidence_missing = !missing_sides.is_empty();
+    let evidence_missing_failed = evidence_missing && !options.skip_evidence;
+    if evidence_missing {
+        let sides = missing_sides
+            .iter()
+            .map(|(side, path)| format!("{side} ({path})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if options.skip_evidence {
+            warnings.push(format!(
+                "warning: evidence.json missing on {sides}; --skip-evidence set, evidence integrity check skipped"
+            ));
+        } else {
+            warnings.push(format!(
+                "port gate fails: evidence.json missing on {sides} (pass --skip-evidence to downgrade to a warning)"
+            ));
+        }
+        for (side, path) in &missing_sides {
+            let mut change = Change::new("evidence_missing", Severity::Review, "/evidence")
+                .with_grade(PortGrade::EvidenceMissing)
+                .with_before(format!("{side}: {path}"))
+                .with_detail(format!(
+                    "evidence.json is missing on the {side} side ({path})"
+                ));
+            change.skip_before = true;
+            change.skip_after = true;
+            changes.push(change);
+        }
+    }
+
+    for change in &mut changes {
+        attach_evidence(
+            change,
+            &from_side.evidence,
+            &to_side.evidence,
+            &from_view,
+            &to_view,
+        );
+    }
+
+    let failure_class = if skew_failed {
+        Some(PortFailureClass::FingerprintSkew)
+    } else if evidence_missing_failed {
+        Some(PortFailureClass::MissingEvidence)
+    } else if drift_failed {
+        Some(PortFailureClass::StructuralDrift)
+    } else {
+        None
+    };
+    let exit_code = match failure_class {
+        Some(PortFailureClass::StructuralDrift) => PORT_EXIT_DRIFT,
+        Some(PortFailureClass::MissingEvidence) => PORT_EXIT_EVIDENCE_MISSING,
+        Some(PortFailureClass::FingerprintSkew) => PORT_EXIT_SKEW,
+        None => 0,
+    };
+
+    let from_keys: BTreeSet<(String, String)> = from_fingerprint
+        .operations
+        .iter()
+        .map(|operation| (operation.method.clone(), operation.path.clone()))
+        .collect();
+    let to_keys: BTreeSet<(String, String)> = to_fingerprint
+        .operations
+        .iter()
+        .map(|operation| (operation.method.clone(), operation.path.clone()))
+        .collect();
+    let operations_added = to_keys.difference(&from_keys).count();
+    let operations_removed = from_keys.difference(&to_keys).count();
+    let operations_changed = from_keys
+        .intersection(&to_keys)
+        .filter(|(method, path)| {
+            from_fingerprint.operation(method, path) != to_fingerprint.operation(method, path)
+        })
+        .count();
+
+    let gate = PortGateSummary {
+        passed: exit_code == 0,
+        exit_code,
+        added,
+        missing,
+        changed,
+        allowed_added: options.allow_added,
+        allowed_missing: options.allow_missing,
+        evidence_missing,
+        skip_evidence: options.skip_evidence,
+        fingerprint_skew,
+        accepted_skew,
+        from_fingerprint: Some(from_fingerprint.fingerprint),
+        to_fingerprint: Some(to_fingerprint.fingerprint),
+        failure_class,
+    };
+
+    let mut report = ChangeReport {
+        from: from_info,
+        to: to_info,
+        spec_path,
+        mode,
+        profile: ChangeProfile::Port,
+        engine: ENGINE_NASCA.to_owned(),
+        vimanam_version: None,
+        summary: ChangeSummary {
+            operations_added,
+            operations_removed,
+            operations_changed,
+            ..ChangeSummary::default()
+        },
+        sides: Sides {
+            from: from_side.info,
+            to: to_side.info,
+        },
+        changes,
+        port_gate: Some(gate),
         warnings,
     };
     report.finalize();
@@ -1007,7 +1823,98 @@ impl Drop for TempDir {
 struct LoadedSide {
     spec: Value,
     evidence: BTreeMap<String, EvidenceElement>,
+    evidence_present: bool,
+    evidence_path_label: String,
+    fingerprint: Option<FingerprintDocument>,
     info: SideInfo,
+}
+
+fn parse_fingerprint_sidecar(
+    bytes: &[u8],
+    source: &str,
+) -> Result<FingerprintDocument, ChangesError> {
+    serde_json::from_slice(bytes).map_err(|err| ChangesError::Fingerprint {
+        source: source.to_owned(),
+        message: err.to_string(),
+    })
+}
+
+fn load_plain_side(
+    spec_path: &Path,
+    evidence_override: Option<&Path>,
+    load_fingerprint: bool,
+    warnings: &mut Vec<String>,
+) -> Result<LoadedSide, ChangesError> {
+    let spec_label = spec_path.to_string_lossy().into_owned();
+    let spec_bytes = fs::read(spec_path).map_err(|err| ChangesError::FileIo {
+        path: spec_path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let spec = parse_spec(&spec_bytes, &spec_label)?;
+    let evidence_path = evidence_override.map_or_else(
+        || spec_path.with_file_name(EVIDENCE_FILENAME),
+        Path::to_path_buf,
+    );
+    let evidence_label = evidence_path.to_string_lossy().into_owned();
+    let (evidence, evidence_present, evidence_sha256) = match fs::read(&evidence_path) {
+        Ok(bytes) => (
+            parse_evidence(&bytes, &evidence_label)?,
+            true,
+            Some(sha256_hex(&bytes)),
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            warnings.push(format!(
+                "{} does not exist; changes will have no evidence on this side",
+                evidence_path.display()
+            ));
+            (BTreeMap::new(), false, None)
+        }
+        Err(err) => {
+            return Err(ChangesError::FileIo {
+                path: evidence_path,
+                message: err.to_string(),
+            });
+        }
+    };
+    let fingerprint = if load_fingerprint {
+        let fingerprint_path = spec_path.with_file_name(FINGERPRINT_FILENAME);
+        match fs::read(&fingerprint_path) {
+            Ok(bytes) => Some(parse_fingerprint_sidecar(
+                &bytes,
+                &fingerprint_path.to_string_lossy(),
+            )?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(ChangesError::FileIo {
+                    path: fingerprint_path,
+                    message: err.to_string(),
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let view = SpecView::new(&spec);
+    Ok(LoadedSide {
+        info: SideInfo {
+            source: "plain".to_owned(),
+            spec_path: Some(spec_label),
+            evidence_path: Some(evidence_label.clone()),
+            spec_sha256: Some(sha256_hex(&spec_bytes)),
+            evidence_sha256,
+            paths: view.paths,
+            operations: view.operations.len(),
+            schemas: view.schemas.len(),
+            evidence_elements: evidence.len(),
+            stale_dropped: 0,
+            requeued_tasks: 0,
+        },
+        spec,
+        evidence,
+        evidence_present,
+        evidence_path_label: evidence_label,
+        fingerprint,
+    })
 }
 
 fn load_side(
@@ -1020,7 +1927,15 @@ fn load_side(
     warnings: &mut Vec<String>,
 ) -> Result<LoadedSide, ChangesError> {
     match &options.spec {
-        Some(spec) => load_committed_side(repo_root, side, reference, commit, spec, warnings),
+        Some(spec) => load_committed_side(
+            repo_root,
+            side,
+            reference,
+            commit,
+            spec,
+            options.profile == ChangeProfile::Port,
+            warnings,
+        ),
         None => {
             let Some(scratch) = scratch else {
                 return Err(ChangesError::Git {
@@ -1103,6 +2018,7 @@ fn load_committed_side(
     reference: &str,
     commit: &str,
     spec_path: &Path,
+    load_fingerprint: bool,
     warnings: &mut Vec<String>,
 ) -> Result<LoadedSide, ChangesError> {
     validate_spec_path(spec_path)?;
@@ -1123,21 +2039,42 @@ fn load_committed_side(
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(EVIDENCE_FILENAME);
-    let evidence = match read_blob(repo_root, commit, &evidence_path)? {
-        Some(bytes) => parse_evidence(&bytes, &format!("{label}:{}", evidence_path.display()))?,
+    let (evidence, evidence_present) = match read_blob(repo_root, commit, &evidence_path)? {
+        Some(bytes) => (
+            parse_evidence(&bytes, &format!("{label}:{}", evidence_path.display()))?,
+            true,
+        ),
         None => {
             warnings.push(format!(
                 "{} does not exist at {label}; changes will have no evidence on this side",
                 evidence_path.display()
             ));
-            BTreeMap::new()
+            (BTreeMap::new(), false)
         }
+    };
+    let fingerprint = if load_fingerprint {
+        let fingerprint_path = spec_path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(FINGERPRINT_FILENAME);
+        match read_blob(repo_root, commit, &fingerprint_path)? {
+            Some(bytes) => Some(parse_fingerprint_sidecar(
+                &bytes,
+                &format!("{label}:{}", fingerprint_path.display()),
+            )?),
+            None => None,
+        }
+    } else {
+        None
     };
     let view = SpecView::new(&spec);
     Ok(LoadedSide {
         info: SideInfo {
             source: "git".to_owned(),
             spec_path: Some(spec_path.to_string_lossy().into_owned()),
+            evidence_path: None,
+            spec_sha256: None,
+            evidence_sha256: None,
             paths: view.paths,
             operations: view.operations.len(),
             schemas: view.schemas.len(),
@@ -1147,6 +2084,9 @@ fn load_committed_side(
         },
         spec,
         evidence,
+        evidence_present,
+        evidence_path_label: evidence_path.to_string_lossy().into_owned(),
+        fingerprint,
     })
 }
 
@@ -1209,6 +2149,9 @@ fn load_assembled_side(
                 .strip_prefix(&worktree)
                 .ok()
                 .map(|path| path.to_string_lossy().into_owned()),
+            evidence_path: None,
+            spec_sha256: None,
+            evidence_sha256: None,
             paths: view.paths,
             operations: view.operations.len(),
             schemas: view.schemas.len(),
@@ -1218,6 +2161,9 @@ fn load_assembled_side(
         },
         spec,
         evidence,
+        evidence_present: true,
+        evidence_path_label: "assembled evidence.json".to_owned(),
+        fingerprint: None,
     })
 }
 
@@ -1294,7 +2240,7 @@ fn lookup_evidence<'a>(
 /// Schema keywords that may trail an element pointer in a structural diff
 /// (for example `/properties/id/type`) but are not evidence elements
 /// themselves.
-const SCHEMA_KEYWORDS: [&str; 18] = [
+const SCHEMA_KEYWORDS: [&str; 30] = [
     "type",
     "required",
     "format",
@@ -1304,15 +2250,27 @@ const SCHEMA_KEYWORDS: [&str; 18] = [
     "description",
     "minimum",
     "maximum",
-    "pattern",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
     "minItems",
     "maxItems",
+    "minProperties",
+    "maxProperties",
     "uniqueItems",
+    "pattern",
     "additionalProperties",
     "$ref",
     "properties",
+    "items",
     "content",
     "schema",
+    "boolean",
+    "headers",
+    "operationId",
+    "x-fingerprint-truncated",
 ];
 
 fn strip_schema_keywords(pointer: &str) -> String {
@@ -3428,6 +4386,8 @@ mod tests {
                 commit: "bbbbbbbbbbbbbbbb".to_owned(),
             },
             spec_path: Some("openapi.yaml".to_owned()),
+            mode: ReportMode::Git,
+            profile: ChangeProfile::Standard,
             engine: ENGINE_NASCA.to_owned(),
             vimanam_version: None,
             summary: ChangeSummary {
@@ -3443,6 +4403,7 @@ mod tests {
                 )
                 .with_before("email: type=string"),
             ],
+            port_gate: None,
             warnings: vec!["no evidence".to_owned()],
         };
         let markdown = report.render_markdown();
@@ -3457,6 +4418,58 @@ mod tests {
     }
 
     #[test]
+    fn standard_profile_report_fixture_is_byte_identical() {
+        let mut report = ChangeReport {
+            from: RevisionInfo {
+                reference: "main".to_owned(),
+                commit: "aaaaaaaaaaaaaaaa".to_owned(),
+            },
+            to: RevisionInfo {
+                reference: "HEAD".to_owned(),
+                commit: "bbbbbbbbbbbbbbbb".to_owned(),
+            },
+            spec_path: Some("openapi.yaml".to_owned()),
+            mode: ReportMode::Git,
+            profile: ChangeProfile::Standard,
+            engine: ENGINE_NASCA.to_owned(),
+            vimanam_version: None,
+            summary: ChangeSummary::default(),
+            sides: Sides::default(),
+            changes: vec![
+                Change::new(
+                    "schema_property_removed",
+                    Severity::Breaking,
+                    "/components/schemas/User/properties/email",
+                )
+                .with_before("email: type=string")
+                .with_affected_operations(vec!["GET /users".to_owned()]),
+            ],
+            port_gate: None,
+            warnings: vec!["no evidence".to_owned()],
+        };
+        report.changes[0].evidence_before = Some(EvidenceRef {
+            pointer: "/components/schemas/User/properties/email".to_owned(),
+            evidence: "observed:12".to_owned(),
+            citation: Some(EvidenceCitation {
+                file: "src/users.rs".to_owned(),
+                start_line: 18,
+                end_line: 18,
+            }),
+        });
+        report.finalize();
+        let json = serde_json::to_string_pretty(&report).expect("serialize fixture") + "\n";
+        assert_eq!(
+            json,
+            include_str!("../tests/fixtures/changes/standard-report.json")
+        );
+        assert_eq!(
+            report.render_markdown(),
+            include_str!("../tests/fixtures/changes/standard-report.md")
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
     fn empty_report_markdown_is_explicit() {
         let report = ChangeReport {
             from: RevisionInfo {
@@ -3468,11 +4481,14 @@ mod tests {
                 commit: "bbbbbbbb".to_owned(),
             },
             spec_path: None,
+            mode: ReportMode::Git,
+            profile: ChangeProfile::Standard,
             engine: ENGINE_NASCA.to_owned(),
             vimanam_version: None,
             summary: ChangeSummary::default(),
             sides: Sides::default(),
             changes: Vec::new(),
+            port_gate: None,
             warnings: Vec::new(),
         };
         assert!(report.render_markdown().contains("No contract changes"));

@@ -34,6 +34,11 @@ Exit codes:
 | `0` | Success, including clean degradation from `nasca check` and probe mismatch results from `nasca probe`. `nasca doctor` also exits `0` when every check is `ok` or `warn`; `nasca verify-citations` exits `0` when every citation is valid. |
 | `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); a git runtime failure after input validation exits `1` as an error: human mode prints `nasca: <message>` to stderr, and `--json` mode emits the structured error envelope with code `git_error` on stderr (stdout stays empty). |
 | `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, or unsafe citation path), using the same error envelope. |
+| `3` | `nasca changes --profile port` structural fingerprint drift: any changed fingerprint delta, or an added/missing delta not relaxed by `--allow-added`/`--allow-missing`. The full report is still printed (no error envelope). |
+| `4` | `nasca changes --profile port` missing `evidence.json` on either side (without `--skip-evidence`). The full report is still printed (no error envelope). |
+| `5` | `nasca changes --profile port` fingerprint version skew between sides (without a matching `--accept-fingerprint-skew FROM:TO`). The full report is still printed (no error envelope), and the failure message names the changed fields from the fingerprint version changelog. |
+
+Port-profile gate failures print their report on stdout (JSON with `--json`) and exit with `3`, `4`, or `5`; they never emit the stderr error envelope. When more than one failure class applies, the exit code is chosen by deterministic priority: fingerprint skew (`5`) first, then missing evidence (`4`), then structural drift (`3`). Standard-profile `changes` still exits `0` for a completed report even when it contains breaking changes.
 
 The JSON error envelope on stderr (CLI) and in MCP tool errors is:
 
@@ -382,33 +387,47 @@ details: task id, target key, pointer, element kind, drop reason, optional
 citation, old/new bounded snippets, and for `dependencyStale` the optional
 `dependency` object plus `dependency_reason`).
 
-### `nasca changes --from REF [--to REF] [--spec PATH] [--vimanam PATH]`
+### `nasca changes` — git revisions, plain files, standard report, or port gate
 
-Report what changed in the OpenAPI contract between two git revisions, with
-the Nasca evidence that supported each changed element on both sides
-(issue #107). This is the evidence-aware companion to a plain structural
-diff: a reviewer sees *what* changed, whether it is breaking, and *which
-source line* backed the old and new shape.
+Report what changed in the OpenAPI contract between two revisions of one
+repository (issue #107), or between two standalone spec+evidence file pairs
+(issue #137), with the Nasca evidence that supported each changed element on
+both sides. The default `standard` profile is the evidence-aware diff; the
+`port` profile (issue #139) is a strict conformance gate over structural
+fingerprints (issue #138).
 
 ```bash
 nasca changes --from origin/main --to HEAD
 nasca changes --from v0.1.0 --to v0.2.0 --json
 nasca changes --from HEAD~1 --spec openapi.yaml --vimanam /path/to/vimanam
-```
 
-Only **committed** revisions are compared. `--from` is required and `--to`
-defaults to `HEAD`. Both accept any commit, branch, tag, or remote ref. An
-empty, option-looking, whitespace-containing, or unresolvable ref fails with
-`invalid_git_ref`. If the working tree has uncommitted changes, the report
-carries a warning and those changes are ignored - the command never reads
-uncommitted files.
+# Plain-files mode (no git, no workspace, read-only)
+nasca changes --spec-a original/openapi.yaml --spec-b port/openapi.yaml
+nasca changes --spec-a original/openapi.yaml --spec-b port/openapi.yaml \
+              --evidence-a original/evidence.json --evidence-b port/evidence.json
+
+# Port conformance gate (git or plain-files mode)
+nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openapi.yaml
+nasca changes --profile port --from origin/main --to HEAD --spec openapi.yaml
+nasca changes --profile port --spec-a original/openapi.yaml --spec-b port/openapi.yaml \
+              --allow-added --allow-missing
+```
 
 **Where each contract comes from:**
 
-| Mode | Flags | How each revision is read |
+| Mode | Flags | How each side is read |
 | --- | --- | --- |
-| Committed spec | `--spec PATH` | `git show <rev>:PATH` plus the sibling `evidence.json` (same directory). Fully read-only (no workspace and no scratch directory; it works in a read-only checkout). A spec missing at one revision is treated as an empty contract with a warning; missing at both revisions is `invalid_spec_path`. |
-| Workspace assembly | no `--spec` | Each revision is materialized in a throwaway `git worktree` under `.scratch/`, and the workspace database is copied in with a read-only SQLite `VACUUM INTO` backup (the source is never opened read-write or migrated). `assemble` then re-verifies the stored fragments against that revision's source tree. Requires an existing `.nasca/state.db` (`workspace_missing` otherwise). |
+| Committed spec | `--from REF [--to REF] --spec PATH` | `git show <rev>:PATH` plus the sibling `evidence.json` (same directory). Fully read-only (no workspace and no scratch directory; it works in a read-only checkout). A spec missing at one revision is treated as an empty contract with a warning; missing at both revisions is `invalid_spec_path`. |
+| Workspace assembly | `--from REF [--to REF]` (no `--spec`) | Each revision is materialized in a throwaway `git worktree` under `.scratch/`, and the workspace database is copied in with a read-only SQLite `VACUUM INTO` backup (the source is never opened read-write or migrated). `assemble` then re-verifies the stored fragments against that revision's source tree. Requires an existing `.nasca/state.db` (`workspace_missing` otherwise). |
+| Plain files | `--spec-a PATH --spec-b PATH [--evidence-a PATH] [--evidence-b PATH]` | Reads the two standalone spec files directly with filesystem reads. No git subprocess, no worktree, no workspace copy, and no repository is required. Evidence defaults to the sibling `evidence.json` next to each spec. Mutually exclusive with `--from`/`--to`/`--spec`; combining them is a clap usage error (exit `2`). |
+
+Only **committed** revisions are compared in git mode. `--from` is required in
+git mode and `--to` defaults to `HEAD`; both accept any commit, branch, tag, or
+remote ref. An empty, option-looking, whitespace-containing, or unresolvable
+ref fails with `invalid_git_ref`. If the working tree has uncommitted changes,
+the git-mode report carries a warning and those changes are ignored - the
+command never reads uncommitted files. Plain-files mode has no tree to be
+dirty and never emits dirty-tree warnings.
 
 In assembly mode a fragment whose citation no longer verifies at a revision is
 dropped there exactly as a normal assembly would drop it (and its task is
@@ -421,13 +440,23 @@ silent. The real workspace is never mutated.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--from REF` | required | Older revision. |
-| `--to REF` | `HEAD` | Newer revision. |
-| `--spec PATH` | none | Repository-relative spec path read at both revisions (with sibling `evidence.json`) instead of assembling. Absolute paths and `..` are rejected with `invalid_spec_path`. |
-| `--vimanam PATH` | `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH` | Binary used for the structural diff when it provides `diff`. Missing or incompatible binaries degrade to Nasca's built-in diff with a warning; they are never an error. |
+| `--from REF` | required in git mode | Older revision. Mutually exclusive with `--spec-a`/`--spec-b`. |
+| `--to REF` | `HEAD` | Newer revision in git mode. Mutually exclusive with `--spec-a`/`--spec-b`. |
+| `--spec PATH` | none | Repository-relative committed spec path read at both revisions (with sibling `evidence.json` and optional `fingerprint.json`) instead of assembling. Absolute paths and `..` are rejected with `invalid_spec_path`. |
+| `--spec-a PATH` | none | Plain-files mode: older standalone spec path. Requires `--spec-b`. |
+| `--spec-b PATH` | none | Plain-files mode: newer standalone spec path. Requires `--spec-a`. |
+| `--evidence-a PATH` | sibling `evidence.json` next to `--spec-a` | Plain-files mode: older evidence sidecar override. Requires `--spec-a`. |
+| `--evidence-b PATH` | sibling `evidence.json` next to `--spec-b` | Plain-files mode: newer evidence sidecar override. Requires `--spec-b`. |
+| `--vimanam PATH` | `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH` | Binary used for the standard-profile structural diff when it provides `diff`. Missing or incompatible binaries degrade to Nasca's built-in diff with a warning; they are never an error. |
+| `--profile standard\|port` | `standard` | `standard` is the breaking/review/non-breaking change report; `port` is the strict fingerprint conformance gate. |
+| `--allow-added` | off | Port profile: permit `PORT-ADDED` fingerprint deltas (otherwise fail). Requires `--profile port`. |
+| `--allow-missing` | off | Port profile: permit `PORT-MISSING` fingerprint deltas (otherwise fail). Requires `--profile port`. |
+| `--skip-evidence` | off | Port profile: downgrade missing `evidence.json` on either side from failure to a loud warning. Requires `--profile port`. |
+| `--accept-fingerprint-skew X:Y` | none | Port profile: accept one exact directional version pair (`FROM:TO`, for example `1:2`) and warn + diff best-effort; any other pair still fails. Requires `--profile port`. |
+| `--briefs DIR` | none | Reserved hook for the port brief bundle workflow (issue #140, next phase). Currently exits `2` with `briefs_unsupported`. |
 
-**Classification.** Every change is `breaking`, `review`, or `non_breaking`.
-Examples from the built-in engine:
+**Standard classification.** Every change is `breaking`, `review`, or
+`non_breaking`. Examples from the built-in engine:
 
 | Change | Severity |
 | --- | --- |
@@ -441,6 +470,8 @@ Examples from the built-in engine:
 The engine is reported as `nasca` or `vimanam`. When Vimanam is ready its
 structural change records drive the list; otherwise Nasca compares the two
 parsed OpenAPI documents itself. Either way the evidence join is the same.
+Plain-files mode uses the same two engines on the two standalone contract
+documents.
 
 **Evidence join.** Each change carries a canonical RFC 6901 `pointer`. The
 report looks it up in `evidence.json` on both sides: exact pointer first, then
@@ -450,9 +481,71 @@ stored for the property. Each match records the element pointer, grade
 (`static`, `cited`, `observed:N`, `inferred`), and `file:line` citation. When
 no element matches, the field is omitted - nothing is invented. For component
 changes, `affected_operations` lists every operation that reaches the schema
-on either side.
+on either side. Plain-files mode performs the same join with each side's own
+`evidence.json`. A missing evidence sidecar follows the git-mode behavior: a
+warning is recorded and the side has no evidence (the port profile turns that
+warning into a gate failure unless `--skip-evidence` is set).
 
-**Human output** is Markdown suitable for a PR comment:
+**Plain-files provenance (#137).** In plain mode the report's `mode` is
+`"plain"` (in git mode the field is omitted; absent means `git`), and each
+side in `sides.from`/`sides.to` has `source: "plain"`, the spec and evidence
+paths, `spec_sha256`, and `evidence_sha256` (the evidence hash is omitted when
+the sidecar is missing) so a saved report can be reproduced against the exact
+bytes. Plain mode is fully read-only: it creates no worktrees, no `.scratch/`
+tree, and no workspace copy, and works in any directory without git.
+
+**Port profile (#139).** `--profile port` diffs the versioned structural
+fingerprints of the two contracts, not raw documents, so prose noise never
+reaches the gate. The fingerprint ignores `summary`, `description`,
+`example`/`examples`, `externalDocs`, and `tags`, and compares paths, methods,
+`operationId`, parameter name/in/required/schema, status codes, response
+headers, content types, security requirements, and schema
+`type`/`format`/`enum`/`pattern`/bounds/`nullable`/`default`/
+`additionalProperties`/`required`/`items`/`properties` plus `$ref` targets.
+Names are structural, and `format`, `default`, and `nullable` are structural.
+The port profile uses Nasca's fingerprint diff (`engine: "nasca"`) in both
+git and plain-files modes.
+
+| Delta | Default | Relaxation |
+| --- | --- | --- |
+| Any structural fingerprint delta (added / missing / changed) | **fail** (`PORT-DRIFT` / `PORT-ADDED` / `PORT-MISSING`) | `--allow-added` permits added, `--allow-missing` permits missing; changed always fails |
+| Missing `evidence.json` on either side | **fail** (`EVIDENCE-MISSING`) | `--skip-evidence` downgrades to a loud warning |
+| Fingerprint version skew between sides | **fail** (`FINGERPRINT-SKEW`) | `--accept-fingerprint-skew FROM:TO` warns + best-effort |
+| Prose delta (`summary`, `description`, examples, `externalDocs`, `tags`) | ignored | - |
+| Schema `format` delta | **fail** | none yet; `--relax-format` is deliberately not built |
+
+A faithful port passes with zero flags. A schema rename is never collapsed:
+it is a missing schema plus an added schema (`schema_removed` +
+`schema_added`), both carrying a `likely_rename { from, to }` hint in JSON and
+a `likely rename: old -> new` line in human output. It passes only
+when **both** `--allow-added` and `--allow-missing` are set; a `$ref` update
+that follows the rename is accounted by that remove+add pair instead of also
+failing as drift. In the `port` profile, `changes` contains these
+fingerprint-level records (each with a `grade`: `PORT-DRIFT`, `PORT-ADDED`,
+`PORT-MISSING`, `EVIDENCE-MISSING`, or `FINGERPRINT-SKEW`), so the existing
+MCP paging over `changes` mirrors the same shape. The report also carries
+`profile: "port"` and `port_gate { passed, exit_code, added, missing, changed,
+allowed_added, allowed_missing, evidence_missing, skip_evidence,
+fingerprint_skew, accepted_skew?, from_fingerprint?, to_fingerprint?,
+failure_class? }`.
+
+**Fingerprint versions and skew testing.** Fingerprint documents carry
+`"fingerprint": 1` and deterministic ordering; `schemas/fingerprint-v1.schema.json`
+is the published JSON Schema. Version metadata in `src/fingerprint.rs` carries
+a field changelog (version 1 is the initial field set; version 2 is reserved
+in the changelog so skew diagnostics can name concrete changed fields before a
+v2 emitter exists). To exercise or supply a specific fingerprint version, put
+an optional `fingerprint.json` sidecar next to a spec: in plain-files mode it
+is read from the same directory as `--spec-a`/`--spec-b`; in git `--spec` mode
+it is read from the same tree path at each revision. If present, the port
+profile uses that `FingerprintDocument` instead of computing one from the
+spec. A skew failure names the changed fields from the changelog (for example
+`operation.deprecated, schema.readOnly, schema.writeOnly` for `1:2`), and
+`--accept-fingerprint-skew 1:2` accepts only that directional pair, warns
+loudly, and continues the fingerprint diff best-effort.
+
+**Human output** is Markdown suitable for a PR comment. Standard profile
+output is unchanged:
 
 ```markdown
 # Contract change report
@@ -470,7 +563,13 @@ main (1a2b3c4) → HEAD (5d6e7f8) · engine `nasca`
   - affected operations: `GET /users`, `GET /users/{id}`
 ```
 
-No differences prints `No contract changes between ...`.
+No differences prints `No contract changes between ...` (in the port profile,
+`No structural fingerprint changes between ...`). Plain mode adds a
+`mode: plain` line and per-side spec/evidence paths and SHA-256 digests; the
+port profile adds a `profile: port` suffix, a `**Port gate:**` summary line,
+and
+per-delta grade lines (`PORT-DRIFT`, `PORT-ADDED`, `PORT-MISSING`,
+`EVIDENCE-MISSING`, `FINGERPRINT-SKEW`).
 
 **`--json` payload (`ChangeReport`):**
 
@@ -511,18 +610,32 @@ No differences prints `No contract changes between ...`.
 }
 ```
 
+Standard git reports are byte-compatible with the pre-port-profile payload:
+`mode` is omitted when `git`, `profile` is omitted when `standard`, and
+`port_gate`, `grade`, `likely_rename`, `detail`, and plain-mode side hashes are
+omitted when absent. Plain mode adds `"mode": "plain"` and the side paths and
+`spec_sha256`/`evidence_sha256`; the port profile adds `"profile": "port"`,
+`"port_gate": { ... }`, and `"grade"` on each fingerprint-level change record
+(plus `likely_rename` for a rename pair and `detail` for skew diagnostics).
+
 `changes` is sorted deterministically (severity, pointer, kind, then the
 remaining fields) and de-duplicated. `warnings` is omitted when empty;
 `spec_path`, `vimanam_version`, `method`/`path`, `before`/`after`,
 `evidence_before`/`evidence_after`, and `affected_operations` are omitted when
 absent.
 
-**Exit codes:** `0` for a completed report, including one full of breaking
-changes (the report is the product, not a gate; use
-`nasca policy check` or Vimanam `--fail-on-breaking` to gate CI). `1` for
+**Exit codes:** in the standard profile, `0` for a completed report, including
+one full of breaking changes (the report is the product, not a gate; use
+`nasca policy check` or Vimanam `--fail-on-breaking` to gate CI), `1` for
 runtime errors (`invalid_git_ref`, `invalid_spec_path`, `workspace_missing`,
 `assembly_error`, `yaml_error`, `evidence_error`, `git_error`, `io_error`,
-`json_error`), `2` for clap usage errors.
+`json_error`, `fingerprint_error`), and `2` for clap usage errors (including
+combining `--from` with `--spec-a`/`--spec-b`, or using port-profile flags
+without `--profile port`). In the port profile, gate failures still print the
+full report (no error envelope) and exit with distinct codes: `3` structural
+drift, `4` missing evidence, `5` fingerprint skew; priority when several apply
+is skew (`5`) > missing evidence (`4`) > drift (`3`). See
+[Global flags and exit codes](#global-flags-and-exit-codes).
 
 `changes` is also exposed over MCP as `nasca_changes` (read-only query; see
 [MCP server](#mcp-server)): `from` defaults to the workspace pin, `to` to

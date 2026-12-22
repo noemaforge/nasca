@@ -1,7 +1,21 @@
-# evidence.json JSON Schemas
+# JSON Schemas
 
 `evidence-v1.schema.json` is the JSON Schema (Draft 2020-12) for the
 `evidence.json` sidecar that `nasca assemble` writes next to `openapi.yaml`.
+
+`fingerprint-v1.schema.json` is the JSON Schema (Draft 2020-12) for the
+versioned structural fingerprint document (`"fingerprint": 1`) produced by
+`src/fingerprint.rs` for the port conformance gate (issues #138/#139).
+
+- `$id` / stable URL: <https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json>
+- The document ignores prose fields (`summary`, `description`,
+  `example`/`examples`, `externalDocs`, `tags`) and compares structural fields
+  (paths, methods, operation ids, parameters, statuses, headers, content types,
+  security requirements, schema keywords, and `$ref` targets).
+- Ordering is deterministic (BTree maps and sorted arrays), so identical
+  contracts serialize byte-identically.
+- The schema is shipped in the crate (`schemas/` is not excluded by
+  `Cargo.toml`) and validated in `tests/fingerprint_schema.rs`.
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/evidence-v1.schema.json>
 - Format version: `format_version` is `MAJOR.MINOR` (`1.1` today).

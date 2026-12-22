@@ -1,0 +1,63 @@
+{
+  "from": {
+    "reference": "main",
+    "commit": "aaaaaaaaaaaaaaaa"
+  },
+  "to": {
+    "reference": "HEAD",
+    "commit": "bbbbbbbbbbbbbbbb"
+  },
+  "spec_path": "openapi.yaml",
+  "engine": "nasca",
+  "summary": {
+    "breaking": 1,
+    "non_breaking": 0,
+    "review": 0,
+    "operations_added": 0,
+    "operations_removed": 0,
+    "operations_changed": 0
+  },
+  "sides": {
+    "from": {
+      "source": "",
+      "paths": 0,
+      "operations": 0,
+      "schemas": 0,
+      "evidence_elements": 0,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    },
+    "to": {
+      "source": "",
+      "paths": 0,
+      "operations": 0,
+      "schemas": 0,
+      "evidence_elements": 0,
+      "stale_dropped": 0,
+      "requeued_tasks": 0
+    }
+  },
+  "changes": [
+    {
+      "kind": "schema_property_removed",
+      "severity": "breaking",
+      "pointer": "/components/schemas/User/properties/email",
+      "before": "email: type=string",
+      "evidence_before": {
+        "pointer": "/components/schemas/User/properties/email",
+        "evidence": "observed:12",
+        "citation": {
+          "file": "src/users.rs",
+          "start_line": 18,
+          "end_line": 18
+        }
+      },
+      "affected_operations": [
+        "GET /users"
+      ]
+    }
+  ],
+  "warnings": [
+    "no evidence"
+  ]
+}
