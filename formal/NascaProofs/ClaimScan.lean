@@ -12,9 +12,16 @@ commands:
   `unchanged` exists only in `--changed` mode.
 * `nasca verify-citations` symbol claims (`src/verify_citations.rs`): when a
   symbol is absent from the cited file, the repository-wide scan may report
-  it `elsewhere_in_repo` only from a source file in a language the anchor
-  lexer understands (Rust, JavaScript/TypeScript, Go, Python). Before the fix
-  a markdown file counted, so prose (`README.md`) could "define" a symbol.
+  it `elsewhere_in_repo` only from a file that can hold code. Before #153 a
+  markdown file counted, so prose (`README.md`) could "define" a symbol. The
+  first fix then allowed only the four languages with a dedicated lexer mode
+  (Rust, JavaScript/TypeScript, Go, Python), which made a symbol that moved
+  to a sibling Java, Kotlin, C# or Ruby file `absent` (review finding F6),
+  although the in-file check and the fallback adapter handle any language.
+  Eligibility is now a denylist: a file is eligible unless it has no
+  extension or its extension names a prose, markup, data or configuration
+  format, and the cited file's own extension is always eligible (a symbol
+  cited in a YAML schema can move to another YAML file).
 
 ## Abstractions
 
@@ -22,14 +29,15 @@ commands:
   to `ClaimFacts`: whether it passes `--file`/`--lines`, whether its explicit
   `rev` is comparable with base `A`, and whether a change overlaps it directly
   or only within `--context`.
-* A scanned file is its extension (`Option String`, as Rust's
-  `Path::extension` gives it: case-sensitive, `none` for no extension or a
-  dotfile), an opaque path id, and whether Rust's language-aware
-  identifier check found the symbol in its code text.
+* A scanned file is its extension (`Option String`: Rust's
+  `Path::extension`, ASCII-lowercased by Rust, `none` for no extension or a
+  dotfile), an opaque path id, and whether Rust's language-aware identifier
+  check found the symbol in its code text. The cited files' extensions are
+  supplied the same way.
 
 ## Boundary
 
-Not modelled: diff parsing, hunk overlap arithmetic, revision resolution,
+Not modelled: lower-casing extensions, diff parsing, hunk overlap arithmetic, revision resolution,
 lexing comments and strings, reading blobs, scan order (git's tree order),
 paging, or JSON rendering. Rust computes the facts; this file proves the
 accounting and the eligibility rule once they are supplied.
@@ -115,27 +123,22 @@ def Summary.Balanced (s : Summary) : Prop :=
 
 /-! ## Repository-wide symbol scan -/
 
-/-- Languages the anchor lexer has a dedicated mode for. -/
-inductive SourceLanguage
-  | rust
-  | javaScript
-  | go
-  | python
-  deriving DecidableEq, Repr
+/-- Extensions of prose, markup, data and configuration formats (lower-case).
+A symbol mentioned in one of these is not defined there. -/
+def proseOrDataExtensions : List String := [
+  "adoc", "asciidoc", "cfg", "conf", "csv", "diff", "htm", "html", "ini", "ipynb",
+  "json", "json5", "jsonc", "jsonl", "lock", "log", "markdown", "md", "mdown", "mdx",
+  "mkd", "ndjson", "org", "patch", "pdf", "properties", "rst", "rtf", "sum", "svg",
+  "tex", "text", "toml", "tsv", "txt", "xml", "yaml", "yml"
+]
 
-/-- The source language of a file extension, if any. Exact, case-sensitive
-extensions, mirroring the lexer's own selection. -/
-def sourceLanguage : Option String → Option SourceLanguage
-  | some "rs" => some .rust
-  | some "js" | some "jsx" | some "mjs" | some "cjs"
-  | some "ts" | some "tsx" | some "mts" | some "cts" => some .javaScript
-  | some "go" => some .go
-  | some "py" | some "pyi" => some .python
-  | _ => none
-
-/-- Whether a file may produce a repository-wide symbol hit. -/
-def symbolScanEligible (extension : Option String) : Bool :=
-  (sourceLanguage extension).isSome
+/-- Whether a file may produce a repository-wide symbol hit for a symbol
+cited from files with extensions `cited`: it has an extension, and that
+extension is one of the cited files' own or not a prose/data format. -/
+def symbolScanEligible (extension : Option String) (cited : List (Option String)) : Bool :=
+  match extension with
+  | none => false
+  | some e => cited.contains (some e) || !proseOrDataExtensions.contains e
 
 /-- One file visited by the repository-wide scan, in tree order. -/
 structure ScanEntry where
@@ -146,11 +149,11 @@ structure ScanEntry where
 
 /-- The first eligible file whose code contains the symbol: the
 `elsewhere_in_repo` location, or `none` (`absent`). -/
-def firstSymbolHit : List ScanEntry → Option Nat
+def firstSymbolHit (cited : List (Option String)) : List ScanEntry → Option Nat
   | [] => none
   | entry :: rest =>
-    if symbolScanEligible entry.extension && entry.symbolInCode then some entry.path
-    else firstSymbolHit rest
+    if symbolScanEligible entry.extension cited && entry.symbolInCode then some entry.path
+    else firstSymbolHit cited rest
 
 /-! ## Supporting lemmas -/
 
@@ -185,15 +188,15 @@ theorem summarize_foldl_checked (mode : QueryMode) (claims : List ClaimFacts) (s
     rw [List.foldl_cons, ih]
     cases claimStatus mode claim <;> simp [Summary.add] <;> omega
 
-theorem firstSymbolHit_mem (entries : List ScanEntry) (path : Nat)
-    (h : firstSymbolHit entries = some path) :
+theorem firstSymbolHit_mem (cited : List (Option String)) (entries : List ScanEntry)
+    (path : Nat) (h : firstSymbolHit cited entries = some path) :
     ∃ entry ∈ entries, entry.path = path ∧
-      symbolScanEligible entry.extension = true ∧ entry.symbolInCode = true := by
+      symbolScanEligible entry.extension cited = true ∧ entry.symbolInCode = true := by
   induction entries with
   | nil => simp [firstSymbolHit] at h
   | cons entry rest ih =>
     unfold firstSymbolHit at h
-    by_cases hit : (symbolScanEligible entry.extension && entry.symbolInCode) = true
+    by_cases hit : (symbolScanEligible entry.extension cited && entry.symbolInCode) = true
     · simp only [hit, ite_true, Option.some.injEq] at h
       simp at hit
       exact ⟨entry, by simp, h, hit.1, hit.2⟩
@@ -248,45 +251,104 @@ theorem file_mode_no_unchanged (claims : List ClaimFacts) :
     (summarize .file claims).unchanged = 0 :=
   summarize_foldl_unchanged_zero claims Summary.zero rfl
 
-/-- Only source-language files produce `elsewhere_in_repo`: a reported hit is
-an eligible file whose code contains the symbol. -/
-theorem symbol_hit_is_source (entries : List ScanEntry) (path : Nat)
-    (h : firstSymbolHit entries = some path) :
-    ∃ entry ∈ entries, entry.path = path ∧
-      (sourceLanguage entry.extension).isSome = true ∧ entry.symbolInCode = true :=
-  firstSymbolHit_mem entries path h
+/-- Review finding F12: whether a claim passes `--file`/`--lines` is decided
+before its revision is looked at, so a filtered claim's status does not
+depend on its `rev` at all. Rust therefore resolves a claim's `rev` only for
+claims that pass the filters (a bad `rev` on a filtered claim cannot abort
+the query). -/
+theorem filtered_ignores_rev (mode : QueryMode) (claim : ClaimFacts)
+    (h : claim.passesFilter = false) (comparable : Bool) :
+    claimStatus mode { claim with revComparable := comparable } = .filtered := by
+  simp [claimStatus, h]
 
-/-- A non-source file never produces a hit: removing every ineligible file
+/-- Only eligible files produce `elsewhere_in_repo`: a reported hit is an
+eligible file whose code contains the symbol. -/
+theorem symbol_hit_is_eligible (cited : List (Option String)) (entries : List ScanEntry)
+    (path : Nat) (h : firstSymbolHit cited entries = some path) :
+    ∃ entry ∈ entries, entry.path = path ∧
+      symbolScanEligible entry.extension cited = true ∧ entry.symbolInCode = true :=
+  firstSymbolHit_mem cited entries path h
+
+/-- An ineligible file never produces a hit: removing every ineligible file
 from the scan changes nothing. -/
-theorem nonsource_never_hits (entries : List ScanEntry) :
-    firstSymbolHit entries =
-      firstSymbolHit (entries.filter (fun entry => symbolScanEligible entry.extension)) := by
+theorem ineligible_never_hits (cited : List (Option String)) (entries : List ScanEntry) :
+    firstSymbolHit cited entries =
+      firstSymbolHit cited
+        (entries.filter (fun entry => symbolScanEligible entry.extension cited)) := by
   induction entries with
   | nil => rfl
   | cons entry rest ih =>
-    by_cases helig : symbolScanEligible entry.extension = true
+    by_cases helig : symbolScanEligible entry.extension cited = true
     · simp [List.filter, helig, firstSymbolHit, ih]
-    · have hfalse : symbolScanEligible entry.extension = false := by simpa using helig
+    · have hfalse : symbolScanEligible entry.extension cited = false := by simpa using helig
       simp [List.filter, hfalse, firstSymbolHit, ih]
 
-/-- Markdown, plain text, and files without an extension are never eligible:
-`README.md` prose cannot be reported as a symbol's definition. -/
+/-- A prose, markup, data or configuration file is never eligible unless the
+claim itself cites a file of that format, and a file without an extension
+(`Makefile`, `LICENSE`, a dotfile) never is. -/
+theorem prose_never_eligible (cited : List (Option String)) (e : String)
+    (hprose : e ∈ proseOrDataExtensions) (hcited : some e ∉ cited) :
+    symbolScanEligible (some e) cited = false ∧ symbolScanEligible none cited = false := by
+  simp [symbolScanEligible]
+  exact ⟨hcited, hprose⟩
+
+/-- The concrete prose formats of the issue, for a claim citing a Rust file:
+markdown, plain text, reStructuredText, JSON, YAML and extension-less files
+are ineligible. -/
 theorem prose_not_eligible :
-    symbolScanEligible (some "md") = false ∧
-      symbolScanEligible (some "markdown") = false ∧
-      symbolScanEligible (some "txt") = false ∧
-      symbolScanEligible (some "rst") = false ∧
-      symbolScanEligible none = false := by
+    symbolScanEligible (some "md") [some "rs"] = false ∧
+      symbolScanEligible (some "markdown") [some "rs"] = false ∧
+      symbolScanEligible (some "txt") [some "rs"] = false ∧
+      symbolScanEligible (some "rst") [some "rs"] = false ∧
+      symbolScanEligible (some "json") [some "rs"] = false ∧
+      symbolScanEligible (some "yaml") [some "rs"] = false ∧
+      symbolScanEligible none [some "rs"] = false := by
   decide
 
+/-- Review finding F6: a file in any language without a dedicated lexer mode
+is eligible, whatever was cited: a symbol that moved to a sibling Java,
+Kotlin, C#, Ruby, PHP, Swift, Scala or C/C++ file is found. -/
+theorem other_languages_eligible (cited : List (Option String)) :
+    symbolScanEligible (some "java") cited = true ∧
+      symbolScanEligible (some "kt") cited = true ∧
+      symbolScanEligible (some "cs") cited = true ∧
+      symbolScanEligible (some "rb") cited = true ∧
+      symbolScanEligible (some "php") cited = true ∧
+      symbolScanEligible (some "swift") cited = true ∧
+      symbolScanEligible (some "scala") cited = true ∧
+      symbolScanEligible (some "c") cited = true ∧
+      symbolScanEligible (some "cpp") cited = true ∧
+      symbolScanEligible (some "rs") cited = true ∧
+      symbolScanEligible (some "py") cited = true := by
+  simp [symbolScanEligible, proseOrDataExtensions]
+
+/-- The cited file's own extension is always eligible, even a data format: a
+symbol cited in one YAML schema can be found in another. -/
+theorem cited_extension_eligible (cited : List (Option String)) (e : String)
+    (h : some e ∈ cited) : symbolScanEligible (some e) cited = true := by
+  simp [symbolScanEligible]
+  exact Or.inl h
+
+/-- The review's lab case (`j/`): `src/A.java` cites `handleUser`, which
+moved to `src/B.java`. Markdown that mentions it earlier in tree order is
+skipped and the Java sibling is reported. -/
+theorem java_sibling_is_found (rest : List ScanEntry) :
+    firstSymbolHit [some "java"]
+        ({ path := 1, extension := some "md", symbolInCode := true } ::
+          { path := 2, extension := some "java", symbolInCode := true } :: rest) =
+      some 2 := by
+  simp [firstSymbolHit, symbolScanEligible, proseOrDataExtensions]
+
 /-- The issue's case: a scan whose only occurrence of the symbol is in a
-markdown file reports the symbol absent. -/
-theorem markdown_only_occurrence_is_absent (path : Nat) (rest : List ScanEntry)
+markdown file reports the symbol absent (for a claim that cites no markdown
+file). -/
+theorem markdown_only_occurrence_is_absent (cited : List (Option String)) (path : Nat)
+    (rest : List ScanEntry) (hcited : some "md" ∉ cited)
     (hrest : ∀ entry ∈ rest, entry.symbolInCode = false) :
-    firstSymbolHit ({ path := path, extension := some "md", symbolInCode := true } :: rest) =
+    firstSymbolHit cited ({ path := path, extension := some "md", symbolInCode := true } :: rest) =
       none := by
   have hnone : ∀ entries : List ScanEntry,
-      (∀ entry ∈ entries, entry.symbolInCode = false) → firstSymbolHit entries = none := by
+      (∀ entry ∈ entries, entry.symbolInCode = false) → firstSymbolHit cited entries = none := by
     intro entries
     induction entries with
     | nil => intro _; rfl
@@ -295,7 +357,8 @@ theorem markdown_only_occurrence_is_absent (path : Nat) (rest : List ScanEntry)
       have hhead := hall entry (by simp)
       simp [firstSymbolHit, hhead]
       exact ih (fun e he => hall e (by simp [he]))
-  simp [firstSymbolHit, symbolScanEligible, sourceLanguage]
+  have hmd := (prose_never_eligible cited "md" (by simp [proseOrDataExtensions]) hcited).1
+  simp [firstSymbolHit, hmd]
   exact hnone rest hrest
 
 end Nasca.ClaimScan

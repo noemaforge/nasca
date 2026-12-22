@@ -4,10 +4,12 @@
 * `claimStatus` on both modes x every combination of the four claim facts.
 * `summarize` on both modes x representative claim lists (empty, all
   filtered, filtered-but-changed, mixed).
-* `sourceLanguage` / `symbolScanEligible` on every lexer extension plus prose,
-  data, other-language, upper-case and missing extensions.
-* `firstSymbolHit` on representative scans: markdown-only occurrence, prose
-  before source, ineligible-only, no occurrence, first of several hits.
+* `symbolScanEligible` on lexer-mode, other-language, prose, data and missing
+  extensions x representative cited-extension lists (none, Rust, Java, YAML,
+  no extension).
+* `firstSymbolHit` on representative scans x cited lists: markdown-only
+  occurrence, prose before source, a Java sibling, ineligible-only, no
+  occurrence, first of several hits, a YAML sibling of a cited YAML file.
 -/
 import NascaProofs.ClaimScan
 import OracleExport.Gen
@@ -27,12 +29,6 @@ def statusName : ClaimStatus → String
   | .direct => "direct"
   | .nearby => "nearby"
   | .unchanged => "unchanged"
-
-def languageName : SourceLanguage → String
-  | .rust => "rust"
-  | .javaScript => "javaScript"
-  | .go => "go"
-  | .python => "python"
 
 def factsJson (claim : ClaimFacts) : Json :=
   Json.mkObj [
@@ -85,10 +81,15 @@ def claimListSamples : List (List ClaimFacts) := [
 ]
 
 def extensionSamples : List (Option String) := [
-  some "rs", some "js", some "jsx", some "mjs", some "cjs", some "ts", some "tsx",
-  some "mts", some "cts", some "go", some "py", some "pyi",
-  some "md", some "markdown", some "txt", some "rst", some "adoc", some "json",
-  some "yaml", some "toml", some "java", some "rb", some "RS", some "Py", none
+  some "rs", some "js", some "ts", some "go", some "py",
+  some "java", some "kt", some "cs", some "rb", some "php", some "c", some "h",
+  some "md", some "markdown", some "mdx", some "txt", some "rst", some "adoc", some "json",
+  some "yaml", some "yml", some "toml", some "lock", some "csv", some "html", some "svg",
+  some "xml", none
+]
+
+def citedSamples : List (List (Option String)) := [
+  [], [some "rs"], [some "java"], [some "yaml", some "rs"], [none]
 ]
 
 def scanSamples : List (List ScanEntry) := [
@@ -102,7 +103,11 @@ def scanSamples : List (List ScanEntry) := [
   [{ path := 1, extension := some "go", symbolInCode := false },
    { path := 2, extension := some "py", symbolInCode := false }],
   [{ path := 1, extension := some "ts", symbolInCode := true },
-   { path := 2, extension := some "go", symbolInCode := true }]
+   { path := 2, extension := some "go", symbolInCode := true }],
+  [{ path := 1, extension := some "md", symbolInCode := true },
+   { path := 2, extension := some "java", symbolInCode := true }],
+  [{ path := 1, extension := some "yaml", symbolInCode := true },
+   { path := 2, extension := some "kt", symbolInCode := false }]
 ]
 
 def vectors : Vectors := {
@@ -112,7 +117,7 @@ def vectors : Vectors := {
     encodingNote,
     "ClaimFacts is {\"passesFilter\": Bool, \"revComparable\": Bool, \"direct\": Bool, \"nearby\": Bool}; QueryMode is \"file\"|\"changed\"; ClaimStatus is \"filtered\"|\"matched\"|\"notComparable\"|\"direct\"|\"nearby\"|\"unchanged\".",
     "claimStatus input: {\"mode\": QueryMode, \"claim\": ClaimFacts}; output: ClaimStatus. summarize input: {\"mode\": QueryMode, \"claims\": [ClaimFacts]}; output: Summary with fields checked, matched, direct, nearby, notComparable, unchanged, filtered.",
-    "sourceLanguage/symbolScanEligible input: null or extension string; output: null or \"rust\"|\"javaScript\"|\"go\"|\"python\" / Bool. firstSymbolHit input: [{\"path\": Nat, \"extension\": null or String, \"symbolInCode\": Bool}]; output: null or Nat."
+    "Extensions are lower-case strings or null (no extension). symbolScanEligible input: {\"extension\": null or String, \"cited\": [null or String]}; output: Bool. firstSymbolHit input: {\"cited\": [null or String], \"entries\": [{\"path\": Nat, \"extension\": null or String, \"symbolInCode\": Bool}]}; output: null or Nat."
   ]
   fns := [
     { lean := "claimStatus", rust := "claim_status",
@@ -127,18 +132,20 @@ def vectors : Vectors := {
               ("mode", toJson (modeName mode)),
               ("claims", arr (claims.map factsJson))
             ]) (summaryJson (summarize mode claims)) },
-    { lean := "sourceLanguage", rust := "source_language",
-      cases := extensionSamples.map fun extension =>
-        case (optStringJson extension)
-          (match sourceLanguage extension with
-            | none => Json.null
-            | some language => toJson (languageName language)) },
     { lean := "symbolScanEligible", rust := "symbol_scan_eligible",
-      cases := extensionSamples.map fun extension =>
-        case (optStringJson extension) (toJson (symbolScanEligible extension)) },
+      cases := extensionSamples.flatMap fun extension =>
+        citedSamples.map fun cited =>
+          case (Json.mkObj [
+              ("extension", optStringJson extension),
+              ("cited", arr (cited.map optStringJson))
+            ]) (toJson (symbolScanEligible extension cited)) },
     { lean := "firstSymbolHit", rust := "first_symbol_hit",
-      cases := scanSamples.map fun entries =>
-        case (arr (entries.map entryJson)) (optNatJson (firstSymbolHit entries)) }
+      cases := citedSamples.flatMap fun cited =>
+        scanSamples.map fun entries =>
+          case (Json.mkObj [
+              ("cited", arr (cited.map optStringJson)),
+              ("entries", arr (entries.map entryJson))
+            ]) (optNatJson (firstSymbolHit cited entries)) }
   ]
 }
 
