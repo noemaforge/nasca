@@ -430,6 +430,17 @@ fn parse_raw_metadata(raw: &[u8]) -> Result<Vec<RawEntry>, VerifyCitationsError>
                     status: 'D',
                 });
             }
+            'T' => {
+                // A type change (file <-> symlink or gitlink) is one raw
+                // record but two patch sections: a deletion of the old
+                // object, then a creation of the new one.
+                let path = next_raw_path(&mut tokens, "type-changed file")?;
+                entries.push(RawEntry {
+                    old_path: Some(path.clone()),
+                    new_path: Some(path),
+                    status: 'T',
+                });
+            }
             _ => {
                 let path = next_raw_path(&mut tokens, "modified file")?;
                 entries.push(RawEntry {
@@ -503,15 +514,29 @@ fn parse_diff(stdout: &[u8]) -> Result<BTreeMap<String, FileDiff>, VerifyCitatio
     };
     let entries = parse_raw_metadata(raw)?;
     let sections = parse_patch_sections(patch);
-    if entries.len() != sections.len() {
+    let expected_sections =
+        entries.len() + entries.iter().filter(|entry| entry.status == 'T').count();
+    if expected_sections != sections.len() {
         return Err(malformed_diff(format!(
-            "raw metadata has {} entries but patch has {} sections",
+            "raw metadata has {} entries (expecting {} patch sections) but patch has {} sections",
             entries.len(),
+            expected_sections,
             sections.len()
         )));
     }
+    let mut sections = sections.into_iter();
     let mut diffs = BTreeMap::new();
-    for (entry, section) in entries.into_iter().zip(sections) {
+    for entry in entries {
+        let section = sections
+            .next()
+            .ok_or_else(|| malformed_diff("patch ended before raw metadata"))?;
+        if entry.status == 'T' {
+            // Keep the deletion half: its hunks remove every old line, which
+            // is what a claim cited at A sees. Drop the creation half.
+            sections
+                .next()
+                .ok_or_else(|| malformed_diff("type change is missing its second patch section"))?;
+        }
         let Some(old_path) = entry.old_path else {
             // Added/copied files have no base-side lines for claims at A.
             continue;

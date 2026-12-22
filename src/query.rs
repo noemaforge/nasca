@@ -2271,12 +2271,17 @@ pub fn usages_in(query: &UsagesQuery, inputs: &QueryInputs<'_>) -> UsagesResult 
     }
 
     let candidates = schema_target_names(target_input);
+    // An exact spelling wins over a case-insensitive one, so `user` never
+    // resolves to a distinct `User` schema that sorts first.
     let resolved_schema = known_schemas
         .iter()
-        .find(|name| {
-            candidates
-                .iter()
-                .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        .find(|name| candidates.iter().any(|candidate| *name == candidate))
+        .or_else(|| {
+            known_schemas.iter().find(|name| {
+                candidates
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+            })
         })
         .cloned();
     let schema = resolved_schema

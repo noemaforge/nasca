@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were removed, or moved to a renamed file (one `git diff --find-renames
   --raw -z --patch` process; raw NUL metadata preserves spaces/quotes and
   binary statuses, hunk bodies are parsed by line counts, binary
-  modifications are file-level `binary` hits; absent `rev` compares at A, a
+  modifications are file-level `binary` hits, a file <-> symlink type
+  change reports its old lines as removed; absent `rev` compares at A, a
   different `rev` is reported as `not_comparable`, and malformed/unresolvable
   present `rev` is bad input), with direct vs `nearby` context hits and
   overlap-only reporting. Claims use the shared shape/symbol/path validation

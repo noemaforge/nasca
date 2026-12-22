@@ -359,6 +359,45 @@ fn seed_models_workspace(repo: &Path) {
 }
 
 #[test]
+fn usages_prefers_exact_schema_spelling_over_case_insensitive_match() {
+    const SOURCE: &str = "pub struct User {\n    pub id: String,\n}\n\n#[allow(non_camel_case_types)]\npub struct user {\n    pub name: String,\n}\n";
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src")).expect("src dir");
+    fs::write(repo.join("src/case.rs"), SOURCE).expect("write source");
+    let mut app = App::init(repo).expect("init workspace");
+    for (name, decl, field_line, field) in [
+        ("User", "pub struct User {", "pub id: String,", "id"),
+        ("user", "pub struct user {", "pub name: String,", "name"),
+    ] {
+        let declaration = citation_for(SOURCE, "src/case.rs", decl);
+        let field_citation = citation_for(SOURCE, "src/case.rs", field_line);
+        submit_schema(
+            &mut app,
+            name,
+            declaration,
+            vec![(
+                field,
+                property(field_citation, SchemaType::String, None, None, true),
+            )],
+        );
+    }
+
+    for (query, expected) in [("user", "user"), ("User", "User"), ("USER", "User")] {
+        let found = run_usages(
+            repo,
+            &UsagesArgs {
+                schema: Some(query.to_owned()),
+                ..UsagesArgs::default()
+            },
+        )
+        .expect("usages");
+        assert!(found.resolved, "{query}");
+        assert_eq!(found.schema, expected, "{query}");
+    }
+}
+
+#[test]
 fn find_schema_filters_pages_and_orders_deterministically() {
     let dir = tempdir().expect("tempdir");
     let repo = dir.path();
@@ -1964,6 +2003,59 @@ fn changed_diff_ignores_hunk_content_headers_and_handles_binary_and_quoted_paths
     assert_eq!(renamed["direct"], true);
     assert_eq!(renamed["reason"], "renamed");
     assert_eq!(renamed["renamed_to"], "src/rename \"quoted\" new.txt");
+}
+
+/// A file <-> symlink type change is one raw record but two patch sections.
+/// It must not abort the whole range, and claims on it are reported removed.
+#[cfg(unix)]
+#[test]
+fn changed_diff_handles_type_change_to_symlink() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join("src")).expect("repo");
+    write_file(&repo, "src/keep.go", "a\nb\nc\n");
+    write_file(&repo, "src/link.go", "x\ny\n");
+    git(&repo, &["init", "-q"]);
+    let base = commit_all(&repo, "base");
+
+    write_file(&repo, "src/keep.go", "a\nB\nc\n");
+    fs::remove_file(repo.join("src/link.go")).expect("remove");
+    std::os::unix::fs::symlink("keep.go", repo.join("src/link.go")).expect("symlink");
+    let head = commit_all(&repo, "head");
+
+    let claims = json!([
+        {"id": "keep", "file": "src/keep.go", "start_line": 2, "end_line": 2, "snippet": "b"},
+        {"id": "link", "file": "src/link.go", "start_line": 2, "end_line": 2, "snippet": "y"}
+    ]);
+    let claims_path = dir.path().join("claims.json");
+    fs::write(&claims_path, serde_json::to_vec(&claims).unwrap()).expect("claims");
+    let range = format!("{base}..{head}");
+    let output = run_cli(
+        &repo,
+        &[
+            "citations",
+            "--claims",
+            claims_path.to_str().expect("claims"),
+            "--changed",
+            &range,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+    let by_id = |id: &str| {
+        results
+            .iter()
+            .find(|result| result["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {report}"))
+    };
+    assert_eq!(by_id("keep")["direct"], true, "{report}");
+    assert_eq!(by_id("keep")["changed_lines"], json!([2]));
+    let link = by_id("link");
+    assert_eq!(link["direct"], true, "{report}");
+    assert_eq!(link["reason"], "removed");
+    assert_eq!(link["changed_lines"], json!([1, 2]));
 }
 
 #[test]
