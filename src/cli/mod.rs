@@ -52,13 +52,18 @@ pub use commands::{Cli, CliError, Command};
 /// Entry point for the `nasca` binary.
 ///
 /// Parses process arguments with `clap`, dispatches to [`App`](crate::app::App)
-/// handlers, and returns the process exit code:
-/// `0` on success, `2` on clap usage errors, `1` on runtime errors.
+/// handlers, and returns the process exit code: `0` on success, `2` on clap
+/// usage errors or `verify-citations` bad input, `1` on runtime errors or a
+/// failed `verify-citations` report / `doctor` hard failure.
 pub fn run() -> i32 {
     run_from(std::env::args_os())
 }
 
 /// Parse `args` and run the selected subcommand, returning the exit code.
+///
+/// `0` on success; `2` on clap usage errors or `verify-citations` bad input
+/// (reported through the error envelope); `1` on runtime errors, a `doctor`
+/// hard failure, or a `verify-citations` report with failed citations.
 ///
 /// Exposed for tests; `args[0]` is the program name as with clap.
 pub fn run_from<I, T>(args: I) -> i32

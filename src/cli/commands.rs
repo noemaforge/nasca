@@ -50,13 +50,16 @@
 //!
 //! - `0`: success.
 //! - `2`: clap usage/validation error (unknown flag, missing argument,
-//!   invalid `--kind`, `--batch` below 1, ...).
+//!   invalid `--kind`, `--batch` below 1, ...), or `verify-citations` bad
+//!   input (malformed/empty claims, invalid claim shape, unsafe path,
+//!   invalid/unresolvable revision).
 //! - `1`: runtime or [`crate::app::AppError`]. Human mode prints
 //!   `nasca: <message>` to stderr. With `--json`, stderr receives one
 //!   structured JSON object
 //!   `{"error":{"code":"<kind>","message":"<message>"}}` and stdout stays
-//!   empty. Error messages never echo submitted fragment payloads or
-//!   environment secrets.
+//!   empty. `doctor` hard failures and failed `verify-citations` reports also
+//!   exit `1` after printing their full report (no error envelope); error
+//!   messages never echo submitted fragment payloads or environment secrets.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -995,7 +998,9 @@ fn resolve_repo(global: Option<&Path>, positional: Option<&Path>) -> PathBuf {
 /// Dispatch an already-parsed [`Cli`], returning the process exit code.
 ///
 /// Most commands return `0` on success; `doctor` returns `1` when a check is a
-/// hard failure (the report is still printed).
+/// hard failure and `verify-citations` returns `1` when any citation fails
+/// (both print their full report without an error envelope). `verify-citations`
+/// bad input returns `Err` with exit code `2`.
 pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
     let json = cli.json;
     let global_repo = cli.repo;
@@ -2300,16 +2305,17 @@ fn print_verify_citations_human(
             .commit
             .get(..result.commit.len().min(7))
             .unwrap_or(&result.commit);
+        let id = escape_human_id(&result.id);
         if result.valid {
             out.push_str(&format!(
                 "  {} {}:{} @ {} ({}): valid\n",
-                result.id, result.file, range, result.rev, commit
+                id, result.file, range, result.rev, commit
             ));
             continue;
         }
         out.push_str(&format!(
             "  {} {}:{} @ {} ({}): {}",
-            result.id,
+            id,
             result.file,
             range,
             result.rev,
@@ -2358,6 +2364,28 @@ fn format_line_range(start: u32, end: u32) -> String {
     } else {
         format!("{start}-{end}")
     }
+}
+
+/// Escape control characters in opaque claim ids for human output so a
+/// newline or escape sequence cannot break or spoof report lines. JSON output
+/// keeps the original id byte-for-byte.
+fn escape_human_id(id: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(id.len());
+    for ch in id.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') => {
+                let _ = write!(out, "\\u{{{:x}}}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 fn print_verify_human(result: &VerifyResult) -> Result<(), CliError> {

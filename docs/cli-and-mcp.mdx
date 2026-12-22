@@ -32,8 +32,8 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | `0` | Success, including clean degradation from `nasca check` and probe mismatch results from `nasca probe`. `nasca doctor` also exits `0` when every check is `ok` or `warn`; `nasca verify-citations` exits `0` when every citation is valid. |
-| `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); a git runtime failure after input validation still uses the error envelope. |
-| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (malformed claims JSON, invalid claim shape, missing input file, invalid/unresolvable revision, or unsafe citation path), using the same error envelope. |
+| `1` | Runtime or application error (`AppError` or CLI I/O failure). Human mode prints `nasca: <message>` to stderr; with `--json`, stdout stays empty and stderr receives one JSON object. `nasca doctor` also exits `1` when a check is a hard failure, after printing its full report (no error envelope). `nasca policy check` and `nasca verify --policy` exit `1` on policy violations, also after printing the full `PolicyReport` (no error envelope). `nasca verify-citations` also exits `1` when at least one citation fails, after printing its full report (no error envelope); a git runtime failure after input validation exits `1` as an error: human mode prints `nasca: <message>` to stderr, and `--json` mode emits the structured error envelope with code `git_error` on stderr (stdout stays empty). |
+| `2` | Clap usage/validation error: unknown flag or subcommand, missing required argument, invalid `--kind`, `--batch` below 1, `--lease-secs` outside `1..=86400`, `--timeout-secs` below 1, invalid `--transport`, partial handler citation flags, an unknown `completions` shell, and so on. `nasca verify-citations` also exits `2` for bad input (unreadable/empty/malformed claims JSON, empty claims array, invalid claim shape or duplicate id, missing effective revision, invalid/unresolvable revision including an unused explicit `--rev`, or unsafe citation path), using the same error envelope. |
 
 The JSON error envelope on stderr (CLI) and in MCP tool errors is:
 
@@ -54,10 +54,13 @@ With `--json`, usage errors use the code `usage_error` alongside exit code
 `invalid_stored_fragment`, `register_route_error`, `probe_error`,
 `probe_run_error`, `check_error`, `stale_citations`, `concurrent_modification`,
 `foreign_output`, `output_exists`, `invalid_server_url`, `refresh_base_missing`,
-`invalid_git_ref`, `task_retired`, `policy_io`, `invalid_policy`,
+`invalid_git_ref`, `git_error`, `task_retired`, `policy_io`, `invalid_policy`,
 `invalid_baseline`, `invalid_arguments` (blank
 `--title`/`--api-version` on assemble), and `invalid_input` (bad
-`verify-citations` input). The `mcp` entrypoint maps transport
+`verify-citations` input). `verify-citations` uses `invalid_git_ref` for a
+revision that is malformed or does not resolve and `git_error` for git
+runtime failures such as a missing/unusable `git` binary or a failed
+`ls-tree`/`cat-file` subprocess. The `mcp` entrypoint maps transport
 startup failures to `mcp_error`. Error messages never echo submitted fragment
 payloads or environment secrets.
 
@@ -956,12 +959,15 @@ nasca verify-citations claims.json --rev HEAD --json
 nasca verify-citations claims.json --rev v0.5.0
 ```
 
-`CLAIMS` is a path to a JSON array. `--rev REF` is an optional default git
-revision (commit, branch, tag, or remote ref); it is not required when every
-entry supplies its own `rev`. Each claim must have an effective revision from
-its own `rev` (which overrides `--rev`) or from `--rev`; a claim with neither
-is bad input. The repository comes from the global `--repo` flag (default
-`.`).
+`CLAIMS` is a path to a JSON array; an empty array (or empty file) is bad
+input (exit `2`) so CI cannot silently pass an accidentally empty list.
+`--rev REF` is an optional default git revision (commit, branch, tag, or
+remote ref); it is not required when every entry supplies its own `rev`. Each
+claim must have an effective revision from its own `rev` (which overrides
+`--rev`) or from `--rev`; a claim with neither is bad input. An explicitly
+supplied `--rev` is validated (and resolved) up front even when every claim
+overrides it, so an invalid default revision is still bad input. The repository
+comes from the global `--repo` flag (default `.`).
 
 **Input shape:**
 
@@ -980,23 +986,40 @@ is bad input. The repository comes from the global `--repo` flag (default
     "start_line": 10,
     "end_line": 10,
     "snippet": "...",
-    "rev": "<base commit>"
+    "rev": "v0.5.0"
   }
 ]
 ```
 
-- `id` is opaque and echoed unchanged in each result; input order is
-  preserved. It must be a non-empty string.
+- `id` is an opaque non-empty string, unique within the claims array
+  (duplicate ids are bad input), and echoed byte-for-byte unchanged in each
+  JSON result; input order is preserved. Human output escapes control
+  characters in ids so newlines or escape sequences cannot break or spoof
+  report lines.
 - `file`, `start_line`, `end_line`, and `snippet` are required; `rev` is
-  optional. Unknown fields are rejected. `snippet` must be non-empty.
+  optional. Fields must have their JSON types (`id`/`file`/`snippet`/`rev`
+  strings, line numbers non-negative JSON integers); unknown fields, empty
+  `file`/`snippet`, and negative or non-integer line numbers are rejected as
+  bad input. `rev` must be a string when present.
 - `file` must be a repo-relative git tree path using `/` separators. Absolute
   paths, drive-prefixed paths, backslashes, empty/`.`/`..` components, and
   control characters are rejected as bad input (exit `2`). At the resolved
   commit, the path must be a regular blob (`100644` or `100755`); missing
   paths, directories, symlinks (`120000`), and submodules/gitlinks (`160000`)
   fail that citation with `fileMissing`. Git lookup uses
-  `--literal-pathspecs ls-tree -z` and reads the blob by object id with
-  `git cat-file blob`, so paths cannot inject options or revision syntax.
+  `--literal-pathspecs ls-tree -z --full-tree` so paths resolve from the
+  repository root even when `--repo` names a subdirectory of the work tree,
+  and reads the blob by object id with `git cat-file blob`, so paths cannot
+  inject options or revision syntax.
+- **Confinement differences from the working-tree `CitationReader`:** the
+  git-tree check is deliberately stricter and fail-closed. It rejects `./`
+  components (as well as the unsafe forms above) as bad input, whereas the
+  working-tree reader accepts dot-prefixed relative paths; it rejects every
+  symlink and submodule/gitlink as per-citation `fileMissing`, whereas the
+  working-tree reader follows in-repo symlinks and only rejects escaping
+  symlinks; and it maps unsafe paths to bad input (exit `2`) before checking
+  any claim, whereas the working-tree gate maps them to `fileMissing` per
+  citation.
 
 **What is checked:** citation-gate rules 1–4 only - git-tree confinement,
 line range validity (`1 <= start_line <= end_line <= line count`), the 16-line
@@ -1009,11 +1032,14 @@ use the existing drop-reason spellings: `fileMissing`, `rangeInvalid`,
 `spanTooWide`, or `snippetMismatch`.
 
 When a snippet no longer matches at the cited lines (or the cited range is
-invalid) but occurs elsewhere in the same file at that commit, the failure
-reason is unchanged (`snippetMismatch` or `rangeInvalid`) and `relocation`
-reports every matching range nearest-first relative to the cited `start_line`.
-`relocation.ambiguous` is `true` when more than one candidate exists;
-`relocation.suggested` is present only for a unique candidate.
+invalid) but occurs at another matching range in the same file at that commit
+(including the same `start_line` with a corrected `end_line` when only the
+cited end was wrong), the failure reason is unchanged (`snippetMismatch` or
+`rangeInvalid`) and `relocation` reports every matching range nearest-first
+relative to the cited `start_line`. `relocation.ambiguous` is `true` when
+more than one candidate exists; `relocation.suggested` is present only for a
+unique candidate. `summary.relocated` counts failed `snippetMismatch` and
+`rangeInvalid` claims with at least one candidate.
 
 **Read-only / no workspace:** content is read from git objects at the resolved
 commit, never from the working tree. The command does not open, require, or
@@ -1052,7 +1078,7 @@ edits are ignored.
       "id": "claim-2",
       "rev": "v0.5.0",
       "commit": "1a2b3c...",
-      "file": "src/users.rs",
+      "file": "src/old.rs",
       "start_line": 10,
       "end_line": 10,
       "valid": false,
@@ -1082,19 +1108,22 @@ checked citations: 2
 valid: 1
 failed: 1
   claim-1 src/users.rs:42-44 @ HEAD (9a8b7c4): valid
-  claim-2 src/users.rs:10 @ v0.5.0 (1a2b3c4): snippetMismatch - snippet does not match lines 10..=10 after normalization
+  claim-2 src/old.rs:10 @ v0.5.0 (1a2b3c4): snippetMismatch - snippet does not match lines 10..=10 after normalization
     relocation candidates (unique, nearest first): 50
     suggested: 50
 result: fail (exit 1)
 ```
+
+A missing/unusable `git` binary is a runtime `git_error` (exit `1`), while a
+revision that git cannot resolve is `invalid_git_ref` (exit `2`).
 
 **Exit codes:**
 
 | Code | Meaning |
 |---|---|
 | `0` | Every citation is valid. |
-| `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. A git runtime failure after input validation also exits `1` with the structured error envelope on stderr. |
-| `2` | Bad input: clap usage error, malformed JSON, invalid claim shape (including unknown fields, empty id/snippet/file, or no effective revision), missing/unreadable input file, invalid or unresolvable revision, or unsafe citation path. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
+| `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
+| `2` | Bad input: clap usage error, unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it), or unsafe citation path. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, or `usage_error`, and stdout stays empty. |
 
 **Limit:** a valid citation proves only that the quoted code exists at that
 commit (after normalization) within the cited range and span cap. It does not

@@ -105,6 +105,7 @@ fn fixture() -> Fixture {
     write_str(&repo, "src/long.rs", LONG_SOURCE);
     write_str(&repo, "src/dirty.rs", DIRTY_SOURCE);
     write_bytes(&repo, "src/crlf.rs", CRLF_SOURCE);
+    write_bytes(&repo, "src/empty.rs", b"");
     git(&repo, &["init", "-q"]);
     let base = commit_all(&repo, "base");
 
@@ -152,6 +153,31 @@ fn run_claims(repo: &Path, claims: &Path, rev: Option<&str>, json: bool) -> Outp
         .arg(claims);
     if let Some(rev) = rev {
         command.args(["--rev", rev]);
+    }
+    if json {
+        command.arg("--json");
+    }
+    command.output().expect("spawn nasca")
+}
+
+fn run_claims_with(
+    current_dir: &Path,
+    claims: &Path,
+    repo: Option<&Path>,
+    rev: Option<&str>,
+    json: bool,
+) -> Output {
+    let mut command = Command::new(BIN);
+    hermetic_git(&mut command);
+    command
+        .current_dir(current_dir)
+        .arg("verify-citations")
+        .arg(claims);
+    if let Some(repo) = repo {
+        command.arg("--repo").arg(repo);
+    }
+    if let Some(rev) = rev {
+        command.arg(format!("--rev={rev}"));
     }
     if json {
         command.arg("--json");
@@ -556,6 +582,8 @@ fn unsafe_paths_are_rejected_as_bad_input() {
         "src//users.rs",
         "./src/users.rs",
         "C:\\secret.txt",
+        "src/\u{0001}users.rs",
+        "src/users.rs\n",
     ];
     for (index, path) in unsafe_paths.iter().enumerate() {
         let claims = json!([claim("unsafe", path, 1, 1, "secret")]);
@@ -730,4 +758,420 @@ fn directory_symlink_and_submodule_entries_are_file_missing() {
             "{report}"
         );
     }
+}
+
+#[test]
+fn existing_state_db_sentinel_is_not_opened_or_modified() {
+    let fixture = fixture();
+    let nasca_dir = fixture.repo.join(".nasca");
+    fs::create_dir_all(&nasca_dir).expect("create .nasca");
+    let sentinel_path = nasca_dir.join("state.db");
+    let sentinel = b"sentinel-state-db-do-not-touch";
+    fs::write(&sentinel_path, sentinel).expect("write sentinel");
+    let before = fs::metadata(&sentinel_path).expect("sentinel metadata");
+    let before_modified = before.modified().expect("sentinel mtime");
+
+    let claims = json!([claim("ok", "src/users.rs", 2, 2, "    let id = 42;")]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    assert_eq!(report["summary"]["valid"], 1);
+
+    assert_eq!(
+        fs::read(&sentinel_path).expect("read sentinel"),
+        sentinel,
+        "verify-citations must not modify an existing state.db"
+    );
+    let after = fs::metadata(&sentinel_path).expect("sentinel metadata after");
+    assert_eq!(after.len(), before.len());
+    assert_eq!(
+        after.modified().expect("sentinel mtime after"),
+        before_modified,
+        "verify-citations must not touch an existing state.db"
+    );
+    assert!(!nasca_dir.join("state.db-wal").exists());
+    assert!(!nasca_dir.join("state.db-shm").exists());
+}
+
+#[test]
+fn subdirectory_repo_uses_repo_relative_paths() {
+    let fixture = fixture();
+    let subdir = fixture.repo.join("src");
+    let claims = json!([
+        claim("repo-relative", "src/users.rs", 2, 2, "    let id = 42;"),
+        claim("cwd-relative", "users.rs", 2, 2, "    let id = 42;"),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    // `--repo` names a subdirectory of the work tree while cwd is that same
+    // subdirectory: paths still resolve from the repository root.
+    let output = run_claims_with(&subdir, &claims_path, Some(&subdir), Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["id"], "repo-relative");
+    assert_eq!(report["results"][0]["valid"], true, "{report}");
+    assert_eq!(report["results"][1]["id"], "cwd-relative");
+    assert_eq!(report["results"][1]["valid"], false, "{report}");
+    assert_eq!(report["results"][1]["reason"], "fileMissing", "{report}");
+
+    // Running from a subdirectory with `--repo` pointing at the root also works.
+    let root_output = run_claims_with(
+        &subdir,
+        &claims_path,
+        Some(&fixture.repo),
+        Some("HEAD"),
+        true,
+    );
+    assert_exit(&root_output, 1);
+    let root_report = parse_stdout(&root_output);
+    assert_eq!(root_report["results"][0]["valid"], true, "{root_report}");
+    assert_eq!(root_report["results"][1]["reason"], "fileMissing");
+}
+
+#[test]
+fn input_validation_rejects_bad_types_duplicates_empty_and_negative_lines() {
+    let fixture = fixture();
+    let dir = fixture._dir.path();
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "non-string id",
+            r#"[{"id":1,"file":"src/users.rs","start_line":2,"end_line":2,"snippet":"x"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "non-string file",
+            r#"[{"id":"x","file":2,"start_line":2,"end_line":2,"snippet":"x"}]"#.to_owned(),
+            "invalid_input",
+        ),
+        (
+            "non-string rev",
+            r#"[{"id":"x","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"x","rev":123}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "negative start_line",
+            r#"[{"id":"x","file":"src/users.rs","start_line":-1,"end_line":2,"snippet":"x"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "negative end_line",
+            r#"[{"id":"x","file":"src/users.rs","start_line":1,"end_line":-2,"snippet":"x"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "non-integer start_line",
+            r#"[{"id":"x","file":"src/users.rs","start_line":1.5,"end_line":2,"snippet":"x"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "string end_line",
+            r#"[{"id":"x","file":"src/users.rs","start_line":1,"end_line":"2","snippet":"x"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        (
+            "empty file field",
+            r#"[{"id":"x","file":"","start_line":1,"end_line":1,"snippet":"x"}]"#.to_owned(),
+            "invalid_input",
+        ),
+        (
+            "duplicate ids",
+            r#"[{"id":"dup","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;"},{"id":"dup","file":"src/users.rs","start_line":2,"end_line":2,"snippet":"    let id = 42;"}]"#
+                .to_owned(),
+            "invalid_input",
+        ),
+        ("empty claims array", "[]".to_owned(), "invalid_input"),
+        ("empty claims file", String::new(), "invalid_input"),
+    ];
+
+    for (name, raw, expected_code) in cases {
+        let path = write_raw_claims(dir, &raw);
+        let output = run_claims(&fixture.repo, &path, Some("HEAD"), true);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "{name}: stdout must stay empty");
+        let error = parse_stderr(&output);
+        assert_eq!(
+            error["error"]["code"], expected_code,
+            "{name}: unexpected error envelope {error}"
+        );
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "{name}: missing error message"
+        );
+    }
+
+    // An empty committed source file has zero lines, so a citation is a
+    // rangeInvalid failure (not bad input).
+    let claims = json!([claim("empty-source", "src/empty.rs", 1, 1, "x")]);
+    let path = write_claims(dir, &claims);
+    let output = run_claims(&fixture.repo, &path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["reason"], "rangeInvalid");
+}
+
+#[test]
+fn control_character_paths_are_rejected() {
+    let fixture = fixture();
+    let claims = json!([claim("control", "src/users\u{0000}.rs", 1, 1, "anything")]);
+    let claims_path = write_raw_claims(
+        fixture._dir.path(),
+        &serde_json::to_string(&claims).expect("serialize"),
+    );
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "invalid_input");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("control")),
+        "{error}"
+    );
+}
+
+#[test]
+fn relocation_handles_range_invalid_multiline_nearest_first_and_same_start() {
+    let fixture = fixture();
+    let claims = json!([
+        claim(
+            "range-invalid",
+            "src/moved.rs",
+            99,
+            99,
+            "    let marker = 1;"
+        ),
+        claim("multiline", "src/moved.rs", 2, 3, "    let marker = 1;\n}"),
+        claim("nearest", "src/duplicate.rs", 7, 7, "    let dup = 1;"),
+        claim("same-start", "src/duplicate.rs", 2, 5, "    let dup = 1;"),
+    ]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&output, 1);
+    let report = parse_stdout(&output);
+    let results = report["results"].as_array().expect("results");
+
+    assert_eq!(results[0]["reason"], "rangeInvalid");
+    assert_eq!(
+        results[0]["relocation"]["candidates"],
+        json!([{"start_line": 5, "end_line": 5}])
+    );
+    assert_eq!(
+        results[0]["relocation"]["suggested"],
+        json!({"start_line": 5, "end_line": 5})
+    );
+    assert_eq!(results[0]["relocation"]["ambiguous"], false);
+
+    assert_eq!(results[1]["reason"], "snippetMismatch");
+    assert_eq!(
+        results[1]["relocation"]["candidates"],
+        json!([{"start_line": 5, "end_line": 6}])
+    );
+    assert_eq!(
+        results[1]["relocation"]["suggested"],
+        json!({"start_line": 5, "end_line": 6})
+    );
+
+    assert_eq!(results[2]["reason"], "snippetMismatch");
+    assert_eq!(
+        results[2]["relocation"]["candidates"],
+        json!([
+            {"start_line": 6, "end_line": 6},
+            {"start_line": 2, "end_line": 2}
+        ])
+    );
+    assert_eq!(results[2]["relocation"]["ambiguous"], true);
+    assert!(results[2]["relocation"].get("suggested").is_none());
+
+    assert_eq!(results[3]["reason"], "snippetMismatch");
+    assert_eq!(
+        results[3]["relocation"]["candidates"],
+        json!([
+            {"start_line": 2, "end_line": 2},
+            {"start_line": 6, "end_line": 6}
+        ])
+    );
+    assert_eq!(results[3]["relocation"]["ambiguous"], true);
+
+    assert_eq!(report["summary"]["by_reason"]["rangeInvalid"], 1);
+    assert_eq!(report["summary"]["by_reason"]["snippetMismatch"], 3);
+    assert_eq!(report["summary"]["relocated"], 4);
+    assert_eq!(report["summary"]["ambiguous_relocations"], 2);
+}
+
+#[test]
+fn missing_git_is_runtime_git_error_exit_one_with_empty_stdout() {
+    let fixture = fixture();
+    let empty_bin = fixture._dir.path().join("empty-bin");
+    fs::create_dir_all(&empty_bin).expect("create empty bin dir");
+    let claims = json!([claim("ok", "src/users.rs", 2, 2, "    let id = 42;")]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let mut command = Command::new(BIN);
+    hermetic_git(&mut command);
+    let output = command
+        .current_dir(&fixture.repo)
+        .env("PATH", &empty_bin)
+        .arg("verify-citations")
+        .arg(&claims_path)
+        .arg("--rev")
+        .arg("HEAD")
+        .arg("--json")
+        .output()
+        .expect("spawn nasca");
+    assert_exit(&output, 1);
+    assert!(output.stdout.is_empty(), "stdout must stay empty");
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "git_error", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("rev-parse") && !message.is_empty()),
+        "{error}"
+    );
+
+    let mut human_command = Command::new(BIN);
+    hermetic_git(&mut human_command);
+    let human = human_command
+        .current_dir(&fixture.repo)
+        .env("PATH", &empty_bin)
+        .arg("verify-citations")
+        .arg(&claims_path)
+        .arg("--rev")
+        .arg("HEAD")
+        .output()
+        .expect("spawn nasca");
+    assert_exit(&human, 1);
+    assert!(human.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.starts_with("nasca: "), "{stderr}");
+    assert!(stderr.contains("rev-parse"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nonzero_rev_parse_is_invalid_git_ref_exit_two() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = fixture();
+    let fake_bin = fixture._dir.path().join("fake-bin");
+    fs::create_dir_all(&fake_bin).expect("create fake bin dir");
+    let fake_git = fake_bin.join("git");
+    fs::write(&fake_git, "#!/bin/sh\nexit 1\n").expect("write fake git");
+    let mut permissions = fs::metadata(&fake_git).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_git, permissions).expect("chmod fake git");
+    let claims = json!([claim("ok", "src/users.rs", 2, 2, "    let id = 42;")]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let mut command = Command::new(BIN);
+    hermetic_git(&mut command);
+    let output = command
+        .current_dir(&fixture.repo)
+        .env("PATH", &fake_bin)
+        .arg("verify-citations")
+        .arg(&claims_path)
+        .arg("--rev")
+        .arg("HEAD")
+        .arg("--json")
+        .output()
+        .expect("spawn nasca");
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    let error = parse_stderr(&output);
+    assert_eq!(error["error"]["code"], "invalid_git_ref", "{error}");
+}
+
+#[test]
+fn human_bad_input_prints_nasca_prefix_exit_two() {
+    let fixture = fixture();
+    let claims_path = write_raw_claims(fixture._dir.path(), "{");
+    let output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), false);
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("nasca: "), "{stderr}");
+    assert!(stderr.contains("invalid claims JSON"), "{stderr}");
+    assert!(!stderr.trim_start().starts_with('{'), "{stderr}");
+}
+
+#[test]
+fn rev_validation_rejects_option_like_whitespace_and_entry_overrides() {
+    let fixture = fixture();
+    let dir = fixture._dir.path();
+    let mut override_claim = claim("override", "src/users.rs", 2, 2, "    let id = 42;");
+    override_claim["rev"] = json!(fixture.head);
+    let claims = json!([override_claim]);
+    let claims_path = write_claims(dir, &claims);
+
+    // An explicit --rev is validated up front even when every claim overrides it.
+    for bad_rev in ["-HEAD", " HEAD", "HEAD\n", "", "no-such-ref"] {
+        let output = run_claims_with(&fixture.repo, &claims_path, None, Some(bad_rev), true);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "rev {bad_rev:?}");
+        let error = parse_stderr(&output);
+        assert_eq!(
+            error["error"]["code"], "invalid_git_ref",
+            "rev {bad_rev:?}: {error}"
+        );
+    }
+
+    // Per-entry rev overrides are validated too.
+    for bad_rev in ["-HEAD", " HEAD", "HEAD\n", ""] {
+        let mut bad_claim = claim("bad-entry", "src/users.rs", 2, 2, "    let id = 42;");
+        bad_claim["rev"] = json!(bad_rev);
+        let path = write_claims(dir, &json!([bad_claim]));
+        let output = run_claims(&fixture.repo, &path, Some("HEAD"), true);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "entry rev {bad_rev:?}");
+        let error = parse_stderr(&output);
+        assert_eq!(
+            error["error"]["code"], "invalid_git_ref",
+            "entry rev {bad_rev:?}: {error}"
+        );
+    }
+
+    // Valid per-entry override still wins over a valid default --rev.
+    write_claims(dir, &claims);
+    let output = run_claims_with(&fixture.repo, &claims_path, None, Some("HEAD"), true);
+    assert_exit(&output, 0);
+    let report = parse_stdout(&output);
+    assert_eq!(report["results"][0]["rev"], fixture.head);
+    assert_eq!(report["results"][0]["commit"], fixture.head);
+    assert_eq!(report["results"][0]["valid"], true);
+}
+
+#[test]
+fn opaque_ids_are_escaped_in_human_output_but_exact_in_json() {
+    let fixture = fixture();
+    let opaque_id = "spoof\nresult: pass (exit 0)\r\u{1b}[31m\t\\";
+    let claims = json!([claim(opaque_id, "src/old.rs", 1, 1, "fn old() -> u32 {")]);
+    let claims_path = write_claims(fixture._dir.path(), &claims);
+
+    let json_output = run_claims(&fixture.repo, &claims_path, Some("HEAD"), true);
+    assert_exit(&json_output, 1);
+    let report = parse_stdout(&json_output);
+    assert_eq!(report["results"][0]["id"], opaque_id);
+
+    let human = run_claims(&fixture.repo, &claims_path, Some("HEAD"), false);
+    assert_exit(&human, 1);
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        text.contains("spoof\\nresult: pass (exit 0)\\r\\u{1b}[31m\\t\\\\"),
+        "{text}"
+    );
+    assert!(
+        !text.lines().any(|line| line == "result: pass (exit 0)"),
+        "opaque id must not spoof a result line: {text}"
+    );
+    assert!(text.contains("result: fail (exit 1)"), "{text}");
 }

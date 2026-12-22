@@ -6660,13 +6660,15 @@ impl CitationReader {
         result
     }
 
-    /// Find other positions in the same confined file where this citation's
+    /// Find matching spans in the same confined file where this citation's
     /// exact normalized snippet text still appears.
     ///
     /// Used by assembly re-verification to detect a citation whose code merely
-    /// moved (for example lines were inserted above it). Candidates are
-    /// returned nearest-first relative to the original `start_line`, then by
-    /// ascending line. A snippet wider than the citation gate's span cap or a
+    /// moved (for example lines were inserted above it). The exact cited range
+    /// is excluded, but a same-start span with a corrected `end_line` is
+    /// reported when only the cited end was wrong. Candidates are returned
+    /// nearest-first relative to the original `start_line`, then by ascending
+    /// line. A snippet wider than the citation gate's span cap or a
     /// missing/unreadable/escaping file yields no candidates.
     #[must_use]
     pub fn relocate_citation(&self, citation: &Citation) -> Vec<Citation> {
@@ -7499,7 +7501,7 @@ fn rust_attribute_len(text: &str) -> Option<usize> {
     None
 }
 
-/// Verify citation-gate rules 2–4 (line range, span cap, snippet match)
+/// Verify citation-gate rules 2 and 3 (line range, span cap, snippet match)
 /// against already-loaded file bytes, without a rule-5 element anchor.
 ///
 /// `file_exists` and `anchor_matches` are reported as `true` (the caller has
@@ -7525,14 +7527,16 @@ pub fn verify_citation_content(citation: &Citation, content: &[u8]) -> CitationC
     }
 }
 
-/// Find other positions in `content` where this citation's exact normalized
+/// Find matching spans in `content` where this citation's exact normalized
 /// snippet text still appears.
 ///
 /// This is the in-memory counterpart of [`CitationReader::relocate_citation`]
 /// for callers that already hold the file bytes (for example a git blob).
-/// Candidates are returned nearest-first relative to the original `start_line`,
-/// then by ascending line. A snippet wider than the citation gate's span cap
-/// or a missing/empty file yields no candidates.
+/// The exact cited range is excluded, but a same-start span with a corrected
+/// `end_line` is reported when only the cited end was wrong. Candidates are
+/// returned nearest-first relative to the original `start_line`, then by
+/// ascending line. A snippet wider than the citation gate's span cap or a
+/// missing/empty file yields no candidates.
 #[must_use]
 pub fn relocate_citation_content(citation: &Citation, content: &[u8]) -> Vec<Citation> {
     let normalized = normalized_lines(content);
@@ -7572,7 +7576,7 @@ fn relocate_in_lines(citation: &Citation, file_lines: &[&[u8]]) -> Vec<Citation>
         .collect()
 }
 
-/// Check rules 2–4 against normalized file lines.
+/// Check rules 2 and 3 against normalized file lines.
 ///
 /// Returns `Ok(())` when the range, span cap, and (when requested) snippet
 /// match hold, or the failed [`CitationCheck`] on failure. The caller computes

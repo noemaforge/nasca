@@ -5,7 +5,9 @@
 //! 1–4 (repository confinement, line range, span cap, and normalized snippet
 //! match) for every claim in a JSON array. It reads file content from the git
 //! object database at the requested commit, never from the working tree, and
-//! never opens or creates `.nasca/` or any workspace database.
+//! never opens or creates `.nasca/` or any workspace database. An empty claims
+//! array is rejected as bad input, and an explicitly supplied `--rev` is
+//! validated up front even when every claim overrides it.
 //!
 //! # Input
 //!
@@ -26,16 +28,21 @@
 //!
 //! `--rev` is an optional default revision. Each claim must have an effective
 //! revision: its own `rev` when present, otherwise `--rev`. A claim with
-//! neither is bad input. `id` is opaque and echoed unchanged in the result;
-//! input order is preserved.
+//! neither is bad input, and an explicitly supplied `--rev` is validated even
+//! if every claim overrides it. `id` must be a non-empty string unique within
+//! the file; it is opaque and echoed byte-for-byte unchanged in JSON results
+//! (human output escapes control characters so ids cannot spoof lines). Input
+//! order is preserved.
 //!
 //! # Git confinement
 //!
 //! Before reading git, each cited path is checked as a repo-relative git tree
 //! path: absolute paths, backslashes, empty/`.`/`..` components, control
 //! characters, and drive-prefixed paths are rejected as bad input. At the
-//! resolved commit, `git --literal-pathspecs ls-tree` must find exactly the
-//! cited path as a regular blob (`100644`/`100755`). Directories, symlinks
+//! resolved commit, `git --literal-pathspecs ls-tree -z --full-tree` resolves
+//! the cited path from the repository root (even when `repo_root` is a
+//! subdirectory of the work tree) and must find exactly that path as a regular
+//! blob (`100644`/`100755`). Directories, symlinks
 //! (`120000`), submodules/gitlinks (`160000`), and missing paths fail that
 //! citation with `fileMissing`. Blob content is read by object id with
 //! `git cat-file blob`, so no user-supplied path is ever interpreted as a git
@@ -51,22 +58,23 @@
 //! [`crate::io::citation_reader::verify_citation_content`] and
 //! [`crate::io::citation_reader::relocate_citation_content`]. When a snippet
 //! does not match at the cited lines (or the cited range is invalid) but
-//! occurs elsewhere in the same file at that commit, `relocation.candidates`
-//! lists the matching ranges nearest-first; `ambiguous` is true when more than
-//! one candidate exists, and `suggested` is present only for a unique
-//! candidate.
+//! occurs at another matching range in the same file at that commit (including
+//! the same `start_line` with a corrected `end_line` when only the cited end
+//! was wrong), `relocation.candidates` lists the matching ranges nearest-first;
+//! `ambiguous` is true when more than one candidate exists, and `suggested` is
+//! present only for a unique candidate.
 //!
 //! A valid citation proves only that the quoted code exists at the commit; it
 //! does not prove that a claim made about that code is correct.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::{AppError, git_command, resolve_git_commit};
+use crate::app::git_command;
 use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{relocate_citation_content, verify_citation_content};
@@ -250,7 +258,7 @@ pub struct RelocatedSpan {
     pub end_line: u32,
 }
 
-/// Relocation information for a `snippetMismatch` failure.
+/// Relocation information for a `snippetMismatch` or `rangeInvalid` failure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CitationRelocation {
     /// Other matching spans in the same file, nearest-first relative to the
@@ -319,7 +327,8 @@ pub struct VerifyCitationsSummary {
     pub failed: usize,
     /// Failure counts by drop-reason spelling.
     pub by_reason: ReasonCounts,
-    /// Failed `snippetMismatch` claims with at least one relocation candidate.
+    /// Failed claims with at least one relocation candidate (`snippetMismatch`
+    /// or `rangeInvalid`).
     pub relocated: usize,
     /// Relocated claims with more than one candidate.
     pub ambiguous_relocations: usize,
@@ -383,11 +392,30 @@ pub fn run(
             path: options.claims.clone(),
             message: err.to_string(),
         })?;
+    if claims.is_empty() {
+        return Err(VerifyCitationsError::ParseClaims {
+            path: options.claims.clone(),
+            message: "claims array must not be empty".to_owned(),
+        });
+    }
+
+    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(rev) = options.rev.as_deref() {
+        let commit = resolve_commit(repo_root, rev)?;
+        resolved.insert(rev.to_owned(), commit);
+    }
 
     let mut validated = Vec::with_capacity(claims.len());
-    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_ids = BTreeSet::new();
     for (index, claim) in claims.into_iter().enumerate() {
         validate_claim(&claim, index)?;
+        if !seen_ids.insert(claim.id.clone()) {
+            return Err(VerifyCitationsError::InvalidClaim {
+                index,
+                id: Some(claim.id.clone()),
+                detail: "duplicate claim id".to_owned(),
+            });
+        }
         let rev = match claim.rev.as_deref().or(options.rev.as_deref()) {
             Some(rev) => rev.to_owned(),
             None => {
@@ -580,15 +608,43 @@ fn validate_claim_path(file: &str) -> Result<(), String> {
 }
 
 fn resolve_commit(repo_root: &Path, reference: &str) -> Result<String, VerifyCitationsError> {
-    resolve_git_commit(repo_root, reference).map_err(|err| match err {
-        AppError::InvalidGitRef { reference, detail } => {
-            VerifyCitationsError::InvalidGitRef { reference, detail }
-        }
-        other => VerifyCitationsError::Git {
+    if reference.trim().is_empty() {
+        return Err(VerifyCitationsError::InvalidGitRef {
+            reference: reference.to_owned(),
+            detail: "empty git reference".to_owned(),
+        });
+    }
+    if reference.starts_with('-')
+        || reference
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(VerifyCitationsError::InvalidGitRef {
+            reference: reference.to_owned(),
+            detail:
+                "git reference must not start with '-' or contain whitespace/control characters"
+                    .to_owned(),
+        });
+    }
+    let output = git_command(repo_root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ])
+        .output()
+        .map_err(|err| VerifyCitationsError::Git {
             operation: "rev-parse",
-            message: other.to_string(),
-        },
-    })
+            message: bound_git_message(format!("could not run git: {err}")),
+        })?;
+    if !output.status.success() {
+        return Err(VerifyCitationsError::InvalidGitRef {
+            reference: reference.to_owned(),
+            detail: format!("{reference} does not name a commit"),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn lookup_blob(
@@ -597,20 +653,28 @@ fn lookup_blob(
     path: &str,
 ) -> Result<BlobLookup, VerifyCitationsError> {
     let output = git_command(repo_root)
-        .args(["--literal-pathspecs", "ls-tree", "-z", commit, "--", path])
+        .args([
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path,
+        ])
         .output()
         .map_err(|err| VerifyCitationsError::Git {
             operation: "ls-tree",
-            message: err.to_string(),
+            message: bound_git_message(err.to_string()),
         })?;
     if !output.status.success() {
         return Err(VerifyCitationsError::Git {
             operation: "ls-tree",
-            message: format!(
+            message: bound_git_message(format!(
                 "git exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            )),
         });
     }
     let entries = parse_ls_tree(&output.stdout);
@@ -627,16 +691,16 @@ fn lookup_blob(
                 .output()
                 .map_err(|err| VerifyCitationsError::Git {
                     operation: "cat-file",
-                    message: err.to_string(),
+                    message: bound_git_message(err.to_string()),
                 })?;
             if !blob.status.success() {
                 return Err(VerifyCitationsError::Git {
                     operation: "cat-file",
-                    message: format!(
+                    message: bound_git_message(format!(
                         "git exited with {}: {}",
                         blob.status,
                         String::from_utf8_lossy(&blob.stderr).trim()
-                    ),
+                    )),
                 });
             }
             Ok(BlobLookup::Blob(blob.stdout))
@@ -718,4 +782,31 @@ fn drop_reason(facts: CitationFacts) -> Option<DropReason> {
 
 fn short_commit(commit: &str) -> &str {
     commit.get(..commit.len().min(7)).unwrap_or(commit)
+}
+
+/// Cap git stderr/messages embedded in runtime errors (512 characters plus an
+/// ellipsis when truncated).
+fn bound_git_message(message: String) -> String {
+    const MAX_CHARS: usize = 512;
+    if message.chars().count() <= MAX_CHARS {
+        return message;
+    }
+    let mut bounded: String = message.chars().take(MAX_CHARS).collect();
+    bounded.push('…');
+    bounded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_messages_are_bounded_with_ellipsis() {
+        let short = "short".to_owned();
+        assert_eq!(bound_git_message(short.clone()), short);
+        let long = "x".repeat(2000);
+        let bounded = bound_git_message(long);
+        assert_eq!(bounded.chars().count(), 513);
+        assert!(bounded.ends_with('…'));
+    }
 }
