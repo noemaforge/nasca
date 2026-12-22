@@ -25,10 +25,21 @@ mod tests {
     use crate::core::evidence::{
         ElementKind, Evidence, apply_probe, is_admissible, merge_evidence,
     };
+    use crate::core::fingerprint::{
+        FingerprintDeltaClass, ModelContract, ModelDelta, ModelFingerprint, ModelLikelyRename,
+        ModelOperation, ModelOperationView, ModelSchema, ModelSchemaView, model_canonical_shape,
+        model_diff_fingerprints, model_field_value, model_fingerprint, model_is_prose_field,
+        model_is_structural_field,
+    };
     use crate::core::merge::{
         AssembledSpec, Pointer, PointerEntry, SidecarEntry, SpecElement, admissible_entry,
         assemble_spec, canonicalize, claim_lt, insert_entry, kind_rank, merge_entry, ref_rank,
         resolves,
+    };
+    use crate::core::port_gate::{
+        DeltaDecision, FingerprintSkew, GateDecision, PortFailureClass, PortFlags, PortGrade,
+        classify_delta, decide_gate, deltas_allowed, evidence_missing_fails, gate_pass,
+        skew_accepted, skew_fails,
     };
     use crate::core::probe::{
         Observation, ObservedPresence, PrimType, ProbeOutcome, ProbeState, ProbeVerdict,
@@ -42,6 +53,8 @@ mod tests {
     const MERGE_JSON: &str = include_str!("../../formal/oracle/Merge.json");
     const PROBE_JSON: &str = include_str!("../../formal/oracle/Probe.json");
     const BRIEF_JSON: &str = include_str!("../../formal/oracle/Brief.json");
+    const FINGERPRINT_JSON: &str = include_str!("../../formal/oracle/Fingerprint.json");
+    const PORT_GATE_JSON: &str = include_str!("../../formal/oracle/PortGate.json");
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -592,6 +605,329 @@ mod tests {
             "requeue": outcome.requeue,
             "evidence": encode_evidence(outcome.evidence),
             "citation": outcome.citation,
+        })
+    }
+
+    // ---------------------------------------------------------------------
+    // Fingerprint / PortGate model decoding and encoding
+    // ---------------------------------------------------------------------
+
+    fn parse_opt_nat(value: &Value, what: &str) -> Option<u64> {
+        if value.is_null() {
+            None
+        } else {
+            Some(expect_u64(value, what))
+        }
+    }
+
+    fn parse_opt_nat_list(value: &Value, what: &str) -> Vec<Option<u64>> {
+        parse_vec(value, what, |item| parse_opt_nat(item, what))
+    }
+
+    fn parse_shape(value: &Value, what: &str) -> Vec<(u64, u64)> {
+        parse_vec(value, what, |entry| {
+            let pair = expect_array(entry, what);
+            assert_eq!(pair.len(), 2, "{what} entry must have two ids");
+            (expect_u64(&pair[0], what), expect_u64(&pair[1], what))
+        })
+    }
+
+    fn parse_model_operation(value: &Value) -> ModelOperation {
+        let object = expect_object(value, "ModelOperation");
+        ModelOperation {
+            key: expect_u64(get(object, "key", "ModelOperation"), "ModelOperation.key"),
+            shape: parse_shape(
+                get(object, "shape", "ModelOperation"),
+                "ModelOperation.shape",
+            ),
+        }
+    }
+
+    fn parse_model_schema(value: &Value) -> ModelSchema {
+        let object = expect_object(value, "ModelSchema");
+        ModelSchema {
+            name: expect_u64(get(object, "name", "ModelSchema"), "ModelSchema.name"),
+            shape: parse_shape(get(object, "shape", "ModelSchema"), "ModelSchema.shape"),
+        }
+    }
+
+    fn parse_model_contract(value: &Value) -> ModelContract {
+        let object = expect_object(value, "ModelContract");
+        ModelContract {
+            operations: parse_vec(
+                get(object, "operations", "ModelContract"),
+                "ModelContract.operations",
+                parse_model_operation,
+            ),
+            schemas: parse_vec(
+                get(object, "schemas", "ModelContract"),
+                "ModelContract.schemas",
+                parse_model_schema,
+            ),
+            path_item_refs: parse_shape(
+                get(object, "pathItemRefs", "ModelContract"),
+                "ModelContract.pathItemRefs",
+            ),
+        }
+    }
+
+    fn parse_model_operation_view(value: &Value) -> ModelOperationView {
+        let object = expect_object(value, "ModelOperationView");
+        ModelOperationView {
+            key: expect_u64(
+                get(object, "key", "ModelOperationView"),
+                "ModelOperationView.key",
+            ),
+            shape: parse_opt_nat_list(
+                get(object, "shape", "ModelOperationView"),
+                "ModelOperationView.shape",
+            ),
+        }
+    }
+
+    fn parse_model_schema_view(value: &Value) -> ModelSchemaView {
+        let object = expect_object(value, "ModelSchemaView");
+        ModelSchemaView {
+            name: expect_u64(
+                get(object, "name", "ModelSchemaView"),
+                "ModelSchemaView.name",
+            ),
+            shape: parse_opt_nat_list(
+                get(object, "shape", "ModelSchemaView"),
+                "ModelSchemaView.shape",
+            ),
+        }
+    }
+
+    fn parse_model_fingerprint(value: &Value) -> ModelFingerprint {
+        let object = expect_object(value, "ModelFingerprint");
+        ModelFingerprint {
+            version: expect_u64(
+                get(object, "version", "ModelFingerprint"),
+                "ModelFingerprint.version",
+            ),
+            operations: parse_vec(
+                get(object, "operations", "ModelFingerprint"),
+                "ModelFingerprint.operations",
+                parse_model_operation_view,
+            ),
+            schemas: parse_vec(
+                get(object, "schemas", "ModelFingerprint"),
+                "ModelFingerprint.schemas",
+                parse_model_schema_view,
+            ),
+            path_item_refs: parse_opt_nat_list(
+                get(object, "pathItemRefs", "ModelFingerprint"),
+                "ModelFingerprint.pathItemRefs",
+            ),
+        }
+    }
+
+    fn parse_delta_class(value: &Value) -> FingerprintDeltaClass {
+        match expect_str(value, "FingerprintDeltaClass") {
+            "added" => FingerprintDeltaClass::Added,
+            "missing" => FingerprintDeltaClass::Missing,
+            "changed" => FingerprintDeltaClass::Changed,
+            other => panic!("unknown FingerprintDeltaClass {other:?}"),
+        }
+    }
+
+    fn parse_model_delta(value: &Value) -> ModelDelta {
+        let object = expect_object(value, "ModelDelta");
+        let hint_value = get(object, "likelyRename", "ModelDelta");
+        let likely_rename = if hint_value.is_null() {
+            None
+        } else {
+            let hint_object = expect_object(hint_value, "ModelLikelyRename");
+            Some(ModelLikelyRename {
+                from_name: expect_u64(
+                    get(hint_object, "fromName", "ModelLikelyRename"),
+                    "ModelLikelyRename.fromName",
+                ),
+                to_name: expect_u64(
+                    get(hint_object, "toName", "ModelLikelyRename"),
+                    "ModelLikelyRename.toName",
+                ),
+            })
+        };
+        ModelDelta {
+            class: parse_delta_class(get(object, "deltaClass", "ModelDelta")),
+            target: expect_u64(get(object, "target", "ModelDelta"), "ModelDelta.target"),
+            likely_rename,
+        }
+    }
+
+    fn parse_model_delta_list(value: &Value) -> Vec<ModelDelta> {
+        parse_vec(value, "ModelDelta list", parse_model_delta)
+    }
+
+    fn parse_port_grade(value: &Value) -> PortGrade {
+        match expect_str(value, "PortGrade") {
+            "portDrift" => PortGrade::PortDrift,
+            "portAdded" => PortGrade::PortAdded,
+            "portMissing" => PortGrade::PortMissing,
+            "evidenceMissing" => PortGrade::EvidenceMissing,
+            "fingerprintSkew" => PortGrade::FingerprintSkew,
+            "outOfScope" => PortGrade::OutOfScope,
+            other => panic!("unknown PortGrade {other:?}"),
+        }
+    }
+
+    fn parse_port_failure_class(value: &Value) -> PortFailureClass {
+        match expect_str(value, "PortFailureClass") {
+            "structuralDrift" => PortFailureClass::StructuralDrift,
+            "missingEvidence" => PortFailureClass::MissingEvidence,
+            "fingerprintSkew" => PortFailureClass::FingerprintSkew,
+            other => panic!("unknown PortFailureClass {other:?}"),
+        }
+    }
+
+    fn parse_port_flags(value: &Value) -> PortFlags {
+        let object = expect_object(value, "PortFlags");
+        let accept_value = get(object, "acceptSkew", "PortFlags");
+        let accept_skew = if accept_value.is_null() {
+            None
+        } else {
+            let pair = expect_object(accept_value, "VersionPair");
+            let from = expect_u64(get(pair, "fromVersion", "VersionPair"), "VersionPair.from");
+            let to = expect_u64(get(pair, "toVersion", "VersionPair"), "VersionPair.to");
+            Some(FingerprintSkew {
+                from: u32::try_from(from).expect("VersionPair.fromVersion fits u32"),
+                to: u32::try_from(to).expect("VersionPair.toVersion fits u32"),
+            })
+        };
+        PortFlags {
+            allow_added: expect_bool(
+                get(object, "allowAdded", "PortFlags"),
+                "PortFlags.allowAdded",
+            ),
+            allow_missing: expect_bool(
+                get(object, "allowMissing", "PortFlags"),
+                "PortFlags.allowMissing",
+            ),
+            skip_evidence: expect_bool(
+                get(object, "skipEvidence", "PortFlags"),
+                "PortFlags.skipEvidence",
+            ),
+            accept_skew,
+        }
+    }
+
+    fn parse_delta_decision(value: &Value) -> DeltaDecision {
+        let object = expect_object(value, "DeltaDecision");
+        DeltaDecision {
+            grade: parse_port_grade(get(object, "grade", "DeltaDecision")),
+            allowed: expect_bool(
+                get(object, "allowed", "DeltaDecision"),
+                "DeltaDecision.allowed",
+            ),
+        }
+    }
+
+    fn parse_gate_decision(value: &Value) -> GateDecision {
+        let object = expect_object(value, "GateDecision");
+        let failure_value = get(object, "failureClass", "GateDecision");
+        let failure_class = if failure_value.is_null() {
+            None
+        } else {
+            Some(parse_port_failure_class(failure_value))
+        };
+        let exit_code = expect_u64(
+            get(object, "exitCode", "GateDecision"),
+            "GateDecision.exitCode",
+        );
+        GateDecision {
+            failure_class,
+            exit_code: i32::try_from(exit_code).expect("GateDecision.exitCode fits i32"),
+            passed: expect_bool(get(object, "passed", "GateDecision"), "GateDecision.passed"),
+        }
+    }
+
+    fn encode_opt_nat(value: Option<u64>) -> Value {
+        value.map_or(Value::Null, |item| json!(item))
+    }
+
+    fn encode_opt_nat_list(values: &[Option<u64>]) -> Value {
+        json!(
+            values
+                .iter()
+                .copied()
+                .map(encode_opt_nat)
+                .collect::<Vec<_>>()
+        )
+    }
+
+    fn encode_model_operation_view(view: &ModelOperationView) -> Value {
+        json!({
+            "key": view.key,
+            "shape": encode_opt_nat_list(&view.shape),
+        })
+    }
+
+    fn encode_model_schema_view(view: &ModelSchemaView) -> Value {
+        json!({
+            "name": view.name,
+            "shape": encode_opt_nat_list(&view.shape),
+        })
+    }
+
+    fn encode_model_fingerprint(document: &ModelFingerprint) -> Value {
+        json!({
+            "version": document.version,
+            "operations": document.operations.iter().map(encode_model_operation_view).collect::<Vec<_>>(),
+            "schemas": document.schemas.iter().map(encode_model_schema_view).collect::<Vec<_>>(),
+            "pathItemRefs": encode_opt_nat_list(&document.path_item_refs),
+        })
+    }
+
+    fn encode_model_delta(delta: &ModelDelta) -> Value {
+        let likely_rename = match &delta.likely_rename {
+            None => Value::Null,
+            Some(hint) => json!({"fromName": hint.from_name, "toName": hint.to_name}),
+        };
+        let class = match delta.class {
+            FingerprintDeltaClass::Added => "added",
+            FingerprintDeltaClass::Missing => "missing",
+            FingerprintDeltaClass::Changed => "changed",
+        };
+        json!({
+            "deltaClass": class,
+            "target": delta.target,
+            "likelyRename": likely_rename,
+        })
+    }
+
+    fn encode_port_grade(grade: PortGrade) -> Value {
+        json!(match grade {
+            PortGrade::PortDrift => "portDrift",
+            PortGrade::PortAdded => "portAdded",
+            PortGrade::PortMissing => "portMissing",
+            PortGrade::EvidenceMissing => "evidenceMissing",
+            PortGrade::FingerprintSkew => "fingerprintSkew",
+            PortGrade::OutOfScope => "outOfScope",
+        })
+    }
+
+    fn encode_port_failure_class(failure: PortFailureClass) -> Value {
+        json!(match failure {
+            PortFailureClass::StructuralDrift => "structuralDrift",
+            PortFailureClass::MissingEvidence => "missingEvidence",
+            PortFailureClass::FingerprintSkew => "fingerprintSkew",
+        })
+    }
+
+    fn encode_delta_decision(decision: &DeltaDecision) -> Value {
+        json!({
+            "grade": encode_port_grade(decision.grade),
+            "allowed": decision.allowed,
+        })
+    }
+
+    fn encode_gate_decision(decision: &GateDecision) -> Value {
+        json!({
+            "failureClass": decision.failure_class.map_or(Value::Null, encode_port_failure_class),
+            "exitCode": decision.exit_code,
+            "passed": decision.passed,
         })
     }
 
@@ -1258,6 +1594,228 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // Fingerprint
+                ("Fingerprint", "model_is_structural_field") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_u64(value, "isStructuralField input"),
+                    model_is_structural_field,
+                    |value| expect_bool(value, "isStructuralField output"),
+                    |value| json!(value),
+                ),
+                ("Fingerprint", "model_is_prose_field") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_u64(value, "isProseField input"),
+                    model_is_prose_field,
+                    |value| expect_bool(value, "isProseField output"),
+                    |value| json!(value),
+                ),
+                ("Fingerprint", "model_field_value") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "fieldValue input");
+                        (
+                            expect_u64(
+                                get(object, "field", "fieldValue input"),
+                                "fieldValue.field",
+                            ),
+                            parse_shape(
+                                get(object, "shape", "fieldValue input"),
+                                "fieldValue.shape",
+                            ),
+                        )
+                    },
+                    |(field, shape)| model_field_value(field, &shape),
+                    |value| parse_opt_nat(value, "fieldValue output"),
+                    |value| encode_opt_nat(*value),
+                ),
+                ("Fingerprint", "model_canonical_shape") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| parse_shape(value, "canonicalShape input"),
+                    |shape| model_canonical_shape(&shape),
+                    |value| parse_opt_nat_list(value, "canonicalShape output"),
+                    |value| encode_opt_nat_list(value),
+                ),
+                ("Fingerprint", "model_fingerprint") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_model_contract,
+                    |contract| model_fingerprint(&contract),
+                    parse_model_fingerprint,
+                    encode_model_fingerprint,
+                ),
+                ("Fingerprint", "model_diff_fingerprints") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "diffFingerprints input");
+                        (
+                            parse_model_fingerprint(get(object, "from", "diffFingerprints input")),
+                            parse_model_fingerprint(get(object, "to", "diffFingerprints input")),
+                        )
+                    },
+                    |(from, to)| model_diff_fingerprints(&from, &to),
+                    parse_model_delta_list,
+                    |deltas| json!(deltas.iter().map(encode_model_delta).collect::<Vec<_>>()),
+                ),
+
+                // PortGate
+                ("PortGate", "classify_delta") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "classifyDelta input");
+                        (
+                            parse_port_flags(get(object, "flags", "classifyDelta input")),
+                            parse_delta_class(get(object, "deltaClass", "classifyDelta input")),
+                        )
+                    },
+                    |(flags, class)| classify_delta(flags, class),
+                    parse_delta_decision,
+                    encode_delta_decision,
+                ),
+                ("PortGate", "evidence_missing_fails") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "evidenceMissingFails input");
+                        (
+                            expect_bool(
+                                get(object, "evidenceMissing", "evidenceMissingFails input"),
+                                "evidenceMissingFails.evidenceMissing",
+                            ),
+                            expect_bool(
+                                get(object, "skipEvidence", "evidenceMissingFails input"),
+                                "evidenceMissingFails.skipEvidence",
+                            ),
+                        )
+                    },
+                    |(evidence_missing, skip_evidence)| {
+                        evidence_missing_fails(evidence_missing, skip_evidence)
+                    },
+                    |value| expect_bool(value, "evidenceMissingFails output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "skew_accepted") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "skewAccepted input");
+                        (
+                            parse_port_flags(get(object, "flags", "skewAccepted input")),
+                            expect_u64(
+                                get(object, "fromVersion", "skewAccepted input"),
+                                "skewAccepted.fromVersion",
+                            ),
+                            expect_u64(
+                                get(object, "toVersion", "skewAccepted input"),
+                                "skewAccepted.toVersion",
+                            ),
+                        )
+                    },
+                    |(flags, from, to)| skew_accepted(flags, from, to),
+                    |value| expect_bool(value, "skewAccepted output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "skew_fails") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "skewFails input");
+                        (
+                            parse_port_flags(get(object, "flags", "skewFails input")),
+                            expect_u64(
+                                get(object, "fromVersion", "skewFails input"),
+                                "skewFails.fromVersion",
+                            ),
+                            expect_u64(
+                                get(object, "toVersion", "skewFails input"),
+                                "skewFails.toVersion",
+                            ),
+                        )
+                    },
+                    |(flags, from, to)| skew_fails(flags, from, to),
+                    |value| expect_bool(value, "skewFails output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "deltas_allowed") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "deltasAllowed input");
+                        (
+                            parse_port_flags(get(object, "flags", "deltasAllowed input")),
+                            parse_model_delta_list(get(object, "deltas", "deltasAllowed input")),
+                        )
+                    },
+                    |(flags, deltas)| deltas_allowed(flags, &deltas),
+                    |value| expect_bool(value, "deltasAllowed output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "decide_gate") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "decideGate input");
+                        (
+                            expect_bool(
+                                get(object, "skewFailed", "decideGate input"),
+                                "decideGate.skewFailed",
+                            ),
+                            expect_bool(
+                                get(object, "evidenceFailed", "decideGate input"),
+                                "decideGate.evidenceFailed",
+                            ),
+                            expect_bool(
+                                get(object, "driftFailed", "decideGate input"),
+                                "decideGate.driftFailed",
+                            ),
+                        )
+                    },
+                    |(skew_failed, evidence_failed, drift_failed)| {
+                        decide_gate(skew_failed, evidence_failed, drift_failed)
+                    },
+                    parse_gate_decision,
+                    encode_gate_decision,
+                ),
+                ("PortGate", "gate_pass") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "gatePass input");
+                        (
+                            parse_port_flags(get(object, "flags", "gatePass input")),
+                            parse_model_fingerprint(get(object, "from", "gatePass input")),
+                            parse_model_fingerprint(get(object, "to", "gatePass input")),
+                            expect_bool(
+                                get(object, "evidenceMissing", "gatePass input"),
+                                "gatePass.evidenceMissing",
+                            ),
+                        )
+                    },
+                    |(flags, from, to, evidence_missing)| {
+                        gate_pass(flags, &from, &to, evidence_missing)
+                    },
+                    |value| expect_bool(value, "gatePass output"),
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -1374,7 +1932,19 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_39_function_entries_and_2582_cases() {
+    fn replays_fingerprint_oracle_vectors() {
+        let (functions, cases) = replay_model("Fingerprint", FINGERPRINT_JSON);
+        assert_eq!((functions, cases), (6, 130));
+    }
+
+    #[test]
+    fn replays_port_gate_oracle_vectors() {
+        let (functions, cases) = replay_model("PortGate", PORT_GATE_JSON);
+        assert_eq!((functions, cases), (7, 113));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_52_function_entries_and_2825_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -1382,6 +1952,8 @@ mod tests {
             ("Merge", MERGE_JSON, 9, 846),
             ("Probe", PROBE_JSON, 5, 734),
             ("Brief", BRIEF_JSON, 5, 33),
+            ("Fingerprint", FINGERPRINT_JSON, 6, 130),
+            ("PortGate", PORT_GATE_JSON, 7, 113),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -1395,7 +1967,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 39);
-        assert_eq!(total_cases, 2582);
+        assert_eq!(total_functions, 52);
+        assert_eq!(total_cases, 2825);
     }
 }

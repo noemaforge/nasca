@@ -2246,6 +2246,300 @@ fn snake_case(keyword: &str) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Pure abstract model mirrors (`formal/NascaProofs/Fingerprint.lean`)
+// ---------------------------------------------------------------------------
+//
+// The Lean model works over opaque natural-number field, value, operation and
+// schema identities; raw OpenAPI JSON/YAML strings, pointers, canonical media
+// types, SHA-256 hashing and recursion caps stay in the extraction functions
+// above. These pure helpers mirror the Lean definitions rule-for-rule and are
+// replayed by the differential oracle.
+
+/// Number of canonical structural field slots (0..38) in the abstract model.
+pub const MODEL_STRUCTURAL_FIELD_COUNT: u64 = 39;
+/// First prose field id in the abstract model.
+pub const MODEL_PROSE_FIELD_START: u64 = 39;
+/// One past the last prose field id in the abstract model.
+pub const MODEL_PROSE_FIELD_END: u64 = 49;
+
+/// Whether an opaque field id is structural in the canonical split.
+#[must_use]
+pub const fn model_is_structural_field(field: u64) -> bool {
+    field < MODEL_STRUCTURAL_FIELD_COUNT
+}
+
+/// Whether an opaque field id is prose in the canonical split.
+#[must_use]
+pub const fn model_is_prose_field(field: u64) -> bool {
+    field >= MODEL_PROSE_FIELD_START && field < MODEL_PROSE_FIELD_END
+}
+
+/// First value for an opaque field id in an abstract shape.
+#[must_use]
+pub fn model_field_value(field: u64, shape: &[(u64, u64)]) -> Option<u64> {
+    shape
+        .iter()
+        .find_map(|(key, value)| (*key == field).then_some(*value))
+}
+
+/// Canonical structural view of an abstract shape: one slot per structural
+/// field in fixed order, prose and unknown fields ignored.
+#[must_use]
+pub fn model_canonical_shape(shape: &[(u64, u64)]) -> Vec<Option<u64>> {
+    (0..MODEL_STRUCTURAL_FIELD_COUNT)
+        .map(|field| model_field_value(field, shape))
+        .collect()
+}
+
+/// Abstract operation before canonicalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOperation {
+    /// Opaque operation identity (method/path).
+    pub key: u64,
+    /// Raw opaque `(field, value)` shape.
+    pub shape: Vec<(u64, u64)>,
+}
+
+/// Abstract component schema before canonicalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSchema {
+    /// Opaque schema name.
+    pub name: u64,
+    /// Raw opaque `(field, value)` shape.
+    pub shape: Vec<(u64, u64)>,
+}
+
+/// Abstract assembled contract supplied to the fingerprint model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelContract {
+    /// Operations in input order.
+    pub operations: Vec<ModelOperation>,
+    /// Component schemas in input order.
+    pub schemas: Vec<ModelSchema>,
+    /// Path-item reference shape.
+    pub path_item_refs: Vec<(u64, u64)>,
+}
+
+/// Canonical operation view in an abstract fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOperationView {
+    /// Opaque operation identity.
+    pub key: u64,
+    /// Canonical structural shape.
+    pub shape: Vec<Option<u64>>,
+}
+
+/// Canonical schema view in an abstract fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSchemaView {
+    /// Opaque schema name.
+    pub name: u64,
+    /// Canonical structural shape.
+    pub shape: Vec<Option<u64>>,
+}
+
+/// Canonical abstract fingerprint document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFingerprint {
+    /// Fingerprint format version.
+    pub version: u64,
+    /// Operations sorted by opaque key.
+    pub operations: Vec<ModelOperationView>,
+    /// Schemas sorted by opaque name.
+    pub schemas: Vec<ModelSchemaView>,
+    /// Canonical path-item reference shape.
+    pub path_item_refs: Vec<Option<u64>>,
+}
+
+/// Likely schema rename hint attached to a remove+add pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelLikelyRename {
+    /// Removed schema name.
+    pub from_name: u64,
+    /// Added schema name.
+    pub to_name: u64,
+}
+
+/// One abstract fingerprint delta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDelta {
+    /// Added / missing / changed classification.
+    pub class: FingerprintDeltaClass,
+    /// Opaque target identity (schema name, operation key, or 0 fallback).
+    pub target: u64,
+    /// Likely rename hint when paired.
+    pub likely_rename: Option<ModelLikelyRename>,
+}
+
+/// Abstract structural fingerprint: canonical structural shapes, sorted
+/// operations and schemas.
+#[must_use]
+pub fn model_fingerprint(contract: &ModelContract) -> ModelFingerprint {
+    let mut operations: Vec<ModelOperationView> = contract
+        .operations
+        .iter()
+        .map(|operation| ModelOperationView {
+            key: operation.key,
+            shape: model_canonical_shape(&operation.shape),
+        })
+        .collect();
+    operations.sort_by_key(|operation| operation.key);
+    let mut schemas: Vec<ModelSchemaView> = contract
+        .schemas
+        .iter()
+        .map(|schema| ModelSchemaView {
+            name: schema.name,
+            shape: model_canonical_shape(&schema.shape),
+        })
+        .collect();
+    schemas.sort_by_key(|schema| schema.name);
+    ModelFingerprint {
+        version: 1,
+        operations,
+        schemas,
+        path_item_refs: model_canonical_shape(&contract.path_item_refs),
+    }
+}
+
+fn model_delta(class: FingerprintDeltaClass, target: u64) -> ModelDelta {
+    ModelDelta {
+        class,
+        target,
+        likely_rename: None,
+    }
+}
+
+fn model_diff_operations(
+    from: &[ModelOperationView],
+    to: &[ModelOperationView],
+) -> Vec<ModelDelta> {
+    if from == to {
+        return Vec::new();
+    }
+    let mut missing = Vec::new();
+    for operation in from {
+        if !to.iter().any(|candidate| candidate.key == operation.key) {
+            missing.push(model_delta(FingerprintDeltaClass::Missing, operation.key));
+        }
+    }
+    let mut added = Vec::new();
+    for operation in to {
+        if !from.iter().any(|candidate| candidate.key == operation.key) {
+            added.push(model_delta(FingerprintDeltaClass::Added, operation.key));
+        }
+    }
+    let mut changed = Vec::new();
+    for operation in from {
+        if let Some(candidate) = to.iter().find(|candidate| candidate.key == operation.key)
+            && candidate.shape != operation.shape
+        {
+            changed.push(model_delta(FingerprintDeltaClass::Changed, operation.key));
+        }
+    }
+    let mut base = Vec::new();
+    base.extend(missing);
+    base.extend(added);
+    base.extend(changed);
+    if base.is_empty() {
+        vec![model_delta(FingerprintDeltaClass::Changed, 0)]
+    } else {
+        base
+    }
+}
+
+fn model_unique_match(shape: &[Option<u64>], entries: &[ModelSchemaView]) -> Option<u64> {
+    let mut matches = entries.iter().filter(|candidate| candidate.shape == shape);
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        None
+    } else {
+        Some(first.name)
+    }
+}
+
+fn model_diff_schemas(from: &[ModelSchemaView], to: &[ModelSchemaView]) -> Vec<ModelDelta> {
+    if from == to {
+        return Vec::new();
+    }
+    let removed: Vec<ModelSchemaView> = from
+        .iter()
+        .filter(|schema| !to.iter().any(|candidate| candidate.name == schema.name))
+        .cloned()
+        .collect();
+    let added: Vec<ModelSchemaView> = to
+        .iter()
+        .filter(|schema| !from.iter().any(|candidate| candidate.name == schema.name))
+        .cloned()
+        .collect();
+    let missing_deltas: Vec<ModelDelta> = removed
+        .iter()
+        .map(|schema| ModelDelta {
+            class: FingerprintDeltaClass::Missing,
+            target: schema.name,
+            likely_rename: model_unique_match(&schema.shape, &added).map(|new_name| {
+                ModelLikelyRename {
+                    from_name: schema.name,
+                    to_name: new_name,
+                }
+            }),
+        })
+        .collect();
+    let added_deltas: Vec<ModelDelta> = added
+        .iter()
+        .map(|schema| ModelDelta {
+            class: FingerprintDeltaClass::Added,
+            target: schema.name,
+            likely_rename: model_unique_match(&schema.shape, &removed).map(|old_name| {
+                ModelLikelyRename {
+                    from_name: old_name,
+                    to_name: schema.name,
+                }
+            }),
+        })
+        .collect();
+    let changed_deltas: Vec<ModelDelta> = from
+        .iter()
+        .filter(|schema| {
+            to.iter()
+                .find(|candidate| candidate.name == schema.name)
+                .is_some_and(|candidate| candidate.shape != schema.shape)
+        })
+        .map(|schema| model_delta(FingerprintDeltaClass::Changed, schema.name))
+        .collect();
+    let mut base = Vec::new();
+    base.extend(missing_deltas);
+    base.extend(added_deltas);
+    base.extend(changed_deltas);
+    if base.is_empty() {
+        vec![model_delta(FingerprintDeltaClass::Changed, 0)]
+    } else {
+        base
+    }
+}
+
+fn model_diff_path_refs(from: &[Option<u64>], to: &[Option<u64>]) -> Vec<ModelDelta> {
+    if from == to {
+        Vec::new()
+    } else {
+        vec![model_delta(FingerprintDeltaClass::Changed, 0)]
+    }
+}
+
+/// Abstract fingerprint diff: operation, schema and path-item-ref deltas in
+/// deterministic order. A schema rename is never collapsed; it surfaces as a
+/// missing plus an added delta with likely-rename hints when shapes match.
+#[must_use]
+pub fn model_diff_fingerprints(from: &ModelFingerprint, to: &ModelFingerprint) -> Vec<ModelDelta> {
+    let mut deltas = model_diff_operations(&from.operations, &to.operations);
+    deltas.extend(model_diff_schemas(&from.schemas, &to.schemas));
+    deltas.extend(model_diff_path_refs(
+        &from.path_item_refs,
+        &to.path_item_refs,
+    ));
+    deltas
+}
+
 /// Convenience helper for tests and future briefs: build a minimal JSON
 /// value for a fingerprint document (same as serde serialization).
 #[must_use]

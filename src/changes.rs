@@ -58,6 +58,13 @@ use serde_json::{Value, json};
 use crate::app::{App, AppError, AssembleOptions};
 use crate::brief::{BriefManifest, operation_schema_closure};
 use crate::core::brief::manifest_contains;
+pub use crate::core::port_gate::{
+    FingerprintSkew, PORT_EXIT_DRIFT, PORT_EXIT_EVIDENCE_MISSING, PORT_EXIT_SKEW, PortFailureClass,
+    PortGrade, exit_code_class,
+};
+use crate::core::port_gate::{
+    PortFlags, classify_delta, decide_gate, evidence_missing_fails, skew_accepted, skew_fails,
+};
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
@@ -78,32 +85,6 @@ pub const ENGINE_NASCA: &str = "nasca";
 
 /// Structural diff engine backed by the external `vimanam diff`.
 pub const ENGINE_VIMANAM: &str = "vimanam";
-
-/// Port-profile exit code: structural fingerprint drift (changed delta, or an
-/// added/missing delta not relaxed by `--allow-added`/`--allow-missing`).
-pub const PORT_EXIT_DRIFT: i32 = 3;
-
-/// Port-profile exit code: `evidence.json` missing on either side and not
-/// relaxed by `--skip-evidence`.
-pub const PORT_EXIT_EVIDENCE_MISSING: i32 = 4;
-
-/// Port-profile exit code: fingerprint version skew between sides and not
-/// accepted by `--accept-fingerprint-skew X:Y`.
-pub const PORT_EXIT_SKEW: i32 = 5;
-
-/// Stable CI label for a Nasca process exit code. The port gate uses the three
-/// distinct failure classes; usage and runtime errors retain their own labels.
-#[must_use]
-pub const fn exit_code_class(exit_code: i32) -> &'static str {
-    match exit_code {
-        0 => "pass",
-        PORT_EXIT_DRIFT => "drift",
-        PORT_EXIT_EVIDENCE_MISSING => "missing-evidence",
-        PORT_EXIT_SKEW => "fingerprint-skew",
-        2 => "usage",
-        _ => "error",
-    }
-}
 
 /// Scratch directory (relative to the repository root) for throwaway
 /// worktrees.
@@ -157,110 +138,6 @@ impl ChangeProfile {
     #[must_use]
     pub const fn is_standard(&self) -> bool {
         matches!(self, Self::Standard)
-    }
-}
-
-/// Per-delta grade in the port profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING-KEBAB-CASE")]
-pub enum PortGrade {
-    /// Structural field changed; always fails the port gate.
-    PortDrift,
-    /// Structural element only in the newer (port) fingerprint.
-    PortAdded,
-    /// Structural element only in the older (original) fingerprint.
-    PortMissing,
-    /// Evidence sidecar missing on a side.
-    EvidenceMissing,
-    /// Fingerprint versions differ between sides.
-    FingerprintSkew,
-    /// Operation excluded by a port brief manifest scope.
-    OutOfScope,
-}
-
-impl PortGrade {
-    /// Stable uppercase spelling used in human output and JSON.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PortDrift => "PORT-DRIFT",
-            Self::PortAdded => "PORT-ADDED",
-            Self::PortMissing => "PORT-MISSING",
-            Self::EvidenceMissing => "EVIDENCE-MISSING",
-            Self::FingerprintSkew => "FINGERPRINT-SKEW",
-            Self::OutOfScope => "OUT-OF-SCOPE",
-        }
-    }
-}
-
-/// Failure class of the port profile gate, used for distinct exit codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PortFailureClass {
-    /// Unrelaxed structural fingerprint drift.
-    StructuralDrift,
-    /// Missing evidence sidecar on either side.
-    MissingEvidence,
-    /// Fingerprint version skew between sides.
-    FingerprintSkew,
-}
-
-/// Version-pair scope accepted by `--accept-fingerprint-skew X:Y`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FingerprintSkew {
-    /// Older/from side fingerprint version.
-    pub from: u32,
-    /// Newer/to side fingerprint version.
-    pub to: u32,
-}
-
-impl FingerprintSkew {
-    /// Parse `X:Y` with positive integer versions.
-    ///
-    /// # Errors
-    ///
-    /// Returns a human message when the spelling is not exactly `X:Y` or a
-    /// version is zero.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        let mut parts = value.split(':');
-        let from = parts.next().unwrap_or("");
-        let to = parts.next().unwrap_or("");
-        if parts.next().is_some() || from.is_empty() || to.is_empty() {
-            return Err(format!(
-                "invalid fingerprint skew {value:?}: expected FROM:TO (for example 1:2)"
-            ));
-        }
-        let parse = |part: &str| -> Result<u32, String> {
-            let version: u32 = part
-                .parse()
-                .map_err(|_| format!("invalid fingerprint version {part:?} in {value:?}"))?;
-            if version == 0 {
-                return Err(format!(
-                    "fingerprint versions in {value:?} must be positive integers"
-                ));
-            }
-            Ok(version)
-        };
-        let from = parse(from)?;
-        let to = parse(to)?;
-        if from == to {
-            return Err(format!(
-                "invalid fingerprint skew {value:?}: versions must differ"
-            ));
-        }
-        Ok(Self { from, to })
-    }
-
-    /// Whether this pair scopes the observed side versions.
-    #[must_use]
-    pub const fn matches(self, from: u32, to: u32) -> bool {
-        self.from == from && self.to == to
-    }
-}
-
-impl fmt::Display for FingerprintSkew {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.from, self.to)
     }
 }
 
@@ -1574,6 +1451,12 @@ fn build_port_report(
         brief_manifest = Some(manifest);
     }
 
+    let flags = PortFlags {
+        allow_added: options.allow_added,
+        allow_missing: options.allow_missing,
+        skip_evidence: options.skip_evidence,
+        accept_skew: options.accept_fingerprint_skew,
+    };
     let mut changes: Vec<Change> = Vec::new();
     let mut added = 0usize;
     let mut missing = 0usize;
@@ -1581,29 +1464,18 @@ fn build_port_report(
     let mut drift_failed = false;
     let deltas = diff_fingerprints(&from_fingerprint, &to_fingerprint);
     for delta in deltas {
-        let (grade, severity, allowed) = match delta.class {
-            FingerprintDeltaClass::Added => {
-                added += 1;
-                (
-                    PortGrade::PortAdded,
-                    Severity::NonBreaking,
-                    options.allow_added,
-                )
-            }
-            FingerprintDeltaClass::Missing => {
-                missing += 1;
-                (
-                    PortGrade::PortMissing,
-                    Severity::Breaking,
-                    options.allow_missing,
-                )
-            }
-            FingerprintDeltaClass::Changed => {
-                changed += 1;
-                (PortGrade::PortDrift, Severity::Breaking, false)
-            }
+        let decision = classify_delta(flags, delta.class);
+        let grade = decision.grade;
+        let severity = match grade {
+            PortGrade::PortAdded => Severity::NonBreaking,
+            _ => Severity::Breaking,
         };
-        if !allowed {
+        match delta.class {
+            FingerprintDeltaClass::Added => added += 1,
+            FingerprintDeltaClass::Missing => missing += 1,
+            FingerprintDeltaClass::Changed => changed += 1,
+        }
+        if !decision.allowed {
             drift_failed = true;
         }
         let mut change = Change::new(delta.kind, severity, delta.pointer)
@@ -1647,18 +1519,16 @@ fn build_port_report(
         let detail = format!(
             "fingerprint versions differ (from {from_version}, to {to_version}); changed fields: {changed_fields}"
         );
-        let accepted = options
-            .accept_fingerprint_skew
-            .is_some_and(|skew| skew.matches(from_version, to_version));
-        if accepted {
-            accepted_skew = Some(format!("{from_version}:{to_version}"));
-            warnings.push(format!(
-                "fingerprint version skew {from_version}:{to_version} accepted by --accept-fingerprint-skew; comparison is best-effort; {detail}"
-            ));
-        } else {
+        let accepted = skew_accepted(flags, u64::from(from_version), u64::from(to_version));
+        if skew_fails(flags, u64::from(from_version), u64::from(to_version)) {
             skew_failed = true;
             warnings.push(format!(
                 "port gate fails: fingerprint version skew {from_version}:{to_version} is not accepted (pass --accept-fingerprint-skew {from_version}:{to_version} to warn and continue best-effort); {detail}"
+            ));
+        } else if accepted {
+            accepted_skew = Some(format!("{from_version}:{to_version}"));
+            warnings.push(format!(
+                "fingerprint version skew {from_version}:{to_version} accepted by --accept-fingerprint-skew; comparison is best-effort; {detail}"
             ));
         }
         let mut change = Change::new("fingerprint_skew", Severity::Review, "/fingerprint")
@@ -1679,14 +1549,14 @@ fn build_port_report(
     .flatten()
     .collect::<Vec<_>>();
     let evidence_missing = !missing_sides.is_empty();
-    let evidence_missing_failed = evidence_missing && !options.skip_evidence;
+    let evidence_missing_failed = evidence_missing_fails(evidence_missing, flags.skip_evidence);
     if evidence_missing {
         let sides = missing_sides
             .iter()
             .map(|(side, path)| format!("{side} ({path})"))
             .collect::<Vec<_>>()
             .join(", ");
-        if options.skip_evidence {
+        if flags.skip_evidence {
             warnings.push(format!(
                 "warning: evidence.json missing on {sides}; --skip-evidence set, evidence integrity check skipped"
             ));
@@ -1742,21 +1612,9 @@ fn build_port_report(
         );
     }
 
-    let failure_class = if skew_failed {
-        Some(PortFailureClass::FingerprintSkew)
-    } else if evidence_missing_failed {
-        Some(PortFailureClass::MissingEvidence)
-    } else if drift_failed {
-        Some(PortFailureClass::StructuralDrift)
-    } else {
-        None
-    };
-    let exit_code = match failure_class {
-        Some(PortFailureClass::StructuralDrift) => PORT_EXIT_DRIFT,
-        Some(PortFailureClass::MissingEvidence) => PORT_EXIT_EVIDENCE_MISSING,
-        Some(PortFailureClass::FingerprintSkew) => PORT_EXIT_SKEW,
-        None => 0,
-    };
+    let decision = decide_gate(skew_failed, evidence_missing_failed, drift_failed);
+    let failure_class = decision.failure_class;
+    let exit_code = decision.exit_code;
 
     let from_keys: BTreeSet<(String, String)> = from_fingerprint
         .operations
@@ -1778,15 +1636,15 @@ fn build_port_report(
         .count();
 
     let gate = PortGateSummary {
-        passed: exit_code == 0,
+        passed: decision.passed,
         exit_code,
         added,
         missing,
         changed,
-        allowed_added: options.allow_added,
-        allowed_missing: options.allow_missing,
+        allowed_added: flags.allow_added,
+        allowed_missing: flags.allow_missing,
         evidence_missing,
-        skip_evidence: options.skip_evidence,
+        skip_evidence: flags.skip_evidence,
         fingerprint_skew,
         accepted_skew,
         from_fingerprint: Some(from_fingerprint.fingerprint),

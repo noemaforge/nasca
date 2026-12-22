@@ -2,7 +2,7 @@
 # Fail when the differential-oracle vectors in formal/oracle/ are stale.
 #
 # The vectors are a pure function of the Lean sources: `lake exe oracle`
-# (formal/OracleExport/) evaluates the five model definitions over generated
+# (formal/OracleExport/) evaluates the eight model definitions over generated
 # inputs and writes one JSON file per model. This script regenerates them into
 # a temporary directory and compares the result byte-for-byte with the
 # committed files, so a change to a model (or to the exporter) that changes

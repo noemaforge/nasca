@@ -5,7 +5,7 @@
 
 `fingerprint-v1.schema.json` is the JSON Schema (Draft 2020-12) for the
 versioned structural fingerprint document (`"fingerprint": 1`) produced by
-`src/fingerprint.rs` for the port conformance gate (issues #138/#139).
+`src/core/fingerprint.rs` for the port conformance gate (issues #138/#139).
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json>
 - The document ignores prose fields (`summary`, `description`,

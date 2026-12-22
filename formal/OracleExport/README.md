@@ -1,6 +1,6 @@
 # OracleExport
 
-`lake exe oracle` (run from `formal/`) evaluates the five executable Lean
+`lake exe oracle` (run from `formal/`) evaluates the eight executable Lean
 models under `formal/NascaProofs/` and writes:
 
 - `formal/oracle/Evidence.json`
@@ -8,6 +8,9 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Discovery.json`
 - `formal/oracle/Merge.json`
 - `formal/oracle/Probe.json`
+- `formal/oracle/Brief.json`
+- `formal/oracle/Fingerprint.json`
+- `formal/oracle/PortGate.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -56,6 +59,13 @@ T2.7 decoder must map:
   `unexpectedStatus`→`UnexpectedStatus`.
 - Probe `citation` is an opaque numeric `Option Nat` token (`null`, `0`, `7`,
   `42`); the Rust mirror uses the same numeric token abstraction.
+- Fingerprint `deltaClass` is `"added"` / `"missing"` / `"changed"`; `Shape`
+  is `[[fieldId, valueId]]`; `likelyRename` is `null` or
+  `{"fromName": Nat, "toName": Nat}`.
+- PortGate `Flags.acceptSkew` is `null` or
+  `{"fromVersion": Nat, "toVersion": Nat}`; `PortGrade` and
+  `PortFailureClass` use their Lean constructor names; `GateDecision` is
+  `{"failureClass": null or PortFailureClass, "exitCode": Nat, "passed": Bool}`.
 
 ## Coverage
 
@@ -80,3 +90,15 @@ T2.7 decoder must map:
   `confirm`, `applyVerdict` (5 verdicts x 7 evidence x 3 citation tokens),
   and `reconcile` (all 256 observations against a fixed state plus every
   verdict x 21 states).
+- **Brief**: `closure` (cyclic/acyclic fixed points), `checklist`,
+  `manifestContains`, `closesCycle`, and `isBackedge`.
+- **Fingerprint**: `isStructuralField` / `isProseField` (field ids 0..50),
+  `fieldValue`, `canonicalShape`, `fingerprint` (ordering and prose-edit
+  invariance), and `diffFingerprints` (prose-only, rename with/without hints,
+  added/missing/changed schemas and operations, path-item-refs, ordering).
+- **PortGate**: `classifyDelta` (3 classes x 4 allow-flag combos),
+  `evidenceMissingFails` (4 booleans), `skewAccepted` / `skewFails`
+  (4 accept-skew options x 5 version pairs), `deltasAllowed` (6 delta lists x
+  4 flag combos including rename), `decideGate` (all 8 priority/exit-signal
+  triples), and `gatePass` (25 full-gate cases covering every semantics-table
+  row).

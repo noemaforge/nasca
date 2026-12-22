@@ -182,10 +182,14 @@ for a complete upload workflow.
 
 The pure port-brief closure, acceptance-checklist identity, manifest scope,
 and cycle/backedge detection are modelled and proved in
-`formal/NascaProofs/Brief.lean` (see `formal/README.md`). The #138 structural
-fingerprint and #139 port-gate delta/relaxation logic are **not** yet modelled
-in Lean: they operate over raw OpenAPI JSON/YAML shapes, canonicalization,
-hashing, file/git I/O, and the versioned schema document, so their formal
-model is explicitly deferred rather than silently omitted. Treat the
-fingerprint and gate tests, published JSON Schema, and oracle-replayed core
-brief model as the current verification boundary for this area.
+`formal/NascaProofs/Brief.lean`. The structural-vs-prose fingerprint split,
+deterministic canonicalization, schema diff/rename detection, and structural
+field completeness are modelled in `formal/NascaProofs/Fingerprint.lean`; the
+port-gate delta classification/allow flags, missing-evidence and version-skew
+rules, failure priority/exit mapping, and strict zero-flag pass iff
+fingerprint equality are modelled in `formal/NascaProofs/PortGate.lean` (see
+`formal/README.md`). Raw OpenAPI JSON/YAML extraction, canonical media-type
+and header normalization, SHA-256 depth-cap digests, the published JSON
+Schema, git/file I/O, manifest validation, and report rendering stay in Rust
+and are exercised by the fingerprint, port-gate, and schema tests plus the
+oracle-replayed models.

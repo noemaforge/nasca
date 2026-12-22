@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Structural fingerprint module and published schema (issue #138):
-  `src/fingerprint.rs` defines the versioned (`"fingerprint": 1`)
+  `src/core/fingerprint.rs` defines the versioned (`"fingerprint": 1`)
   deterministic structural-vs-prose split of an assembled OpenAPI 3.1 contract
   (`summary`, `description`, examples, `externalDocs`, `tags`, `title`,
   `$schema`, `$id`, and `$comment` ignored; paths, methods, operation ids,
@@ -113,9 +113,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report snapshot is a true regression capture from base `779e0ab`.
 - Formal Brief model strengthened with fuel-sufficiency/fixed-point and
   membership-characterization proofs plus modelled cycle/backedge detection,
-  expanded oracle vectors, and updated axiom audit; the #138 fingerprint and
-  #139 port-gate Lean models are explicitly recorded as deferred in the formal
-  README, porting docs, and this changelog rather than silently omitted.
+  expanded oracle vectors, and updated axiom audit. Added the Lean formal
+  models for the #138 structural fingerprint (`formal/NascaProofs/Fingerprint.lean`,
+  mirrored in `src/core/fingerprint.rs`: determinism, prose-edit invariance,
+  rename as remove+add, structural completeness) and the #139 port gate
+  (`formal/NascaProofs/PortGate.lean`, mirrored in `src/core/port_gate.rs`:
+  zero-flag pass iff equality, rename needs both allow flags, delta
+  classification conservation, missing-evidence and version-skew rules),
+  with axiom-audit entries, oracle vectors replayed by the Rust core, and
+  model-drift entries; the formal README, porting docs, and this changelog
+  now describe them as modelled.
 
 ### Fixed
 

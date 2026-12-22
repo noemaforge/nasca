@@ -38,14 +38,21 @@ are safety properties of pure decision logic:
   confirmations preserve citations and clean runs terminate;
 - port-brief reference closure reaches a fixed point, equals finite
   reachability, keeps cycle/backedge detection sound, and the manifest scope
-  admits exactly its declared operations.
+  admits exactly its declared operations;
+- the structural-vs-prose fingerprint split is deterministic, prose-edit
+  invariant, treats renames as remove+add, and every structural field
+  participates in equality;
+- the port gate's strict zero-flag pass is equivalent to fingerprint
+  equality, renames need both allow flags, every delta is classified once,
+  missing evidence fails unless skipped, and skew fails unless the exact
+  version pair is accepted.
 
 Lean lets those finite rules be stated and proved once, with an axiom audit
 proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 112
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 138
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -64,7 +71,9 @@ Repository layout:
 | `formal/NascaProofs/Merge.lean` | Canonical pointer table, assembly, provenance and `$ref` closure. Mirrors `src/core/merge.rs`. |
 | `formal/NascaProofs/Probe.lean` | Primitive types, observed presence, verdicts and reconciliation. Mirrors `src/core/probe.rs`. |
 | `formal/NascaProofs/Brief.lean` | Port-brief reference closure/fixed point/membership, cycle/backedge detection, checklist identity, and manifest scope. Mirrors `src/core/brief.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (112 in total). |
+| `formal/NascaProofs/Fingerprint.lean` | Structural-vs-prose split, deterministic fingerprinting, prose invariance, schema diff/rename detection, and structural completeness. Mirrors `src/core/fingerprint.rs`. |
+| `formal/NascaProofs/PortGate.lean` | Port-gate delta classification/allow flags, evidence and skew rules, failure priority/exit mapping, and zero-flag pass iff equality. Mirrors `src/core/port_gate.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (138 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -85,7 +94,9 @@ from a repository checkout.
 | `Merge.lean` | `src/core/merge.rs` | `PointerEntry`, `SpecElement`, `SidecarEntry`, `AssembledSpec`, `canonicalize`, `admissibleEntry`, `resolves`, `assembleSpec` | `Nasca.Merge.assemble_subset_of_verified`, `Nasca.Merge.every_spec_element_has_evidence`, `Nasca.Merge.resolved_refs_closed` |
 | `Probe.lean` | `src/core/probe.rs` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `Observation`, `ProbeState`, `ProbeOutcome`, `verdictOf`, `emitsTask`, `confirm`, `applyVerdict`, `reconcile` | `Nasca.Probe.mismatch_emits_task`, `Nasca.Probe.mismatch_not_observed`, `Nasca.Probe.confirmed_preserves_citation`, `Nasca.Probe.confirmed_no_requeue` |
 | `Brief.lean` | `src/core/brief.rs` | finite reference closure, `closureStep`/`closureFuel`, reachability, `closesCycle`, `isBackedge`, checklist identity, manifest scope | `Nasca.Brief.closure_fixed`, `Nasca.Brief.closure_membership`, `Nasca.Brief.closesCycle_eq_true_iff`, `Nasca.Brief.isBackedge_sound`, `Nasca.Brief.checklist_equals_fingerprint_view`, `Nasca.Brief.manifest_scope_sound` |
-| `Audit.lean` | none (the axiom audit) | 112 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, schema rename hints | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
+| `PortGate.lean` | `src/core/port_gate.rs` | `Flags`, `classifyDelta`, `deltasAllowed`, `evidenceMissingFails`, `skewFails`, `decideGate`, `gatePass` | `Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal`, `Nasca.PortGate.rename_needs_both_flags`, `Nasca.PortGate.every_delta_classified`, `Nasca.PortGate.missing_evidence_fails`, `Nasca.PortGate.skew_fails_by_default` |
+| `Audit.lean` | none (the axiom audit) | 138 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -126,6 +137,16 @@ from a repository checkout.
   `closesCycle_eq_true_iff` and `isBackedge_sound` model cycle/backedge
   detection; `checklist_equals_fingerprint_view` and the manifest-scope
   theorems prove exact checklist/scope projection.
+- **Fingerprint:** `deterministic` proves the same contract yields the same
+  fingerprint; `prose_edit_invariant` proves prose-only edits leave it
+  unchanged; `rename_is_remove_add` proves schema renames surface as
+  missing+added deltas; `structural_complete` proves every structural field
+  participates in canonical equality.
+- **PortGate:** `zero_flag_pass_iff_fingerprints_equal` proves strict
+  zero-flag pass iff equality; `rename_needs_both_flags` proves renames need
+  both allow flags; `every_delta_classified` is delta conservation;
+  `missing_evidence_fails` and `skew_fails_by_default` prove the evidence and
+  version-skew integrity rules.
 
 The exact theorem names above match `formal/NascaProofs/Audit.lean`. The
 [formal README](../formal/README.md) groups the supporting lemmas per module.
@@ -136,8 +157,8 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
 
 1. **Export:** `lake exe oracle` (from `formal/`) runs
    `formal/OracleExport/Main.lean`, evaluating `Evidence`, `Citation`,
-   `Discovery`, `Merge`, `Probe`, and `Brief` over exhaustive or fixed representative
-   inputs. The generator is deterministic (no PRNG), so rerunning produces the
+   `Discovery`, `Merge`, `Probe`, `Brief`, `Fingerprint`, and `PortGate` over
+   exhaustive or fixed representative inputs. The generator is deterministic (no PRNG), so rerunning produces the
    same files byte for byte. It writes:
 
    ```text
@@ -147,6 +168,8 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
    formal/oracle/Merge.json
    formal/oracle/Probe.json
    formal/oracle/Brief.json
+   formal/oracle/Fingerprint.json
+   formal/oracle/PortGate.json
    ```
 
    An optional argument overrides the output directory, for example
@@ -237,11 +260,19 @@ trust boundary:
   no `observed` upgrade on mismatch, citation preservation on confirmation,
   and termination on clean runs. The citation is an opaque token preserved
   unchanged; token allocation is Rust's job.
-
-**Deferred models:** the #138 structural fingerprint (`Fingerprint.lean`) and
-#139 port gate (`PortGate.lean`) are not modelled yet; see the deferred-models
-section in the [formal README](../formal/README.md). The pure brief closure,
-cycle detection, and manifest scope are covered by `Brief.lean`.
+- `Brief`: finite reference closure, cycle/backedge detection, checklist
+  identity, and manifest scope. Schema and operation names are opaque natural
+  numbers; pointers, Markdown, and I/O stay in Rust.
+- `Fingerprint`: the canonical structural-vs-prose split, deterministic
+  canonicalization, schema-name diff/rename detection, prose-edit invariance,
+  and structural completeness. Field/value/name identities are opaque natural
+  numbers; raw JSON/YAML extraction, pointer spelling, normalization, hashing,
+  depth caps, and JSON Schema publication stay in Rust.
+- `PortGate`: delta classification and relaxation flags, missing-evidence and
+  version-skew rules, failure priority and exit-code mapping, and the strict
+  zero-flag pass iff equality. Evidence presence is a boolean fact supplied by
+  Rust; git/file I/O, manifest validation, report/SARIF rendering, and CLI
+  parsing stay in Rust.
 
 **What Lean does not prove (Rust and HTTP handle it):**
 
@@ -283,7 +314,8 @@ decision functions rule-for-rule.
 
 Any edit to the Rust mirrored by a model in `formal/models.toml` — currently
 `src/core/evidence.rs`, `src/core/citation.rs`, `src/core/discovery.rs`,
-`src/core/merge.rs`, and `src/core/probe.rs` — requires model review:
+`src/core/merge.rs`, `src/core/probe.rs`, `src/core/brief.rs`,
+`src/core/fingerprint.rs`, and `src/core/port_gate.rs` — requires model review:
 
 1. Run `python3 -I scripts/formal/check-model-drift.py`; it fails and names
    the changed refs when the Rust no longer matches the model's

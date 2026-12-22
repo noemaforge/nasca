@@ -12,6 +12,8 @@ import NascaProofs.Discovery
 import NascaProofs.Merge
 import NascaProofs.Probe
 import NascaProofs.Brief
+import NascaProofs.Fingerprint
+import NascaProofs.PortGate
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -130,3 +132,30 @@ import NascaProofs.Brief
 #print axioms Nasca.Brief.manifest_scope_sound
 #print axioms Nasca.Brief.manifest_scope_complete
 #print axioms Nasca.Brief.manifest_scope_membership
+#print axioms Nasca.Fingerprint.fieldValue_append_other
+#print axioms Nasca.Fingerprint.map_eq_map_iff_forall_mem
+#print axioms Nasca.Fingerprint.canonicalShape_append_prose
+#print axioms Nasca.Fingerprint.canonicalOperation_proseEdit
+#print axioms Nasca.Fingerprint.canonicalSchema_proseEdit
+#print axioms Nasca.Fingerprint.map_canonicalOperation_proseEdit
+#print axioms Nasca.Fingerprint.map_canonicalSchema_proseEdit
+#print axioms Nasca.Fingerprint.hasSchemaName_true_iff
+#print axioms Nasca.Fingerprint.hasSchemaName_false_iff
+#print axioms Nasca.Fingerprint.diffOperationList_eq_nil_iff
+#print axioms Nasca.Fingerprint.diffSchemaList_eq_nil_iff
+#print axioms Nasca.Fingerprint.diffPathRefs_eq_nil_iff
+#print axioms Nasca.Fingerprint.diffFingerprints_eq_nil_iff
+#print axioms Nasca.Fingerprint.mem_diffFingerprints_of_mem_schema
+#print axioms Nasca.Fingerprint.deterministic
+#print axioms Nasca.Fingerprint.prose_edit_invariant
+#print axioms Nasca.Fingerprint.rename_is_remove_add
+#print axioms Nasca.Fingerprint.structural_complete
+
+#print axioms Nasca.PortGate.deltasAllowed_zeroFlags
+#print axioms Nasca.PortGate.skewAccepted_eq_true_iff
+#print axioms Nasca.PortGate.delta_count_conservation
+#print axioms Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal
+#print axioms Nasca.PortGate.rename_needs_both_flags
+#print axioms Nasca.PortGate.every_delta_classified
+#print axioms Nasca.PortGate.missing_evidence_fails
+#print axioms Nasca.PortGate.skew_fails_by_default

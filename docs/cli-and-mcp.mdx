@@ -635,7 +635,7 @@ failure_class?, briefs?, scope_operations?, out_of_scope_operations }`.
 
 **Fingerprint versions and skew testing.** Fingerprint documents carry
 `"fingerprint": 1` and deterministic ordering; `schemas/fingerprint-v1.schema.json`
-is the published JSON Schema. Version metadata in `src/fingerprint.rs` carries
+is the published JSON Schema. Version metadata in `src/core/fingerprint.rs` carries
 a field changelog (version 1 is the initial field set; version 2 is reserved
 in the changelog so skew diagnostics can name concrete changed fields before a
 v2 emitter exists). To exercise or supply a specific fingerprint version, put
