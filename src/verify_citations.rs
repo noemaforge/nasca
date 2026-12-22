@@ -33,9 +33,11 @@
 //! identifiers (alphanumeric characters or `_`, with at least one letter or
 //! `_`); every one must occur in the cited span outside comments and strings.
 //! Per-symbol results distinguish in-span, nearest same-file, deterministic
-//! other-file, and absent outcomes. The other-file fallback scans regular
-//! blobs up to a per-blob size cap, skips binary blobs, and keeps only a
-//! bounded cache of lexed file text.
+//! other-file, and absent outcomes. The other-file fallback collects all
+//! unresolved symbols for each resolved commit into one path-sorted scan of
+//! regular blobs up to a per-blob size cap, skips binary blobs, reads through a
+//! persistent `git cat-file --batch` child, and keeps only a bounded cache of
+//! lexed file text.
 //!
 //! `--rev` is an optional default revision. Each claim must have an effective
 //! revision: its own `rev` when present, otherwise `--rev`. `rev` must be a
@@ -56,9 +58,10 @@
 //! subdirectory of the work tree) and must find exactly that path as a regular
 //! blob (`100644`/`100755`). Directories, symlinks
 //! (`120000`), submodules/gitlinks (`160000`), and missing paths fail that
-//! citation with `fileMissing`. Blob content is read by object id with
-//! `git cat-file blob`, so no user-supplied path is ever interpreted as a git
-//! option or revision expression.
+//! citation with `fileMissing`. Cited blob content is read by object id with
+//! `git cat-file blob`; repo-wide scans use object ids through `git cat-file
+//! --batch`. No user-supplied path is ever interpreted as a git option or
+//! revision expression.
 //!
 //! # Rules and relocation
 //!
@@ -87,7 +90,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -105,8 +110,12 @@ use crate::io::citation_reader::{
 pub const MODE: &str = "verify_citations";
 
 /// Largest regular blob searched by the repo-wide symbol fallback. Larger
-/// blobs are skipped before `git cat-file` runs.
+/// blobs are skipped before `git cat-file` runs when `ls-tree -l` supplied a
+/// size, and drained without allocation if a batch response reports one.
 const MAX_SCAN_BLOB_BYTES: u64 = 1024 * 1024;
+
+/// Maximum response header accepted from `git cat-file --batch`.
+const MAX_BATCH_HEADER_BYTES: usize = 256;
 
 /// Memory budget for the per-file lexed-text cache used by symbol checks.
 const MAX_CODE_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -557,6 +566,187 @@ impl GitCache {
     }
 }
 
+struct ClaimVerification {
+    result: CitationResult,
+    pending_symbols: Vec<usize>,
+}
+
+#[derive(Default)]
+struct PendingRepoSymbol {
+    /// Files already searched by the claims that requested this symbol.
+    cited_files: BTreeSet<String>,
+    /// `(result index, symbol index)` positions awaiting this repo scan.
+    positions: Vec<(usize, usize)>,
+}
+
+/// One persistent `git cat-file --batch` connection for all repo-wide scans.
+/// Blob bytes are bounded by the response size and the scan limit; the child is
+/// killed and reaped on every return path.
+struct BatchBlobReader {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl BatchBlobReader {
+    fn spawn(repo_root: &Path) -> Result<Self, VerifyCitationsError> {
+        let mut child = git_command(repo_root)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // A long-running child cannot have its stderr drained only after a
+            // failed response without risking a full-pipe deadlock. Protocol
+            // errors below carry the deterministic failure detail instead.
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| VerifyCitationsError::Git {
+                operation: "cat-file",
+                message: bound_git_message(format!("could not run git cat-file --batch: {err}")),
+            })?;
+        let stdin = child.stdin.take().expect("batch stdin was piped");
+        let stdout = child.stdout.take().expect("batch stdout was piped");
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    fn read_blob(
+        &mut self,
+        object: &str,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, VerifyCitationsError> {
+        let stdin = self.stdin.as_mut().expect("batch stdin remains open");
+        stdin
+            .write_all(object.as_bytes())
+            .and_then(|()| stdin.write_all(b"\n"))
+            .and_then(|()| stdin.flush())
+            .map_err(|err| batch_git_error(format!("could not request object {object}: {err}")))?;
+        read_batch_blob(&mut self.stdout, object, max_bytes)
+    }
+}
+
+impl Drop for BatchBlobReader {
+    fn drop(&mut self) {
+        // Closing stdin lets real git exit normally; kill also handles a broken
+        // or malicious replacement. Always wait so no zombie survives a scan.
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn batch_git_error(message: String) -> VerifyCitationsError {
+    VerifyCitationsError::Git {
+        operation: "cat-file",
+        message: bound_git_message(format!("git cat-file --batch: {message}")),
+    }
+}
+
+/// Read one `--batch` response. Oversize payloads are drained into a sink so
+/// the next response stays aligned without ever allocating the blob.
+fn read_batch_blob(
+    reader: &mut impl BufRead,
+    object: &str,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, VerifyCitationsError> {
+    let header = read_batch_header(reader)?;
+    let header = std::str::from_utf8(&header)
+        .map_err(|_| batch_git_error("response header is not UTF-8".to_owned()))?;
+    let mut fields = header.split_ascii_whitespace();
+    let response_object = fields.next().unwrap_or_default();
+    if response_object != object {
+        return Err(batch_git_error(format!(
+            "response object {response_object:?} does not match requested object {object:?}"
+        )));
+    }
+    let kind = fields
+        .next()
+        .ok_or_else(|| batch_git_error("response header has no object type".to_owned()))?;
+    if kind == "missing" {
+        return Err(batch_git_error(format!("object {object} is missing")));
+    }
+    if kind != "blob" {
+        return Err(batch_git_error(format!(
+            "object {object} has unexpected type {kind:?}"
+        )));
+    }
+    let size = fields
+        .next()
+        .ok_or_else(|| batch_git_error("response header has no blob size".to_owned()))?
+        .parse::<u64>()
+        .map_err(|_| batch_git_error("response header has an invalid blob size".to_owned()))?;
+    if fields.next().is_some() {
+        return Err(batch_git_error(
+            "response header has unexpected fields".to_owned(),
+        ));
+    }
+
+    if size > max_bytes {
+        let copied = io::copy(&mut reader.by_ref().take(size), &mut io::sink())
+            .map_err(|err| batch_git_error(format!("could not skip oversize blob: {err}")))?;
+        if copied != size {
+            return Err(batch_git_error(format!(
+                "truncated oversize blob: expected {size} bytes, read {copied}"
+            )));
+        }
+        read_batch_content_newline(reader)?;
+        return Ok(None);
+    }
+
+    let size = usize::try_from(size)
+        .map_err(|_| batch_git_error("blob size does not fit in memory".to_owned()))?;
+    let mut content = vec![0; size];
+    reader
+        .read_exact(&mut content)
+        .map_err(|err| batch_git_error(format!("truncated blob content: {err}")))?;
+    read_batch_content_newline(reader)?;
+    Ok(Some(content))
+}
+
+fn read_batch_content_newline(reader: &mut impl BufRead) -> Result<(), VerifyCitationsError> {
+    let mut newline = [0];
+    reader
+        .read_exact(&mut newline)
+        .map_err(|err| batch_git_error(format!("missing blob terminator: {err}")))?;
+    if newline != *b"\n" {
+        return Err(batch_git_error(format!(
+            "invalid blob terminator byte {:?}",
+            newline[0]
+        )));
+    }
+    Ok(())
+}
+
+fn read_batch_header(reader: &mut impl BufRead) -> Result<Vec<u8>, VerifyCitationsError> {
+    let mut header = Vec::new();
+    loop {
+        let (consumed, complete) = {
+            let available = reader
+                .fill_buf()
+                .map_err(|err| batch_git_error(format!("could not read response: {err}")))?;
+            if available.is_empty() {
+                return Err(batch_git_error(
+                    "unexpected end of output while reading response header".to_owned(),
+                ));
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let consumed = newline.map_or(available.len(), |index| index + 1);
+            if header.len().saturating_add(consumed) > MAX_BATCH_HEADER_BYTES {
+                return Err(batch_git_error("response header is too long".to_owned()));
+            }
+            header.extend_from_slice(&available[..consumed]);
+            (consumed, newline.is_some())
+        };
+        reader.consume(consumed);
+        if complete {
+            header.pop();
+            return Ok(header);
+        }
+    }
+}
+
 /// Verify a JSON list of citations against commits in `repo_root`.
 ///
 /// `Err` is returned for bad input (unreadable/malformed claims, invalid
@@ -620,10 +810,13 @@ pub fn run(
         validated.push(ValidatedClaim { claim, rev, commit });
     }
 
-    let mut summary = VerifyCitationsSummary::default();
     let mut results = Vec::with_capacity(validated.len());
     let mut cache = GitCache::default();
+    let mut pending: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>> = BTreeMap::new();
 
+    // Check every cited file locally before starting any repo-wide scan. This
+    // collects all unresolved symbols for a resolved commit even when claims
+    // use different revisions that happen to name the same commit.
     for validated in validated {
         let ValidatedClaim { claim, rev, commit } = validated;
         let key = (commit.clone(), claim.file.clone());
@@ -636,35 +829,51 @@ pub fn run(
             .get(&key)
             .expect("blob lookup inserted above")
             .clone();
-        let mut result = match lookup {
+        let verification = match lookup {
             BlobLookup::Missing(detail) => {
                 let reason = DropReason::FileMissing;
-                CitationResult {
-                    id: claim.id.clone(),
-                    rev: rev.clone(),
-                    commit: commit.clone(),
-                    file: claim.file.clone(),
-                    start_line: claim.start_line,
-                    end_line: claim.end_line,
-                    span_lines: span_lines(claim.start_line, claim.end_line),
-                    valid: false,
-                    reason: Some(reason.as_str().to_owned()),
-                    detail: Some(detail),
-                    relocation: None,
-                    symbols: None,
-                    matched_with: None,
+                ClaimVerification {
+                    result: CitationResult {
+                        id: claim.id.clone(),
+                        rev: rev.clone(),
+                        commit: commit.clone(),
+                        file: claim.file.clone(),
+                        start_line: claim.start_line,
+                        end_line: claim.end_line,
+                        span_lines: span_lines(claim.start_line, claim.end_line),
+                        valid: false,
+                        reason: Some(reason.as_str().to_owned()),
+                        detail: Some(detail),
+                        relocation: None,
+                        symbols: None,
+                        matched_with: None,
+                    },
+                    pending_symbols: Vec::new(),
                 }
             }
-            BlobLookup::Blob(content) => verify_blob_claim(
-                repo_root,
-                &claim,
-                &rev,
-                &commit,
-                content.as_ref(),
-                options,
-                &mut cache,
-            )?,
+            BlobLookup::Blob(content) => {
+                verify_blob_claim(&claim, &rev, &commit, content.as_ref(), options, &mut cache)?
+            }
         };
+        let result_index = results.len();
+        for symbol_index in verification.pending_symbols {
+            let symbol =
+                claim.symbols.as_ref().expect("pending symbols exist")[symbol_index].clone();
+            let pending = pending
+                .entry(commit.clone())
+                .or_default()
+                .entry(symbol)
+                .or_default();
+            pending.cited_files.insert(claim.file.clone());
+            pending.positions.push((result_index, symbol_index));
+        }
+        results.push(verification.result);
+    }
+
+    resolve_pending_symbols(repo_root, pending, &mut results, &mut cache)?;
+
+    let mut summary = VerifyCitationsSummary::default();
+    for result in &mut results {
         if result.valid
             && result.symbols.as_ref().is_some_and(|symbols| {
                 symbols
@@ -708,7 +917,6 @@ pub fn run(
                 summary.ambiguous_relocations += 1;
             }
         }
-        results.push(result);
     }
 
     let exit_code = i32::from(summary.failed > 0);
@@ -721,14 +929,13 @@ pub fn run(
 }
 
 fn verify_blob_claim(
-    repo_root: &Path,
     claim: &CitationClaim,
     rev: &str,
     commit: &str,
     content: &[u8],
     options: &VerifyCitationsOptions,
     cache: &mut GitCache,
-) -> Result<CitationResult, VerifyCitationsError> {
+) -> Result<ClaimVerification, VerifyCitationsError> {
     let citation = Citation {
         file: claim.file.clone(),
         start_line: claim.start_line,
@@ -757,15 +964,17 @@ fn verify_blob_claim(
         && check.failure.is_none())
     .then(|| "ignore_indent".to_owned());
     let location_valid = check.facts.range_valid && check.facts.span_within_cap;
-    let symbols = if location_valid {
+    let symbol_check = if location_valid {
         claim
             .symbols
             .as_ref()
-            .map(|symbols| verify_symbols(repo_root, claim, commit, content, symbols, cache))
-            .transpose()?
+            .map(|symbols| verify_symbols(claim, commit, content, symbols, cache))
     } else {
         None
     };
+    let (symbols, pending_symbols) = symbol_check
+        .map(|check| (Some(check.results), check.pending))
+        .unwrap_or((None, Vec::new()));
 
     let mut result = CitationResult {
         id: claim.id.clone(),
@@ -810,17 +1019,25 @@ fn verify_blob_claim(
                 relocation_for(&citation, content, options.max_span, options.ignore_indent);
         }
     }
-    Ok(result)
+    Ok(ClaimVerification {
+        result,
+        pending_symbols,
+    })
+}
+
+struct SymbolCheck {
+    results: Vec<SymbolResult>,
+    /// Indices into the claim's symbols that need the per-commit repo scan.
+    pending: Vec<usize>,
 }
 
 fn verify_symbols(
-    repo_root: &Path,
     claim: &CitationClaim,
     commit: &str,
     content: &[u8],
     symbols: &[String],
     cache: &mut GitCache,
-) -> Result<Vec<SymbolResult>, VerifyCitationsError> {
+) -> SymbolCheck {
     let path = Path::new(&claim.file);
     let language = anchor_language(path);
     let code_text = cache.cited_code_text(commit, &claim.file, content);
@@ -866,52 +1083,70 @@ fn verify_symbols(
             }));
             continue;
         }
-        results.push(None);
+        results.push(Some(SymbolResult {
+            symbol: symbol.clone(),
+            outcome: SymbolOutcome::Absent,
+            file: None,
+            line: None,
+        }));
         pending.push(index);
     }
 
-    if !pending.is_empty() {
-        let pending_symbols: Vec<String> = pending
-            .iter()
-            .map(|index| symbols[*index].clone())
-            .collect();
-        let found = find_symbols_elsewhere_in_repo(
-            repo_root,
-            commit,
-            &claim.file,
-            &pending_symbols,
-            cache,
-        )?;
-        for index in pending {
-            let symbol = &symbols[index];
-            results[index] = Some(match found.get(symbol) {
-                Some((file, line)) => SymbolResult {
-                    symbol: symbol.clone(),
-                    outcome: SymbolOutcome::ElsewhereInRepo,
-                    file: Some(file.clone()),
-                    line: Some(*line),
-                },
-                None => SymbolResult {
-                    symbol: symbol.clone(),
-                    outcome: SymbolOutcome::Absent,
-                    file: None,
-                    line: None,
-                },
-            });
+    SymbolCheck {
+        results: results
+            .into_iter()
+            .map(|result| result.expect("every symbol result is filled"))
+            .collect(),
+        pending,
+    }
+}
+
+fn resolve_pending_symbols(
+    repo_root: &Path,
+    pending: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>>,
+    results: &mut [CitationResult],
+    cache: &mut GitCache,
+) -> Result<(), VerifyCitationsError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut batch = BatchBlobReader::spawn(repo_root)?;
+    for (commit, symbols) in pending {
+        let found =
+            find_symbols_elsewhere_in_repo(repo_root, &commit, &symbols, &mut batch, cache)?;
+        for (symbol, pending) in symbols {
+            for (result_index, symbol_index) in pending.positions {
+                let result = results[result_index]
+                    .symbols
+                    .as_mut()
+                    .expect("pending result has symbols")
+                    .get_mut(symbol_index)
+                    .expect("pending symbol index is valid");
+                *result = match found.get(&symbol) {
+                    Some((file, line)) => SymbolResult {
+                        symbol: symbol.clone(),
+                        outcome: SymbolOutcome::ElsewhereInRepo,
+                        file: Some(file.clone()),
+                        line: Some(*line),
+                    },
+                    None => SymbolResult {
+                        symbol: symbol.clone(),
+                        outcome: SymbolOutcome::Absent,
+                        file: None,
+                        line: None,
+                    },
+                };
+            }
         }
     }
-
-    Ok(results
-        .into_iter()
-        .map(|result| result.expect("every symbol result is filled"))
-        .collect())
+    Ok(())
 }
 
 fn find_symbols_elsewhere_in_repo(
     repo_root: &Path,
     commit: &str,
-    cited_file: &str,
-    symbols: &[String],
+    symbols: &BTreeMap<String, PendingRepoSymbol>,
+    batch: &mut BatchBlobReader,
     cache: &mut GitCache,
 ) -> Result<BTreeMap<String, (String, u32)>, VerifyCitationsError> {
     let GitCache {
@@ -924,23 +1159,38 @@ fn find_symbols_elsewhere_in_repo(
         trees.insert(commit.to_owned(), list_tree(repo_root, commit)?);
     }
     let tree = trees.get(commit).expect("tree inserted above");
-    let mut unresolved: BTreeSet<&str> = symbols.iter().map(String::as_str).collect();
+    let mut unresolved: BTreeSet<&str> = symbols.keys().map(String::as_str).collect();
     let mut found = BTreeMap::new();
-    for entry in tree.iter().filter(|entry| {
-        entry.path != cited_file
-            && entry.kind == "blob"
-            && matches!(entry.mode.as_str(), "100644" | "100755")
-    }) {
+    for entry in tree
+        .iter()
+        .filter(|entry| entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755"))
+    {
         if unresolved.is_empty() {
             break;
         }
-        let Some(text) = scanned_code_text(repo_root, commit, entry, code, code_bytes)? else {
+        // A pending symbol has already been proven absent from every cited
+        // file that requested it. Skip only those known-absent combinations;
+        // other claims may still need this path for the same symbol.
+        let candidates: Vec<&str> = unresolved
+            .iter()
+            .copied()
+            .filter(|symbol| {
+                !symbols
+                    .get(*symbol)
+                    .expect("unresolved symbol is pending")
+                    .cited_files
+                    .contains(&entry.path)
+            })
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let Some(text) = scanned_code_text(batch, commit, entry, code, code_bytes)? else {
             continue;
         };
         let language = anchor_language(Path::new(&entry.path));
-        let resolved: Vec<(&str, u32)> = unresolved
-            .iter()
-            .copied()
+        let resolved: Vec<(&str, u32)> = candidates
+            .into_iter()
             .filter_map(|symbol| {
                 first_identifier_line_in_code(&text, language, symbol).map(|line| (symbol, line))
             })
@@ -954,7 +1204,7 @@ fn find_symbols_elsewhere_in_repo(
 }
 
 fn scanned_code_text(
-    repo_root: &Path,
+    batch: &mut BatchBlobReader,
     commit: &str,
     entry: &TreeEntry,
     code: &mut BTreeMap<(String, String), Arc<str>>,
@@ -967,10 +1217,10 @@ fn scanned_code_text(
     if entry.size.is_some_and(|size| size > MAX_SCAN_BLOB_BYTES) {
         return Ok(None);
     }
-    let content = read_blob_object(repo_root, &entry.object)?;
-    if u64::try_from(content.len()).unwrap_or(u64::MAX) > MAX_SCAN_BLOB_BYTES
-        || content.contains(&0)
-    {
+    let Some(content) = batch.read_blob(&entry.object, MAX_SCAN_BLOB_BYTES)? else {
+        return Ok(None);
+    };
+    if content.contains(&0) {
         return Ok(None);
     }
     let text = Arc::<str>::from(lexed_code_text(Path::new(&entry.path), &content));
@@ -1381,5 +1631,56 @@ mod tests {
         let gitlink = parse_ls_tree(b"160000 commit abc123 -\tsub\0");
         assert_eq!(gitlink.len(), 1);
         assert_eq!(gitlink[0].size, None);
+    }
+
+    #[test]
+    fn batch_reader_preserves_exact_blob_bytes() {
+        let mut response = io::Cursor::new(b"abc blob 5\na\0\xffb\n\n".to_vec());
+        let content = read_batch_blob(&mut response, "abc", 5)
+            .expect("valid batch response")
+            .expect("blob within limit");
+        assert_eq!(content, b"a\0\xffb\n");
+    }
+
+    #[test]
+    fn batch_reader_drains_oversize_blob_without_losing_alignment() {
+        let mut response = io::Cursor::new(b"abc blob 5\n12345\ndef blob 1\nx\n".to_vec());
+        assert_eq!(
+            read_batch_blob(&mut response, "abc", 4).expect("oversize response"),
+            None
+        );
+        assert_eq!(
+            read_batch_blob(&mut response, "def", 4).expect("next response"),
+            Some(b"x".to_vec())
+        );
+    }
+
+    #[test]
+    fn batch_reader_rejects_missing_truncated_and_malformed_responses() {
+        let cases: Vec<(&[u8], &str)> = vec![
+            (b"abc missing\n", "missing"),
+            (b"abc blob 4\nab", "truncated"),
+            (b"abc blob 1\nx!", "terminator"),
+            (b"def blob 1\nx\n", "does not match"),
+            (b"abc tree 1\nx\n", "unexpected type"),
+            (b"abc blob nope\n", "invalid blob size"),
+            (b"\xff\n", "not UTF-8"),
+        ];
+        for (response, expected) in cases {
+            let mut response = io::Cursor::new(response);
+            let error = read_batch_blob(&mut response, "abc", 16)
+                .expect_err("malformed response must fail")
+                .to_string();
+            assert!(
+                error.contains(expected),
+                "expected {expected:?} in error {error:?}"
+            );
+        }
+
+        let mut long_header = io::Cursor::new(vec![b'a'; MAX_BATCH_HEADER_BYTES + 1]);
+        let error = read_batch_blob(&mut long_header, "abc", 16)
+            .expect_err("unterminated long header must fail")
+            .to_string();
+        assert!(error.contains("too long"), "{error}");
     }
 }

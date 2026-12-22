@@ -1298,14 +1298,17 @@ array has `symbol` and one `outcome`:
   repo-path order, then ascending line order. The cited file is excluded from
   this fallback because its out-of-span matches are handled above;
 - `absent`: no code occurrence exists in any searched regular blob at that
-  commit. The repo-wide fallback reads each other regular blob at the commit
-  once, skipping binary blobs (those containing a NUL byte) and blobs larger
-  than 1 MiB; a symbol that exists only in a skipped blob is therefore reported
-  `absent`. Scanned blob bytes are dropped after lexing, and only a bounded
-  per-file lexed-text cache (32 MiB / 4096 entries) is retained across symbols
-  and claims. Cost is proportional to the number and size of eligible regular
-  blobs at the commit, so prefer snippet or same-file symbol claims on large
-  repositories.
+  commit. All unresolved symbols at the same resolved commit share one
+  path-sorted repo-wide pass, and all such passes reuse one persistent `git
+  cat-file --batch` process rather than starting a process per file. Each
+  eligible regular tree entry is read at most once per commit, skipping binary
+  blobs (those containing a NUL byte) and blobs larger than 1 MiB; a symbol
+  that exists only in a skipped blob is therefore reported `absent`. Scanned
+  blob bytes are dropped after lexing, and only a bounded per-file lexed-text
+  cache (32 MiB / 4096 entries) is retained across symbols and claims. Cost is
+  proportional to the number and size of eligible regular blobs at each commit
+  with unresolved symbols, so prefer snippet or same-file symbol claims on
+  large repositories.
 
 The claim is valid only when every symbol is `in_span`; otherwise its reason is
 `symbolMismatch` and `summary.by_reason.symbolMismatch` is incremented. Symbol

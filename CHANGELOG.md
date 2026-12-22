@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `verify-citations` repository-wide symbol fallback now collects all
+  unresolved symbols per resolved commit into one path-sorted scan and reads
+  blobs through a persistent `git cat-file --batch` process (issue #172).
+  Process count no longer grows with repository file count, repeated absent
+  symbols do not rescan a commit, and symbol outcomes and deterministic
+  file/line results are unchanged.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added
