@@ -16,6 +16,7 @@
 pub mod accuracy;
 pub mod adapters;
 pub mod app;
+pub mod brief;
 pub mod changes;
 pub mod cli;
 pub mod completeness;

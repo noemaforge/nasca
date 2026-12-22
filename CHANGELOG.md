@@ -28,14 +28,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--from`/`--to`/`--spec` is a usage error (exit `2`).
 - `nasca changes --profile port` port conformance gate (issue #139): strict
   fingerprint equality with `--allow-added`, `--allow-missing`,
-  `--skip-evidence`, version-pair-scoped `--accept-fingerprint-skew X:Y`, and a
-  reserved `--briefs DIR` hook; works in git and plain-files modes, reports
+  `--skip-evidence`, and version-pair-scoped `--accept-fingerprint-skew X:Y`;
+  works in git and plain-files modes, reports
   per-delta grades (`PORT-DRIFT`, `PORT-ADDED`, `PORT-MISSING`,
   `EVIDENCE-MISSING`, `FINGERPRINT-SKEW`), supports an optional
   `fingerprint.json` sidecar for skew testing, and uses distinct exit codes
   `3` (drift), `4` (missing evidence), and `5` (skew) with priority skew >
   evidence > drift while still printing the report. Standard profile output
   is unchanged.
+- `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR`
+  (issue #140): deterministic per-operation JSON and complete Markdown briefs
+  from re-verified workspace fragments, with revision pins, canonical pointers,
+  full cited snippets, exact fingerprint acceptance checklists, transitive
+  cycle-marked shared schemas, and optional per-operation probe steps.
+  `nasca changes --profile port --briefs DIR` now scopes comparison to the
+  manifest operations and their schema closure, reporting other operations as
+  non-failing `OUT-OF-SCOPE` records for staged ports.
+- Axum + FastAPI conformance fixture pair (issue #143) under
+  `examples/port-conformance/`, with committed OpenAPI/evidence artifacts,
+  recursive/shared schemas, request bodies, UUID formats, headers and security;
+  end-to-end tests cover the clean gate, planted drift classes, evidence
+  missing/skip behavior, real adapter discovery, and cycle-marked brief export.
+  The new `docs/porting.mdx` walkthrough links source, briefs, self-test, and
+  the staged gate.
 - `nasca verify-citations CLAIMS [--rev REF]` (issue #165): verify a JSON array
   of citations against committed git blobs without a spec, adapter, or
   `.nasca/` workspace. Paths are confined to repo-root-relative git tree

@@ -1,0 +1,191 @@
+{
+  "openapi": "3.1.0",
+  "format_version": "1.1",
+  "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
+  "elements": {
+    "/components/securitySchemes/bearerAuth": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 23,
+        "end_line": 23
+      }
+    },
+    "/components/schemas/Error": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 18,
+        "end_line": 18
+      }
+    },
+    "/components/schemas/Error/properties/detail": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 19,
+        "end_line": 19
+      }
+    },
+    "/components/schemas/Node": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 8,
+        "end_line": 8
+      }
+    },
+    "/components/schemas/Node/properties/children": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 11,
+        "end_line": 11
+      }
+    },
+    "/components/schemas/Node/properties/children/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 11,
+        "end_line": 11
+      }
+    },
+    "/components/schemas/Node/properties/id": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 9,
+        "end_line": 9
+      }
+    },
+    "/components/schemas/Node/properties/label": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 10,
+        "end_line": 10
+      }
+    },
+    "/components/schemas/NodeList": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 14,
+        "end_line": 14
+      }
+    },
+    "/components/schemas/NodeList/properties/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 15,
+        "end_line": 15
+      }
+    },
+    "/components/schemas/NodeList/properties/items/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "main.py",
+        "start_line": 15,
+        "end_line": 15
+      }
+    },
+    "/paths/GET ~1nodes": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 26,
+        "end_line": 26
+      }
+    },
+    "/paths/GET ~1nodes/responses/200": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 28,
+        "end_line": 28
+      }
+    },
+    "/paths/GET ~1nodes~1{id}": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 38,
+        "end_line": 38
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/parameters/0": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 39,
+        "end_line": 39
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/200": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 40,
+        "end_line": 40
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/401": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 38,
+        "end_line": 38
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/404": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 38,
+        "end_line": 38
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/security": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 23,
+        "end_line": 23
+      }
+    },
+    "/paths/POST ~1nodes": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 31,
+        "end_line": 31
+      }
+    },
+    "/paths/POST ~1nodes/requestBody": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 32,
+        "end_line": 32
+      }
+    },
+    "/paths/POST ~1nodes/responses/201": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 31,
+        "end_line": 31
+      }
+    },
+    "/paths/POST ~1nodes/responses/201/headers/X-Request-Id": {
+      "evidence": "cited",
+      "citation": {
+        "file": "main.py",
+        "start_line": 33,
+        "end_line": 33
+      }
+    }
+  }
+}

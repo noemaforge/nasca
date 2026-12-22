@@ -1,0 +1,100 @@
+openapi: "3.1.0"
+info:
+  title: "Port conformance"
+  version: "1.0.0"
+  description: "FastAPI faithful port"
+paths:
+  /nodes:
+    get:
+      operationId: "listNodes"
+      responses:
+        "200":
+          description: "Node list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeList"
+    post:
+      operationId: "createNode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Node"
+      responses:
+        "201":
+          description: "Created node"
+          headers:
+            X-Request-Id:
+              schema:
+                type: "string"
+                format: "uuid"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+  /nodes/{id}:
+    get:
+      operationId: "getNode"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+            format: "uuid"
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: "Node"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "Missing node"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: "http"
+      scheme: "bearer"
+  schemas:
+    Error:
+      type: "object"
+      required: ["detail"]
+      properties:
+        detail:
+          type: "string"
+    Node:
+      type: "object"
+      required: ["id", "label", "children"]
+      properties:
+        id:
+          type: "string"
+          format: "uuid"
+        label:
+          type: "string"
+        children:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Node"
+    NodeList:
+      type: "object"
+      required: ["items"]
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Node"

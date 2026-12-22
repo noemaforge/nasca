@@ -55,6 +55,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::adapters::canonical_route_path;
@@ -72,6 +73,32 @@ pub const DEFAULT_PROBE_BASE_URL: &str = "http://127.0.0.1:8080";
 /// Default probe plan filename, relative to the repository root.
 pub const DEFAULT_PROBE_PLAN_FILENAME: &str = "nasca.probe.toml";
 
+/// One structured probe step retained for per-operation port briefs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedProbeStep {
+    /// Stable step name.
+    pub name: String,
+    /// Canonical HTTP method.
+    pub method: String,
+    /// Original operation path before placeholder substitution.
+    pub operation_path: String,
+    /// Request path with chained `{{variable}}` placeholders.
+    pub path: String,
+    /// Placeholder JSON request body, when the operation has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<JsonValue>,
+    /// Accepted success statuses.
+    pub expect_status: Vec<u16>,
+    /// Response JSON-path save hints.
+    pub save: BTreeMap<String, String>,
+    /// Whether the step is active (uncommented) in the generated plan.
+    pub active: bool,
+    /// Review/TODO comments attached to the step.
+    pub comments: Vec<String>,
+    /// Exact TOML fragment for this step, including comments.
+    pub toml: String,
+}
+
 /// Result of generating a probe plan skeleton.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedProbePlan {
@@ -81,6 +108,8 @@ pub struct GeneratedProbePlan {
     pub base_url: String,
     /// Total emitted steps (ready + commented).
     pub steps: usize,
+    /// Structured steps in execution order, including commented steps.
+    pub probe_steps: Vec<GeneratedProbeStep>,
     /// Steps emitted uncommented.
     pub ready_steps: usize,
     /// Steps emitted commented out.
@@ -371,6 +400,24 @@ pub fn generate_probe_plan_with_base_url(
     }
 
     let order = topological_order(&provider_edges, &rendered_steps);
+    let probe_steps = order
+        .iter()
+        .map(|idx| {
+            let step = &rendered_steps[*idx];
+            GeneratedProbeStep {
+                name: step.name.clone(),
+                method: step.method.clone(),
+                operation_path: ops[*idx].route.path.clone(),
+                path: step.path.clone(),
+                json: step.json.clone(),
+                expect_status: step.expect_status.clone(),
+                save: step.save.clone(),
+                active: step.active,
+                comments: step.comments.clone(),
+                toml: render_step(step),
+            }
+        })
+        .collect();
 
     let mut document = String::new();
     document.push_str(
@@ -402,6 +449,7 @@ pub fn generate_probe_plan_with_base_url(
         toml: document,
         base_url: base_url.to_owned(),
         steps: rendered_steps.len(),
+        probe_steps,
         ready_steps,
         commented_steps,
         auth_configured: auth.is_some(),

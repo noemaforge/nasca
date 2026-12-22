@@ -62,3 +62,11 @@ read_digest = "v1:sha256:0b5b7c6b4edaac8b7609761b9983d6a6e0908173930450b2dc79b38
 rust = [
   "src/core/probe.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Brief.lean"
+read_against = "8f60a586cd22"
+read_digest = "v1:sha256:a1254030ded84508437f2e70d5a2b2a791461b984a15e37bdc90804f2ef268b3"
+rust = [
+  "src/core/brief.rs",
+]

@@ -56,6 +56,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::{App, AppError, AssembleOptions};
+use crate::brief::{BriefManifest, operation_schema_closure};
+use crate::core::brief::manifest_contains;
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint,
@@ -158,6 +160,8 @@ pub enum PortGrade {
     EvidenceMissing,
     /// Fingerprint versions differ between sides.
     FingerprintSkew,
+    /// Operation excluded by a port brief manifest scope.
+    OutOfScope,
 }
 
 impl PortGrade {
@@ -170,6 +174,7 @@ impl PortGrade {
             Self::PortMissing => "PORT-MISSING",
             Self::EvidenceMissing => "EVIDENCE-MISSING",
             Self::FingerprintSkew => "FINGERPRINT-SKEW",
+            Self::OutOfScope => "OUT-OF-SCOPE",
         }
     }
 }
@@ -275,7 +280,7 @@ pub struct ChangesOptions {
     pub skip_evidence: bool,
     /// Port profile: accept one exact fingerprint version pair (X:Y).
     pub accept_fingerprint_skew: Option<FingerprintSkew>,
-    /// Port brief bundle directory hook (issue #140, next phase).
+    /// Port brief bundle whose manifest operation list scopes the gate.
     pub briefs: Option<PathBuf>,
 }
 
@@ -365,7 +370,7 @@ impl ChangesOptions {
         self
     }
 
-    /// Reserve the brief bundle directory hook for issue #140.
+    /// Scope the port gate to a brief bundle's manifest operations.
     #[must_use]
     pub fn with_briefs(mut self, briefs: impl Into<PathBuf>) -> Self {
         self.briefs = Some(briefs.into());
@@ -452,8 +457,13 @@ pub enum ChangesError {
         /// Parser message.
         message: String,
     },
-    /// `--briefs` is reserved for issue #140 and not implemented yet.
-    BriefsUnsupported,
+    /// A port brief manifest is missing or invalid.
+    Briefs {
+        /// Manifest path.
+        path: PathBuf,
+        /// Validation or read failure.
+        message: String,
+    },
 }
 
 impl ChangesError {
@@ -473,7 +483,7 @@ impl ChangesError {
             Self::PlainOptions { .. } => "invalid_arguments",
             Self::FileIo { .. } => "io_error",
             Self::Fingerprint { .. } => "fingerprint_error",
-            Self::BriefsUnsupported => "briefs_unsupported",
+            Self::Briefs { .. } => "invalid_briefs",
         }
     }
 }
@@ -513,10 +523,13 @@ impl fmt::Display for ChangesError {
             Self::Fingerprint { source, message } => {
                 write!(f, "invalid fingerprint sidecar at {source}: {message}")
             }
-            Self::BriefsUnsupported => write!(
-                f,
-                "--briefs is reserved for the port brief bundle workflow (issue #140) and is not implemented yet"
-            ),
+            Self::Briefs { path, message } => {
+                write!(
+                    f,
+                    "invalid port brief manifest at {}: {message}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -536,7 +549,7 @@ impl std::error::Error for ChangesError {
             | Self::PlainOptions { .. }
             | Self::FileIo { .. }
             | Self::Fingerprint { .. }
-            | Self::BriefsUnsupported => None,
+            | Self::Briefs { .. } => None,
         }
     }
 }
@@ -936,6 +949,15 @@ pub struct PortGateSummary {
     /// Winning failure class when the gate failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_class: Option<PortFailureClass>,
+    /// Brief bundle directory supplying the operation scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefs: Option<String>,
+    /// Number of manifest operations compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_operations: Option<usize>,
+    /// Operations excluded from fingerprint comparison by the manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub out_of_scope_operations: Vec<String>,
 }
 
 /// The full contract change report.
@@ -1205,8 +1227,13 @@ fn short_commit(commit: &str) -> &str {
 /// Plain-files mode (`--spec-a`/`--spec-b`) ignores `repo_root` and never runs
 /// git or creates scratch worktrees; git mode compares committed revisions.
 pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, ChangesError> {
-    if options.briefs.is_some() {
-        return Err(ChangesError::BriefsUnsupported);
+    if options.profile == ChangeProfile::Standard
+        && let Some(dir) = &options.briefs
+    {
+        return Err(ChangesError::Briefs {
+            path: dir.join("manifest.json"),
+            message: "--briefs requires --profile port".to_owned(),
+        });
     }
     if options.is_plain() {
         return run_plain(options);
@@ -1451,14 +1478,63 @@ fn build_port_report(
 ) -> Result<ChangeReport, ChangesError> {
     let from_view = SpecView::new(&from_side.spec);
     let to_view = SpecView::new(&to_side.spec);
-    let from_fingerprint = from_side
+    let mut from_fingerprint = from_side
         .fingerprint
         .clone()
         .unwrap_or_else(|| fingerprint(&from_side.spec));
-    let to_fingerprint = to_side
+    let mut to_fingerprint = to_side
         .fingerprint
         .clone()
         .unwrap_or_else(|| fingerprint(&to_side.spec));
+    let mut brief_manifest = None;
+    let mut out_of_scope_operations = Vec::new();
+    if let Some(dir) = &options.briefs {
+        let manifest = BriefManifest::read(dir).map_err(|err| match err {
+            crate::brief::BriefError::Manifest { path, message } => {
+                ChangesError::Briefs { path, message }
+            }
+            other => ChangesError::Briefs {
+                path: dir.join("manifest.json"),
+                message: other.to_string(),
+            },
+        })?;
+        if from_fingerprint.fingerprint != manifest.fingerprint_version {
+            return Err(ChangesError::Briefs {
+                path: dir.join("manifest.json"),
+                message: format!(
+                    "manifest fingerprint version {} does not match the original side version {}",
+                    manifest.fingerprint_version, from_fingerprint.fingerprint
+                ),
+            });
+        }
+        let scope: BTreeSet<(String, String)> = manifest
+            .operations
+            .iter()
+            .map(|operation| (operation.method.clone(), operation.path.clone()))
+            .collect();
+        out_of_scope_operations = from_fingerprint
+            .operations
+            .iter()
+            .chain(&to_fingerprint.operations)
+            .filter(|operation| {
+                !manifest_contains(&scope, &(operation.method.clone(), operation.path.clone()))
+            })
+            .map(|operation| (operation.method.clone(), operation.path.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut schema_scope = BTreeSet::new();
+        for document in [&from_fingerprint, &to_fingerprint] {
+            for operation in &document.operations {
+                if manifest_contains(&scope, &(operation.method.clone(), operation.path.clone())) {
+                    schema_scope.extend(operation_schema_closure(document, operation));
+                }
+            }
+        }
+        from_fingerprint = scoped_fingerprint(&from_fingerprint, &scope, &schema_scope);
+        to_fingerprint = scoped_fingerprint(&to_fingerprint, &scope, &schema_scope);
+        brief_manifest = Some(manifest);
+    }
 
     let mut changes: Vec<Change> = Vec::new();
     let mut added = 0usize;
@@ -1506,6 +1582,19 @@ fn build_port_report(
         }
         change.skip_before = delta.class == FingerprintDeltaClass::Added;
         change.skip_after = delta.class == FingerprintDeltaClass::Missing;
+        changes.push(change);
+    }
+    for (method, path) in &out_of_scope_operations {
+        let mut change = Change::new(
+            "operation_out_of_scope",
+            Severity::Review,
+            route_pointer(method, path),
+        )
+        .with_grade(PortGrade::OutOfScope)
+        .with_operation(method, path)
+        .with_detail("excluded by the port brief manifest operation scope");
+        change.skip_before = true;
+        change.skip_after = true;
         changes.push(change);
     }
 
@@ -1641,6 +1730,17 @@ fn build_port_report(
         from_fingerprint: Some(from_fingerprint.fingerprint),
         to_fingerprint: Some(to_fingerprint.fingerprint),
         failure_class,
+        briefs: options
+            .briefs
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        scope_operations: brief_manifest
+            .as_ref()
+            .map(|manifest| manifest.operations.len()),
+        out_of_scope_operations: out_of_scope_operations
+            .iter()
+            .map(|(method, path)| format!("{method} {path}"))
+            .collect(),
     };
 
     let mut report = ChangeReport {
@@ -1667,6 +1767,33 @@ fn build_port_report(
     };
     report.finalize();
     Ok(report)
+}
+
+fn scoped_fingerprint(
+    document: &FingerprintDocument,
+    operations: &BTreeSet<(String, String)>,
+    schemas: &BTreeSet<String>,
+) -> FingerprintDocument {
+    FingerprintDocument {
+        fingerprint: document.fingerprint,
+        operations: document
+            .operations
+            .iter()
+            .filter(|operation| {
+                manifest_contains(
+                    operations,
+                    &(operation.method.clone(), operation.path.clone()),
+                )
+            })
+            .cloned()
+            .collect(),
+        schemas: document
+            .schemas
+            .iter()
+            .filter(|(name, _)| schemas.contains(*name))
+            .map(|(name, schema)| (name.clone(), schema.clone()))
+            .collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -155,6 +155,8 @@ pub enum Command {
     Demo(DemoArgs),
     /// Diagnose repository, workspace, and integration readiness.
     Doctor(DoctorArgs),
+    /// Generate per-operation artifacts for a cross-language port.
+    Port(PortArgs),
     /// Execute a live probe plan, upgrade cited→observed, and enqueue mismatches.
     Probe(ProbeArgs),
     /// Serve the Nasca MCP tools and nasca_spec_repo prompt over stdio (newline-delimited JSON-RPC 2.0).
@@ -399,10 +401,41 @@ pub struct ChangesArgs {
     )]
     pub accept_fingerprint_skew: Option<crate::changes::FingerprintSkew>,
 
-    /// Port brief bundle directory hook (issue #140; reserved, not
-    /// implemented in this phase).
+    /// Port brief bundle whose manifest operation list scopes the gate.
     #[arg(long = "briefs", value_name = "DIR")]
     pub briefs: Option<PathBuf>,
+}
+
+/// Arguments for `nasca port`.
+#[derive(Debug, Args)]
+pub struct PortArgs {
+    /// Port artifact command.
+    #[command(subcommand)]
+    pub command: PortCommand,
+}
+
+/// Supported `nasca port` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PortCommand {
+    /// Generate deterministic JSON + Markdown operation briefs.
+    Brief(PortBriefArgs),
+}
+
+/// Arguments for `nasca port brief`.
+#[derive(Debug, Args)]
+pub struct PortBriefArgs {
+    /// Select an operation by operationId, `METHOD /path`, canonical pointer,
+    /// or slug. Repeatable; the default selects every operation.
+    #[arg(long = "operation", value_name = "SELECTOR")]
+    pub operations: Vec<String>,
+
+    /// Embed the generated probe step for each selected operation.
+    #[arg(long = "probe-steps")]
+    pub probe_steps: bool,
+
+    /// New or empty output directory for the port brief bundle.
+    #[arg(long = "out", value_name = "DIR", required = true)]
+    pub out: PathBuf,
 }
 
 /// Task-kind filter accepted by `nasca next --kind`.
@@ -1152,22 +1185,16 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         Command::Changes(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
             let profile: crate::changes::ChangeProfile = args.profile.into();
-            if args.briefs.is_some() {
-                return Err(CliError::with_exit_code(
-                    "briefs_unsupported",
-                    "--briefs is reserved for the port brief bundle workflow (issue #140) and is not implemented yet",
-                    2,
-                ));
-            }
             if profile == crate::changes::ChangeProfile::Standard
                 && (args.allow_added
                     || args.allow_missing
                     || args.skip_evidence
-                    || args.accept_fingerprint_skew.is_some())
+                    || args.accept_fingerprint_skew.is_some()
+                    || args.briefs.is_some())
             {
                 return Err(CliError::with_exit_code(
                     "usage_error",
-                    "--allow-added, --allow-missing, --skip-evidence, and --accept-fingerprint-skew require --profile port",
+                    "--allow-added, --allow-missing, --skip-evidence, --accept-fingerprint-skew, and --briefs require --profile port",
                     2,
                 ));
             }
@@ -1197,6 +1224,9 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 .with_skip_evidence(args.skip_evidence);
             if let Some(skew) = args.accept_fingerprint_skew {
                 options = options.with_accept_fingerprint_skew(skew);
+            }
+            if let Some(briefs) = args.briefs {
+                options = options.with_briefs(briefs);
             }
             let report = crate::changes::run(&repo, &options)
                 .map_err(|err| CliError::new(err.code(), err.to_string()))?;
@@ -1561,6 +1591,38 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
             if report.has_failures() {
                 return Ok(1);
+            }
+        }
+        Command::Port(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            match args.command {
+                PortCommand::Brief(args) => {
+                    let out = if args.out.is_absolute() {
+                        args.out
+                    } else {
+                        repo.join(args.out)
+                    };
+                    let options = crate::brief::BriefOptions {
+                        out,
+                        operations: args.operations,
+                        probe_steps: args.probe_steps,
+                    };
+                    let result = crate::brief::run(&repo, &options).map_err(|err| match err {
+                        crate::brief::BriefError::App(err) => CliError::from(err),
+                        other => CliError::new(other.code(), other.to_string()),
+                    })?;
+                    if json {
+                        print_json(&result)?;
+                    } else {
+                        write_stdout(&format!(
+                            "wrote {} files for {} operation(s) to {}\nshared schemas: {}\n",
+                            result.files,
+                            result.manifest.operations.len(),
+                            result.out_dir.display(),
+                            result.shared_schemas
+                        ))?;
+                    }
+                }
             }
         }
         Command::Probe(args) => {

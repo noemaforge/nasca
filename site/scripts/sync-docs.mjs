@@ -28,6 +28,7 @@ const pages = [
   'adapters.mdx',
   'framework-support.mdx',
   'probing.mdx',
+  'porting.mdx',
   'cli-and-mcp.mdx',
   'nasca-hearts-lean.mdx',
   'trust-model.mdx',

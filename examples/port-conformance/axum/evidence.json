@@ -1,0 +1,191 @@
+{
+  "openapi": "3.1.0",
+  "format_version": "1.1",
+  "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
+  "elements": {
+    "/components/securitySchemes/bearerAuth": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 41,
+        "end_line": 41
+      }
+    },
+    "/components/schemas/Error": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 18,
+        "end_line": 18
+      }
+    },
+    "/components/schemas/Error/properties/detail": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 19,
+        "end_line": 19
+      }
+    },
+    "/components/schemas/Node": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 6,
+        "end_line": 6
+      }
+    },
+    "/components/schemas/Node/properties/children": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 9,
+        "end_line": 9
+      }
+    },
+    "/components/schemas/Node/properties/children/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 9,
+        "end_line": 9
+      }
+    },
+    "/components/schemas/Node/properties/id": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 7,
+        "end_line": 7
+      }
+    },
+    "/components/schemas/Node/properties/label": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 8,
+        "end_line": 8
+      }
+    },
+    "/components/schemas/NodeList": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 13,
+        "end_line": 13
+      }
+    },
+    "/components/schemas/NodeList/properties/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 14,
+        "end_line": 14
+      }
+    },
+    "/components/schemas/NodeList/properties/items/items": {
+      "evidence": "static",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 14,
+        "end_line": 14
+      }
+    },
+    "/paths/GET ~1nodes": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 24,
+        "end_line": 24
+      }
+    },
+    "/paths/GET ~1nodes/responses/200": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 29,
+        "end_line": 29
+      }
+    },
+    "/paths/GET ~1nodes~1{id}": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 25,
+        "end_line": 25
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/parameters/0": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 40,
+        "end_line": 40
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/200": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 44,
+        "end_line": 44
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/401": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 42,
+        "end_line": 42
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/responses/404": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 43,
+        "end_line": 43
+      }
+    },
+    "/paths/GET ~1nodes~1{id}/security": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 41,
+        "end_line": 41
+      }
+    },
+    "/paths/POST ~1nodes": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 24,
+        "end_line": 24
+      }
+    },
+    "/paths/POST ~1nodes/requestBody": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 32,
+        "end_line": 32
+      }
+    },
+    "/paths/POST ~1nodes/responses/201": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 37,
+        "end_line": 37
+      }
+    },
+    "/paths/POST ~1nodes/responses/201/headers/X-Request-Id": {
+      "evidence": "cited",
+      "citation": {
+        "file": "src/main.rs",
+        "start_line": 33,
+        "end_line": 33
+      }
+    }
+  }
+}

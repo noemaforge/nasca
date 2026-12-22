@@ -1,0 +1,1387 @@
+//! Deterministic per-operation porting briefs (issue #140).
+//!
+//! The workspace is re-verified through [`crate::app::App`], and the effective
+//! kept-pointer-pruned fragments are emitted in memory. Brief generation never
+//! reads a previously emitted `openapi.yaml` and never mutates the workspace.
+//! JSON is the source of truth; Markdown is a complete projection of each
+//! operation's JSON value.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
+use crate::core::brief::{acceptance_checklist, reference_closure};
+use crate::core::fragment::{Citation, SchemaFragment};
+use crate::fingerprint::{
+    FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
+    ResponseFingerprint, SchemaShape, fingerprint,
+};
+use crate::io::openapi_emit::PointerEvidence;
+use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
+use crate::io::probe_plan::{GeneratedProbeStep, generate_probe_plan};
+use crate::io::probe_runner::ProbeError;
+use crate::io::sha256::sha256_hex;
+
+/// Port brief bundle format version.
+pub const BRIEF_VERSION: u32 = 1;
+
+/// Naming rule repeated in every operation brief.
+pub const NAMING_MANDATE: &str = "Preserve operationIds, schema names, and path spellings exactly. A rename is a remove+add under the port gate and requires explicit allowances.";
+
+const SCHEMA_REF_PREFIX: &str = "#/components/schemas/";
+
+/// Revision against which a brief bundle was generated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionPin {
+    /// Git commit, or an empty string outside a git repository.
+    pub commit: String,
+    /// SHA-256 of the canonical in-memory OpenAPI YAML.
+    pub spec_sha256: String,
+    /// Nasca crate version.
+    pub nasca_version: String,
+    /// Structural fingerprint version.
+    pub fingerprint_version: u32,
+}
+
+/// One operation entry in `manifest.json`; this list is the port gate scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestOperation {
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Exact OpenAPI path spelling.
+    pub path: String,
+    /// `operationId`, when the contract declares one.
+    pub operation_id: Option<String>,
+    /// Deterministic filename stem.
+    pub slug: String,
+    /// Canonical operation pointer.
+    pub pointer: String,
+}
+
+impl ManifestOperation {
+    /// `METHOD /path` identity used by the gate.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{} {}", self.method, self.path)
+    }
+}
+
+/// Versioned port brief manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefManifest {
+    /// Brief bundle format version.
+    pub brief_version: u32,
+    /// Structural fingerprint version expected by the gate.
+    pub fingerprint_version: u32,
+    /// Nasca version that generated the bundle.
+    pub nasca_version: String,
+    /// Source revision commit.
+    pub commit: String,
+    /// SHA-256 of the source contract's canonical YAML.
+    pub spec_sha256: String,
+    /// Selected operations in deterministic `(method, path)` order.
+    pub operations: Vec<ManifestOperation>,
+}
+
+impl BriefManifest {
+    /// Read and validate a bundle manifest for `--briefs` gate scoping.
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear error for a missing/malformed manifest, unsupported
+    /// versions, duplicate or unsorted operations, and inconsistent slugs or
+    /// pointers.
+    pub fn read(dir: &Path) -> Result<Self, BriefError> {
+        let path = dir.join("manifest.json");
+        let bytes = fs::read(&path).map_err(|err| BriefError::Manifest {
+            path: path.clone(),
+            message: err.to_string(),
+        })?;
+        let manifest: Self =
+            serde_json::from_slice(&bytes).map_err(|err| BriefError::Manifest {
+                path: path.clone(),
+                message: err.to_string(),
+            })?;
+        manifest.validate(&path)?;
+        Ok(manifest)
+    }
+
+    /// Validate the manifest invariants relied on by the gate.
+    pub fn validate(&self, path: &Path) -> Result<(), BriefError> {
+        let invalid = |message: String| BriefError::Manifest {
+            path: path.to_path_buf(),
+            message,
+        };
+        if self.brief_version != BRIEF_VERSION {
+            return Err(invalid(format!(
+                "unsupported brief version {}; expected {BRIEF_VERSION}",
+                self.brief_version
+            )));
+        }
+        if self.fingerprint_version != FINGERPRINT_VERSION {
+            return Err(invalid(format!(
+                "unsupported fingerprint version {}; expected {FINGERPRINT_VERSION}",
+                self.fingerprint_version
+            )));
+        }
+        if self.nasca_version.trim().is_empty() {
+            return Err(invalid("nasca_version must not be empty".to_owned()));
+        }
+        if self.spec_sha256.len() != 64
+            || !self
+                .spec_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(invalid(
+                "spec_sha256 must be a 64-character hexadecimal digest".to_owned(),
+            ));
+        }
+        if self.operations.is_empty() {
+            return Err(invalid("operation scope must not be empty".to_owned()));
+        }
+        let mut previous: Option<(String, String)> = None;
+        let mut slugs = BTreeSet::new();
+        for operation in &self.operations {
+            let identity = (operation.method.clone(), operation.path.clone());
+            if previous
+                .as_ref()
+                .is_some_and(|previous| *previous >= identity)
+            {
+                return Err(invalid(
+                    "operations must be unique and sorted by method then path".to_owned(),
+                ));
+            }
+            if operation.method.is_empty()
+                || operation.method != operation.method.to_ascii_uppercase()
+                || !operation.path.starts_with('/')
+            {
+                return Err(invalid(format!(
+                    "invalid operation identity `{} {}`",
+                    operation.method, operation.path
+                )));
+            }
+            let expected_pointer = route_pointer(&operation.method, &operation.path);
+            if operation.pointer != expected_pointer {
+                return Err(invalid(format!(
+                    "operation {} has pointer {:?}; expected {expected_pointer:?}",
+                    operation.key(),
+                    operation.pointer
+                )));
+            }
+            if operation.slug.is_empty()
+                || !operation
+                    .slug
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                || !slugs.insert(operation.slug.clone())
+            {
+                return Err(invalid(format!(
+                    "operation {} has an empty, invalid, or duplicate slug",
+                    operation.key()
+                )));
+            }
+            previous = Some(identity);
+        }
+        Ok(())
+    }
+}
+
+/// Verified source excerpt attached to one structural brief element.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefSource {
+    /// Evidence grade (`static`, `cited`, `observed:N`, ...).
+    pub evidence: String,
+    /// Display citation (`file:line` or `file:start-end`).
+    pub citation: String,
+    /// Repository-relative source file.
+    pub file: String,
+    /// First cited line (1-based).
+    pub start_line: u32,
+    /// Last cited line (inclusive).
+    pub end_line: u32,
+    /// Verbatim comment-stripped source snippet from the verified evidence.
+    pub snippet: String,
+}
+
+impl BriefSource {
+    fn from_evidence(pointer: &str, evidence: &PointerEvidence) -> Result<Self, BriefError> {
+        let citation = evidence
+            .citation
+            .as_ref()
+            .ok_or_else(|| BriefError::MissingSource {
+                pointer: pointer.to_owned(),
+                reason: "verified evidence has no citation".to_owned(),
+            })?;
+        validate_source_span(pointer, citation)?;
+        Ok(Self {
+            evidence: evidence.evidence.as_str().to_owned(),
+            citation: display_citation(citation),
+            file: citation.file.clone(),
+            start_line: citation.start_line,
+            end_line: citation.end_line,
+            snippet: citation.snippet.clone(),
+        })
+    }
+}
+
+fn validate_source_span(pointer: &str, citation: &Citation) -> Result<(), BriefError> {
+    if citation.start_line == 0
+        || citation.end_line < citation.start_line
+        || citation.end_line - citation.start_line > 15
+        || citation.snippet.is_empty()
+    {
+        return Err(BriefError::MissingSource {
+            pointer: pointer.to_owned(),
+            reason: "citation must have a non-empty snippet and a valid span of at most 16 lines"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn display_citation(citation: &Citation) -> String {
+    if citation.start_line == citation.end_line {
+        format!("{}:{}", citation.file, citation.start_line)
+    } else {
+        format!(
+            "{}:{}-{}",
+            citation.file, citation.start_line, citation.end_line
+        )
+    }
+}
+
+/// One structural value and its verified source excerpt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefElement {
+    /// Canonical Nasca RFC 6901 pointer.
+    pub pointer: String,
+    /// Contract value at this element.
+    pub value: Value,
+    /// Verified evidence and source excerpt.
+    pub source: BriefSource,
+}
+
+/// A cycle edge retained as a named-component reference, never inlined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleMarker {
+    /// Canonical pointer of the `$ref` keyword.
+    pub pointer: String,
+    /// Full local reference spelling.
+    pub reference: String,
+    /// Named component target.
+    pub target: String,
+}
+
+type CycleMarkers = BTreeMap<String, Vec<CycleMarker>>;
+
+/// One shared schema in the transitive closure of the selected operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSchemaBrief {
+    /// Brief format version.
+    pub brief_version: u32,
+    /// Original component name (renaming is structural).
+    pub name: String,
+    /// Canonical component pointer.
+    pub pointer: String,
+    /// Source revision pin.
+    pub revision: RevisionPin,
+    /// Original schema value; references remain named.
+    pub schema: Value,
+    /// Backedges that close a reference cycle.
+    pub cycle_markers: Vec<CycleMarker>,
+    /// Schema/property/item values with verified source excerpts.
+    pub elements: Vec<BriefElement>,
+}
+
+/// Complete JSON source of truth for one operation brief.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationBrief {
+    /// Brief format version.
+    pub brief_version: u32,
+    /// Deterministic filename stem.
+    pub slug: String,
+    /// Source revision pin.
+    pub revision: RevisionPin,
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Exact path spelling.
+    pub path: String,
+    /// `operationId`, or null when absent.
+    pub operation_id: Option<String>,
+    /// Canonical operation pointer.
+    pub pointer: String,
+    /// Naming rule enforced by the gate.
+    pub naming_mandate: String,
+    /// Parameters in fingerprint order.
+    pub parameters: Vec<crate::fingerprint::ParameterFingerprint>,
+    /// Request body and its content schemas.
+    pub request_body: Option<RequestBodyFingerprint>,
+    /// Response statuses, headers, and content schemas.
+    pub responses: Vec<ResponseFingerprint>,
+    /// Explicit sorted status list for quick scanning.
+    pub statuses: Vec<String>,
+    /// Sorted request/response media types.
+    pub content_types: Vec<String>,
+    /// Effective security requirements.
+    pub security: Vec<BTreeMap<String, Vec<String>>>,
+    /// Shared schema files required by this operation.
+    pub shared_schemas: Vec<String>,
+    /// Exact per-operation fingerprint enforced by the gate.
+    pub acceptance_checklist: OperationFingerprint,
+    /// Prose fields intentionally excluded from the gate.
+    pub prose_fields: Vec<String>,
+    /// Structural elements with canonical pointers and verified excerpts.
+    pub elements: Vec<BriefElement>,
+    /// Optional per-operation probe steps, including commented steps.
+    pub probe_steps: Vec<GeneratedProbeStep>,
+}
+
+impl OperationBrief {
+    /// Render every top-level JSON field (and recursively every nested field)
+    /// into Markdown from the same serialized data.
+    #[must_use]
+    pub fn render_markdown(&self) -> String {
+        let value = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut out = format!("# Port brief: {} {}\n\n", self.method, self.path);
+        out.push_str(NAMING_MANDATE);
+        out.push_str("\n\nJSON is the source of truth. Each section below is rendered from the corresponding field in this operation's JSON brief.\n");
+        if let Some(fields) = value.as_object() {
+            for (name, value) in fields {
+                out.push_str(&format!("\n## `{name}`\n\n"));
+                let json =
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_owned());
+                let fence = code_fence(&json);
+                out.push_str(&format!("{fence}json\n{json}\n{fence}\n"));
+            }
+        }
+        out
+    }
+}
+
+fn code_fence(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    "`".repeat(3.max(longest + 1))
+}
+
+/// In-memory deterministic bundle before file output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefBundle {
+    /// Manifest and gate scope.
+    pub manifest: BriefManifest,
+    /// Selected operation briefs.
+    pub operations: Vec<OperationBrief>,
+    /// Union of selected operations' shared schema closure.
+    pub shared_schemas: BTreeMap<String, SharedSchemaBrief>,
+}
+
+impl BriefBundle {
+    /// Return every output path and exact bytes, sorted by relative path.
+    #[must_use]
+    pub fn files(&self) -> BTreeMap<String, String> {
+        let mut files = BTreeMap::new();
+        files.insert("manifest.json".to_owned(), canonical_json(&self.manifest));
+        for operation in &self.operations {
+            files.insert(
+                format!("operations/{}.json", operation.slug),
+                canonical_json(operation),
+            );
+            files.insert(
+                format!("operations/{}.md", operation.slug),
+                operation.render_markdown(),
+            );
+        }
+        for (name, schema) in &self.shared_schemas {
+            files.insert(
+                format!("shared/schemas/{}.json", schema_file_stem(name)),
+                canonical_json(schema),
+            );
+        }
+        files
+    }
+
+    /// Write the bundle to a new or empty directory.
+    pub fn write_to(&self, out: &Path) -> Result<(), BriefError> {
+        if out.exists() {
+            if !out.is_dir() {
+                return Err(BriefError::Output {
+                    path: out.to_path_buf(),
+                    message: "output exists and is not a directory".to_owned(),
+                });
+            }
+            if fs::read_dir(out).map_err(BriefError::Io)?.next().is_some() {
+                return Err(BriefError::Output {
+                    path: out.to_path_buf(),
+                    message: "output directory must be empty so stale briefs cannot survive a new selection"
+                        .to_owned(),
+                });
+            }
+        }
+        for (relative, contents) in self.files() {
+            let path = out.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(BriefError::Io)?;
+            }
+            fs::write(&path, contents).map_err(BriefError::Io)?;
+        }
+        Ok(())
+    }
+}
+
+fn schema_file_stem(name: &str) -> String {
+    let ordinary = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
+    if ordinary {
+        return name.to_owned();
+    }
+    let special_dots = name == "." || name == "..";
+    let mut out = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'-')
+            || (byte == b'.' && !special_dots)
+        {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    if out.is_empty() {
+        "%00".to_owned()
+    } else {
+        out
+    }
+}
+
+fn canonical_json<T: Serialize>(value: &T) -> String {
+    let mut json = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_owned());
+    json.push('\n');
+    json
+}
+
+/// Options for `nasca port brief`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefOptions {
+    /// Output bundle directory.
+    pub out: PathBuf,
+    /// OperationId, `METHOD /path`, canonical pointer, or slug selectors.
+    pub operations: Vec<String>,
+    /// Embed generated per-operation probe steps.
+    pub probe_steps: bool,
+}
+
+/// Successful brief generation summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefResult {
+    /// Bundle root.
+    pub out_dir: PathBuf,
+    /// Generated manifest (including exact gate scope).
+    pub manifest: BriefManifest,
+    /// Number of shared schema files.
+    pub shared_schemas: usize,
+    /// Total files written.
+    pub files: usize,
+}
+
+/// Brief generation or manifest validation failure.
+#[derive(Debug)]
+pub enum BriefError {
+    /// Workspace/application failure.
+    App(AppError),
+    /// In-memory canonical OpenAPI could not be decoded.
+    Yaml(String),
+    /// Probe plan generation failed.
+    Probe(ProbeError),
+    /// Filesystem failure.
+    Io(std::io::Error),
+    /// Output directory is not safe to populate.
+    Output { path: PathBuf, message: String },
+    /// Manifest is missing or invalid.
+    Manifest { path: PathBuf, message: String },
+    /// Selector matched no operation.
+    UnknownSelector {
+        selector: String,
+        available: Vec<String>,
+    },
+    /// Selector matched multiple operations.
+    AmbiguousSelector {
+        selector: String,
+        matches: Vec<String>,
+    },
+    /// No operations were available or selected.
+    EmptySelection,
+    /// A structural element lacks a verified source excerpt.
+    MissingSource { pointer: String, reason: String },
+    /// An operation references a missing component schema.
+    DanglingRef { pointer: String, target: String },
+    /// Probe steps were requested but no generated step names the operation.
+    MissingProbeStep { operation: String },
+}
+
+impl BriefError {
+    /// Stable CLI error code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::App(_) => "app_error",
+            Self::Yaml(_) => "yaml_error",
+            Self::Probe(_) => "probe_error",
+            Self::Io(_) => "io_error",
+            Self::Output { .. } => "output_exists",
+            Self::Manifest { .. } => "invalid_briefs",
+            Self::UnknownSelector { .. } | Self::AmbiguousSelector { .. } => "invalid_selector",
+            Self::EmptySelection => "empty_selection",
+            Self::MissingSource { .. } => "missing_brief_evidence",
+            Self::DanglingRef { .. } => "dangling_ref",
+            Self::MissingProbeStep { .. } => "probe_error",
+        }
+    }
+}
+
+impl fmt::Display for BriefError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(err) => write!(f, "{err}"),
+            Self::Yaml(message) => write!(f, "could not decode canonical in-memory OpenAPI: {message}"),
+            Self::Probe(err) => write!(f, "could not generate probe steps: {err}"),
+            Self::Io(err) => write!(f, "{err}"),
+            Self::Output { path, message } => {
+                write!(f, "cannot write port briefs to {}: {message}", path.display())
+            }
+            Self::Manifest { path, message } => {
+                write!(f, "invalid port brief manifest at {}: {message}", path.display())
+            }
+            Self::UnknownSelector { selector, available } => write!(
+                f,
+                "unknown operation selector {selector:?}; available operations: {}",
+                available.join(", ")
+            ),
+            Self::AmbiguousSelector { selector, matches } => write!(
+                f,
+                "ambiguous operation selector {selector:?}; matches: {}",
+                matches.join(", ")
+            ),
+            Self::EmptySelection => f.write_str(
+                "no operations selected for port briefs; the verified workspace has no matching route operations",
+            ),
+            Self::MissingSource { pointer, reason } => {
+                write!(f, "cannot generate brief element {pointer}: {reason}")
+            }
+            Self::DanglingRef { pointer, target } => {
+                write!(f, "schema reference at {pointer} names missing component {target:?}")
+            }
+            Self::MissingProbeStep { operation } => {
+                write!(f, "probe plan generation produced no step for {operation}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BriefError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::App(err) => Some(err),
+            Self::Probe(err) => Some(err),
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<AppError> for BriefError {
+    fn from(value: AppError) -> Self {
+        Self::App(value)
+    }
+}
+
+impl From<ProbeError> for BriefError {
+    fn from(value: ProbeError) -> Self {
+        Self::Probe(value)
+    }
+}
+
+/// Generate and write briefs for the workspace at `repo`.
+pub fn run(repo: &Path, options: &BriefOptions) -> Result<BriefResult, BriefError> {
+    let app = App::open(repo)?;
+    let input = app.verified_contract_for_brief()?;
+    let bundle = generate(&input, &options.operations, options.probe_steps)?;
+    let files = bundle.files().len();
+    let shared_schemas = bundle.shared_schemas.len();
+    bundle.write_to(&options.out)?;
+    Ok(BriefResult {
+        out_dir: options.out.clone(),
+        manifest: bundle.manifest,
+        shared_schemas,
+        files,
+    })
+}
+
+/// Generate a deterministic bundle from re-verified workspace data.
+pub fn generate(
+    input: &VerifiedContract,
+    selectors: &[String],
+    include_probe_steps: bool,
+) -> Result<BriefBundle, BriefError> {
+    let contract: Value =
+        serde_yaml_ng::from_str(&input.yaml).map_err(|err| BriefError::Yaml(err.to_string()))?;
+    let document = fingerprint(&contract);
+    let revision = RevisionPin {
+        commit: input.commit.clone(),
+        spec_sha256: sha256_hex(input.yaml.as_bytes()),
+        nasca_version: NASCA_VERSION.to_owned(),
+        fingerprint_version: FINGERPRINT_VERSION,
+    };
+    let evidence: BTreeMap<String, &PointerEvidence> = input
+        .evidence
+        .iter()
+        .map(|entry| (entry.pointer.clone(), entry))
+        .collect();
+
+    let mut all: Vec<(ManifestOperation, &OperationFingerprint)> = document
+        .operations
+        .iter()
+        .map(|operation| {
+            (
+                ManifestOperation {
+                    method: operation.method.clone(),
+                    path: operation.path.clone(),
+                    operation_id: operation.operation_id.clone(),
+                    slug: operation_slug(&operation.method, &operation.path),
+                    pointer: route_pointer(&operation.method, &operation.path),
+                },
+                operation,
+            )
+        })
+        .collect();
+    assign_unique_slugs(&mut all);
+    if all.is_empty() {
+        return Err(BriefError::EmptySelection);
+    }
+    let selected = select_operations(&all, selectors)?;
+    if selected.is_empty() {
+        return Err(BriefError::EmptySelection);
+    }
+
+    let generated_probes = if include_probe_steps {
+        let schemas: BTreeMap<String, SchemaFragment> = input
+            .schemas
+            .iter()
+            .map(|schema| (schema.name.clone(), schema.clone()))
+            .collect();
+        Some(generate_probe_plan(&input.routes, &schemas)?)
+    } else {
+        None
+    };
+
+    let mut operations = Vec::new();
+    let mut schema_roots = Vec::new();
+    for (manifest, fingerprint) in selected {
+        let raw = raw_operation(&contract, &manifest.method, &manifest.path).ok_or_else(|| {
+            BriefError::Yaml(format!(
+                "fingerprint operation {} is absent from contract",
+                manifest.key()
+            ))
+        })?;
+        let roots = schema_references(raw, &manifest.pointer)?;
+        let closure = transitive_closure(&contract, &roots)?;
+        schema_roots.extend(roots);
+
+        let mut elements = Vec::new();
+        collect_operation_elements(raw, &manifest.pointer, &evidence, &mut elements)?;
+        let probe_steps = match &generated_probes {
+            Some(plan) => {
+                let steps: Vec<GeneratedProbeStep> = plan
+                    .probe_steps
+                    .iter()
+                    .filter(|step| {
+                        step.method == manifest.method && step.operation_path == manifest.path
+                    })
+                    .cloned()
+                    .collect();
+                if steps.is_empty() {
+                    return Err(BriefError::MissingProbeStep {
+                        operation: manifest.key(),
+                    });
+                }
+                steps
+            }
+            None => Vec::new(),
+        };
+        let statuses = fingerprint
+            .responses
+            .iter()
+            .map(|response| response.status.clone())
+            .collect();
+        let mut content_types = BTreeSet::new();
+        if let Some(body) = &fingerprint.request_body {
+            content_types.extend(body.content.keys().cloned());
+        }
+        for response in &fingerprint.responses {
+            content_types.extend(response.content.keys().cloned());
+        }
+        operations.push(OperationBrief {
+            brief_version: BRIEF_VERSION,
+            slug: manifest.slug.clone(),
+            revision: revision.clone(),
+            method: manifest.method.clone(),
+            path: manifest.path.clone(),
+            operation_id: manifest.operation_id.clone(),
+            pointer: manifest.pointer.clone(),
+            naming_mandate: NAMING_MANDATE.to_owned(),
+            parameters: fingerprint.parameters.clone(),
+            request_body: fingerprint.request_body.clone(),
+            responses: fingerprint.responses.clone(),
+            statuses,
+            content_types: content_types.into_iter().collect(),
+            security: fingerprint.security.clone(),
+            shared_schemas: closure.into_iter().collect(),
+            acceptance_checklist: acceptance_checklist((*fingerprint).clone()),
+            prose_fields: PROSE_FIELDS
+                .iter()
+                .map(|field| (*field).to_owned())
+                .collect(),
+            elements,
+            probe_steps,
+        });
+    }
+
+    let (all_schemas, cycle_markers) = closure_with_cycles(&contract, &schema_roots)?;
+    let mut shared_schemas = BTreeMap::new();
+    for name in all_schemas {
+        let pointer = schema_pointer(&name);
+        let schema =
+            resolve_pointer(&contract, &pointer).ok_or_else(|| BriefError::DanglingRef {
+                pointer: pointer.clone(),
+                target: name.clone(),
+            })?;
+        let mut elements = Vec::new();
+        collect_schema_elements(schema, &pointer, &evidence, &mut elements)?;
+        shared_schemas.insert(
+            name.clone(),
+            SharedSchemaBrief {
+                brief_version: BRIEF_VERSION,
+                name: name.clone(),
+                pointer,
+                revision: revision.clone(),
+                schema: schema.clone(),
+                cycle_markers: cycle_markers.get(&name).cloned().unwrap_or_default(),
+                elements,
+            },
+        );
+    }
+
+    let manifest = BriefManifest {
+        brief_version: BRIEF_VERSION,
+        fingerprint_version: FINGERPRINT_VERSION,
+        nasca_version: revision.nasca_version.clone(),
+        commit: revision.commit.clone(),
+        spec_sha256: revision.spec_sha256.clone(),
+        operations: operations
+            .iter()
+            .map(|operation| ManifestOperation {
+                method: operation.method.clone(),
+                path: operation.path.clone(),
+                operation_id: operation.operation_id.clone(),
+                slug: operation.slug.clone(),
+                pointer: operation.pointer.clone(),
+            })
+            .collect(),
+    };
+    Ok(BriefBundle {
+        manifest,
+        operations,
+        shared_schemas,
+    })
+}
+
+fn assign_unique_slugs(operations: &mut [(ManifestOperation, &OperationFingerprint)]) {
+    let mut used = BTreeSet::new();
+    for (operation, _) in operations {
+        let base = operation.slug.clone();
+        if used.insert(base.clone()) {
+            continue;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}-{suffix}");
+            if used.insert(candidate.clone()) {
+                operation.slug = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+}
+
+fn select_operations<'a>(
+    all: &'a [(ManifestOperation, &OperationFingerprint)],
+    selectors: &[String],
+) -> Result<Vec<&'a (ManifestOperation, &'a OperationFingerprint)>, BriefError> {
+    if selectors.is_empty() {
+        return Ok(all.iter().collect());
+    }
+    let available = all.iter().map(|(operation, _)| operation.key()).collect();
+    let mut selected = BTreeSet::new();
+    for selector in selectors {
+        let matches: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (operation, _))| selector_matches(selector, operation))
+            .map(|(index, _)| index)
+            .collect();
+        match matches.as_slice() {
+            [] => {
+                return Err(BriefError::UnknownSelector {
+                    selector: selector.clone(),
+                    available,
+                });
+            }
+            [index] => {
+                selected.insert(*index);
+            }
+            _ => {
+                return Err(BriefError::AmbiguousSelector {
+                    selector: selector.clone(),
+                    matches: matches.iter().map(|index| all[*index].0.key()).collect(),
+                });
+            }
+        }
+    }
+    Ok(selected.into_iter().map(|index| &all[index]).collect())
+}
+
+fn selector_matches(selector: &str, operation: &ManifestOperation) -> bool {
+    if operation.operation_id.as_deref() == Some(selector)
+        || operation.pointer == selector
+        || operation.slug == selector
+    {
+        return true;
+    }
+    selector.split_once(' ').is_some_and(|(method, path)| {
+        method.eq_ignore_ascii_case(&operation.method) && path == operation.path
+    })
+}
+
+/// Deterministic method+path slug used for brief filenames.
+#[must_use]
+pub fn operation_slug(method: &str, path: &str) -> String {
+    let mut parts = vec![method.to_ascii_lowercase()];
+    for segment in path.split('/') {
+        let mut part = String::new();
+        let mut last_dash = false;
+        for ch in segment.chars() {
+            if ch.is_ascii_alphanumeric() {
+                part.push(ch.to_ascii_lowercase());
+                last_dash = false;
+            } else if !last_dash && !part.is_empty() {
+                part.push('-');
+                last_dash = true;
+            }
+        }
+        while part.ends_with('-') {
+            part.pop();
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+    }
+    if parts.len() == 1 {
+        parts.push("root".to_owned());
+    }
+    parts.join("-")
+}
+
+fn raw_operation<'a>(contract: &'a Value, method: &str, path: &str) -> Option<&'a Value> {
+    contract
+        .get("paths")?
+        .get(path)?
+        .get(method.to_ascii_lowercase())
+}
+
+fn schema_references(value: &Value, pointer: &str) -> Result<Vec<(String, String)>, BriefError> {
+    let mut refs = Vec::new();
+    collect_schema_references(value, pointer, &mut refs)?;
+    refs.sort();
+    refs.dedup();
+    Ok(refs)
+}
+
+fn collect_schema_references(
+    value: &Value,
+    pointer: &str,
+    refs: &mut Vec<(String, String)>,
+) -> Result<(), BriefError> {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let child_pointer = append_token(pointer, key);
+                if key == "$ref"
+                    && let Some(reference) = child.as_str()
+                    && let Some(rest) = reference.strip_prefix(SCHEMA_REF_PREFIX)
+                {
+                    if rest.is_empty() || rest.contains('/') {
+                        return Err(BriefError::DanglingRef {
+                            pointer: child_pointer,
+                            target: reference.to_owned(),
+                        });
+                    }
+                    let target = unescape_token(rest).map_err(|err| BriefError::DanglingRef {
+                        pointer: child_pointer.clone(),
+                        target: err.to_string(),
+                    })?;
+                    refs.push((target, child_pointer.clone()));
+                }
+                collect_schema_references(child, &child_pointer, refs)?;
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                collect_schema_references(child, &append_token(pointer, &index.to_string()), refs)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn transitive_closure(
+    contract: &Value,
+    roots: &[(String, String)],
+) -> Result<BTreeSet<String>, BriefError> {
+    let mut edges = BTreeMap::new();
+    if let Some(schemas) = contract
+        .get("components")
+        .and_then(|components| components.get("schemas"))
+        .and_then(Value::as_object)
+    {
+        for (name, schema) in schemas {
+            let pointer = schema_pointer(name);
+            let references = schema_references(schema, &pointer)?;
+            for (target, ref_pointer) in &references {
+                if resolve_pointer(contract, &schema_pointer(target)).is_none() {
+                    return Err(BriefError::DanglingRef {
+                        pointer: ref_pointer.clone(),
+                        target: target.clone(),
+                    });
+                }
+            }
+            edges.insert(
+                name.clone(),
+                references
+                    .into_iter()
+                    .map(|(target, _)| target)
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    for (name, pointer) in roots {
+        if resolve_pointer(contract, &schema_pointer(name)).is_none() {
+            return Err(BriefError::DanglingRef {
+                pointer: pointer.clone(),
+                target: name.clone(),
+            });
+        }
+    }
+    let root_names = roots
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    Ok(reference_closure(&root_names, &edges))
+}
+
+fn closure_with_cycles(
+    contract: &Value,
+    roots: &[(String, String)],
+) -> Result<(BTreeSet<String>, CycleMarkers), BriefError> {
+    let mut visited = BTreeSet::new();
+    let mut visiting = BTreeSet::new();
+    let mut markers: BTreeMap<String, Vec<CycleMarker>> = BTreeMap::new();
+    let mut roots = roots.to_vec();
+    roots.sort();
+    roots.dedup();
+    for (name, pointer) in roots {
+        visit_cycles(
+            contract,
+            &name,
+            &pointer,
+            &mut visited,
+            &mut visiting,
+            &mut markers,
+        )?;
+    }
+    for markers in markers.values_mut() {
+        markers.sort_by(|left, right| left.pointer.cmp(&right.pointer));
+        markers
+            .dedup_by(|left, right| left.pointer == right.pointer && left.target == right.target);
+    }
+    Ok((visited, markers))
+}
+
+fn visit_cycles(
+    contract: &Value,
+    name: &str,
+    pointer: &str,
+    visited: &mut BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+    markers: &mut BTreeMap<String, Vec<CycleMarker>>,
+) -> Result<(), BriefError> {
+    if visited.contains(name) {
+        return Ok(());
+    }
+    let schema_pointer = schema_pointer(name);
+    let schema =
+        resolve_pointer(contract, &schema_pointer).ok_or_else(|| BriefError::DanglingRef {
+            pointer: pointer.to_owned(),
+            target: name.to_owned(),
+        })?;
+    visiting.insert(name.to_owned());
+    for (target, ref_pointer) in schema_references(schema, &schema_pointer)? {
+        if visiting.contains(&target) {
+            markers
+                .entry(name.to_owned())
+                .or_default()
+                .push(CycleMarker {
+                    pointer: ref_pointer,
+                    reference: format!(
+                        "{SCHEMA_REF_PREFIX}{}",
+                        crate::io::pointer::escape_token(&target)
+                    ),
+                    target,
+                });
+        } else {
+            visit_cycles(contract, &target, &ref_pointer, visited, visiting, markers)?;
+        }
+    }
+    visiting.remove(name);
+    visited.insert(name.to_owned());
+    Ok(())
+}
+
+fn resolve_pointer<'a>(contract: &'a Value, pointer: &str) -> Option<&'a Value> {
+    let rest = pointer.strip_prefix('/')?;
+    let mut current = contract;
+    for token in rest.split('/') {
+        let token = unescape_token(token).ok()?;
+        current = match current {
+            Value::Object(map) => map.get(&token)?,
+            Value::Array(items) => items.get(token.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+fn element(
+    pointer: &str,
+    value: &Value,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    let source = evidence
+        .get(pointer)
+        .ok_or_else(|| BriefError::MissingSource {
+            pointer: pointer.to_owned(),
+            reason: "no verified evidence entry exists".to_owned(),
+        })
+        .and_then(|entry| BriefSource::from_evidence(pointer, entry))?;
+    out.push(BriefElement {
+        pointer: pointer.to_owned(),
+        value: value.clone(),
+        source,
+    });
+    Ok(())
+}
+
+fn collect_operation_elements(
+    operation: &Value,
+    pointer: &str,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    element(pointer, operation, evidence, out)?;
+    if let Some(parameters) = operation.get("parameters").and_then(Value::as_array) {
+        for (index, parameter) in parameters.iter().enumerate() {
+            element(
+                &append_token(&append_token(pointer, "parameters"), &index.to_string()),
+                parameter,
+                evidence,
+                out,
+            )?;
+        }
+    }
+    if let Some(body) = operation.get("requestBody") {
+        let body_pointer = append_token(pointer, "requestBody");
+        element(&body_pointer, body, evidence, out)?;
+        collect_body_properties(body, &body_pointer, evidence, out)?;
+    }
+    if let Some(responses) = operation.get("responses").and_then(Value::as_object) {
+        for (status, response) in responses {
+            let response_pointer = append_token(&append_token(pointer, "responses"), status);
+            element(&response_pointer, response, evidence, out)?;
+            if let Some(headers) = response.get("headers").and_then(Value::as_object) {
+                for (name, header) in headers {
+                    let header_pointer =
+                        append_token(&append_token(&response_pointer, "headers"), name);
+                    element(&header_pointer, header, evidence, out)?;
+                    collect_property_children(header, &header_pointer, evidence, out)?;
+                }
+            }
+            collect_body_properties(response, &response_pointer, evidence, out)?;
+        }
+    }
+    if let Some(security) = operation.get("security") {
+        element(&append_token(pointer, "security"), security, evidence, out)?;
+    }
+    Ok(())
+}
+
+fn collect_body_properties(
+    body: &Value,
+    pointer: &str,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    if let Some(content) = body.get("content").and_then(Value::as_object) {
+        for media in content.values() {
+            if let Some(schema) = media.get("schema") {
+                collect_property_children(schema, pointer, evidence, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_schema_elements(
+    schema: &Value,
+    pointer: &str,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    element(pointer, schema, evidence, out)?;
+    collect_property_children(schema, pointer, evidence, out)
+}
+
+fn collect_property_children(
+    schema: &Value,
+    pointer: &str,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (name, property) in properties {
+            let property_pointer = append_token(&append_token(pointer, "properties"), name);
+            collect_schema_elements(property, &property_pointer, evidence, out)?;
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        collect_schema_elements(items, &append_token(pointer, "items"), evidence, out)?;
+    }
+    Ok(())
+}
+
+/// Return the transitive schema names referenced by an operation fingerprint.
+/// Used by the port gate to scope component diffs to the manifest operations.
+#[must_use]
+pub fn operation_schema_closure(
+    document: &crate::fingerprint::FingerprintDocument,
+    operation: &OperationFingerprint,
+) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for parameter in &operation.parameters {
+        collect_shape_refs(&parameter.schema, &mut roots);
+    }
+    if let Some(body) = &operation.request_body {
+        for schema in body.content.values() {
+            collect_shape_refs(schema, &mut roots);
+        }
+    }
+    for response in &operation.responses {
+        for schema in response.headers.values() {
+            collect_shape_refs(schema, &mut roots);
+        }
+        for schema in response.content.values() {
+            collect_shape_refs(schema, &mut roots);
+        }
+    }
+    let mut closure = BTreeSet::new();
+    let mut pending: Vec<String> = roots.into_iter().collect();
+    while let Some(name) = pending.pop() {
+        if !closure.insert(name.clone()) {
+            continue;
+        }
+        if let Some(schema) = document.schemas.get(&name) {
+            let mut refs = BTreeSet::new();
+            collect_shape_refs(schema, &mut refs);
+            pending.extend(refs);
+        }
+    }
+    closure
+}
+
+fn collect_shape_refs(schema: &SchemaShape, refs: &mut BTreeSet<String>) {
+    if let Some(reference) = &schema.reference
+        && let Some(name) = reference.strip_prefix(SCHEMA_REF_PREFIX)
+        && let Ok(name) = unescape_token(name)
+    {
+        refs.insert(name);
+    }
+    if let Some(items) = &schema.items {
+        collect_shape_refs(items, refs);
+    }
+    for property in schema.properties.values() {
+        collect_shape_refs(property, refs);
+    }
+    if let Some(crate::fingerprint::AdditionalProperties::Schema(schema)) =
+        &schema.additional_properties
+    {
+        collect_shape_refs(schema, refs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::evidence::Evidence;
+    use crate::core::fragment::{RouteFragment, SchemaFragment};
+    use serde_json::json;
+
+    fn evidence(pointer: &str) -> PointerEvidence {
+        PointerEvidence::new(pointer, Evidence::Cited).with_citation(Citation {
+            file: "src/main.rs".to_owned(),
+            start_line: 1,
+            end_line: 1,
+            snippet: "fn main() {}".to_owned(),
+        })
+    }
+
+    fn cyclic_contract() -> Value {
+        json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Cycle", "version": "1"},
+            "paths": {"/nodes/{id}": {"get": {
+                "operationId": "getNode",
+                "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Node"}}}}}
+            }}},
+            "components": {"schemas": {"Node": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "children": {"type": "array", "items": {"$ref": "#/components/schemas/Node"}}
+                }
+            }}}
+        })
+    }
+
+    fn cyclic_evidence() -> Vec<PointerEvidence> {
+        [
+            "/paths/GET ~1nodes~1{id}",
+            "/paths/GET ~1nodes~1{id}/parameters/0",
+            "/paths/GET ~1nodes~1{id}/responses/200",
+            "/components/schemas/Node",
+            "/components/schemas/Node/properties/id",
+            "/components/schemas/Node/properties/children",
+            "/components/schemas/Node/properties/children/items",
+        ]
+        .iter()
+        .map(|pointer| evidence(pointer))
+        .collect()
+    }
+
+    fn input() -> VerifiedContract {
+        VerifiedContract {
+            yaml: serde_yaml_ng::to_string(&cyclic_contract()).expect("yaml"),
+            commit: "0123456789abcdef".to_owned(),
+            schemas: Vec::<SchemaFragment>::new(),
+            routes: Vec::<RouteFragment>::new(),
+            evidence: cyclic_evidence(),
+        }
+    }
+
+    #[test]
+    fn cyclic_closure_terminates_and_marks_backedge() {
+        let bundle = generate(&input(), &[], false).expect("brief");
+        assert_eq!(bundle.manifest.operations.len(), 1);
+        let node = &bundle.shared_schemas["Node"];
+        assert_eq!(node.cycle_markers.len(), 1);
+        assert_eq!(node.cycle_markers[0].target, "Node");
+        assert_eq!(
+            node.cycle_markers[0].pointer,
+            "/components/schemas/Node/properties/children/items/$ref"
+        );
+        assert_eq!(bundle.operations[0].shared_schemas, vec!["Node"]);
+    }
+
+    #[test]
+    fn checklist_is_exact_fingerprint_per_operation_view() {
+        let contract = cyclic_contract();
+        let document = fingerprint(&contract);
+        let bundle = generate(&input(), &[], false).expect("brief");
+        let expected = serde_json::to_value(document.per_operation_view()["GET /nodes/{id}"])
+            .expect("fingerprint json");
+        let actual = serde_json::to_value(&bundle.operations[0].acceptance_checklist)
+            .expect("checklist json");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn markdown_contains_every_json_field_and_scalar() {
+        let bundle = generate(&input(), &[], false).expect("brief");
+        let operation = &bundle.operations[0];
+        let markdown = operation.render_markdown();
+        let value = serde_json::to_value(operation).expect("json");
+        for (field, field_value) in value.as_object().expect("object") {
+            assert!(
+                markdown.contains(&format!("## `{field}`")),
+                "missing {field}"
+            );
+            let rendered = serde_json::to_string_pretty(field_value).expect("field json");
+            assert!(markdown.contains(&rendered), "missing value for {field}");
+        }
+    }
+
+    #[test]
+    fn selectors_agree_with_manifest_and_unknown_fails() {
+        let bundle = generate(&input(), &["getNode".to_owned()], false).expect("selected");
+        assert_eq!(
+            bundle.manifest.operations[0].operation_id.as_deref(),
+            Some("getNode")
+        );
+        let error = generate(&input(), &["missing".to_owned()], false).expect_err("unknown");
+        assert!(matches!(error, BriefError::UnknownSelector { .. }));
+    }
+
+    #[test]
+    fn generation_is_byte_deterministic() {
+        let first = generate(&input(), &[], false).expect("first").files();
+        let second = generate(&input(), &[], false).expect("second").files();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn missing_snippet_fails_closed() {
+        let mut input = input();
+        input.evidence[0].citation = None;
+        let error = generate(&input, &[], false).expect_err("missing citation");
+        assert!(matches!(error, BriefError::MissingSource { .. }));
+    }
+}

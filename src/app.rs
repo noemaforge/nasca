@@ -4555,6 +4555,65 @@ impl App {
         })
     }
 
+    /// Re-verify the workspace and return the effective contract data used by
+    /// port brief generation (issue #140).
+    ///
+    /// This is the read-only counterpart of assembly and probe-plan generation:
+    /// stored fragments are pruned to their currently verified kept pointers,
+    /// then emitted in memory. No OpenAPI files are written and no store rows,
+    /// drops, or requeues are mutated. Stale citations and unexpressible route
+    /// paths fail closed instead of producing an incomplete brief.
+    pub fn verified_contract_for_brief(&self) -> Result<VerifiedContract, AppError> {
+        let repo_root = self
+            .repo_root
+            .clone()
+            .ok_or_else(|| AppError::WorkspaceNotOpen { repo_root: None })?;
+        let store = self.require_store()?;
+        let report = reverify_stored_rows(store, &repo_root)?;
+        if !report.verify.stale.is_empty() {
+            return Err(AppError::StaleCitations {
+                count: report.verify.stale.len(),
+                stale: report.verify.stale.clone(),
+            });
+        }
+        let effective = collect_effective_fragments(&report)?;
+        if let Some(finding) = effective.path_findings.first() {
+            return Err(AppError::InvalidStoredFragment {
+                task_id: finding.task_id.clone(),
+                reason: format!(
+                    "cannot generate port briefs while a route is unexpressible: {}",
+                    finding.detail
+                ),
+            });
+        }
+        let metadata = resolve_assemble_metadata(
+            &repo_root,
+            &AssembleOptions::default(),
+            store.get_meta()?.as_ref(),
+        )?;
+        let nullable_pointers = collect_nullable_pointers(&effective.schemas, &effective.routes);
+        let security_schemes: Vec<SecurityScheme> = effective
+            .routes
+            .iter()
+            .filter_map(|route| route.security.as_ref())
+            .map(SecurityScheme::from_draft)
+            .collect();
+        let input = EmitInput::new(&effective.schemas, &effective.routes, &effective.evidence)
+            .with_security_schemes(&security_schemes)
+            .with_title(metadata.title)
+            .with_version(metadata.api_version)
+            .with_servers(metadata.servers)
+            .with_nullable_pointers(nullable_pointers);
+        let output = emit(&input)?;
+        Ok(VerifiedContract {
+            yaml: output.yaml,
+            commit: git_head(&repo_root),
+            schemas: effective.schemas,
+            routes: effective.routes,
+            evidence: effective.evidence,
+        })
+    }
+
     /// Explain stored provenance for one target (issue #109).
     ///
     /// Reads `state.db` only and answers why an element has its evidence
@@ -5534,6 +5593,24 @@ pub struct AssembleResult {
     /// `requeue:<target_key>` ids implied by [`Self::path_findings`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_requeue_task_ids: Vec<String>,
+}
+
+/// Re-verified workspace data for deterministic port brief generation.
+///
+/// `yaml` is emitted in memory solely to reuse the canonical OpenAPI emitter;
+/// brief generation never reads a previously emitted `openapi.yaml` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedContract {
+    /// Canonical OpenAPI YAML emitted from the effective verified fragments.
+    pub yaml: String,
+    /// Current git commit, or an empty string outside a git repository.
+    pub commit: String,
+    /// Effective shared schema fragments.
+    pub schemas: Vec<SchemaFragment>,
+    /// Effective route fragments.
+    pub routes: Vec<RouteFragment>,
+    /// Verified pointer evidence, including comment-stripped source snippets.
+    pub evidence: Vec<PointerEvidence>,
 }
 
 /// One element proposed to the citation gate for a fragment submission.

@@ -11,6 +11,7 @@ import NascaProofs.Citation
 import NascaProofs.Discovery
 import NascaProofs.Merge
 import NascaProofs.Probe
+import NascaProofs.Brief
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -96,3 +97,7 @@ import NascaProofs.Probe
 #print axioms Nasca.Probe.mismatch_not_observed
 #print axioms Nasca.Probe.confirmed_preserves_citation
 #print axioms Nasca.Probe.confirmed_no_requeue
+
+#print axioms Nasca.Brief.closure_terminates
+#print axioms Nasca.Brief.checklist_equals_fingerprint_view
+#print axioms Nasca.Brief.manifest_scope_sound

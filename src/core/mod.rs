@@ -3,6 +3,7 @@
 //! Everything in this module is 100% pure: zero I/O, zero HTTP, zero
 //! filesystem access.
 
+pub mod brief;
 pub mod citation;
 pub mod dependency;
 pub mod discovery;

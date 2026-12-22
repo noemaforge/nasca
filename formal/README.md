@@ -49,6 +49,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Discovery.lean` | Canonical `(Method, Path)`, `DiscoverySource`, `Transport`, `mergeDiscovered` — mirrors `src/core/discovery.rs`. |
 | `NascaProofs/Merge.lean` | Flat canonical pointer table and `assembleSpec` — mirrors `src/core/merge.rs`. |
 | `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile` — mirrors `src/core/probe.rs`. |
+| `NascaProofs/Brief.lean` | Finite reference closure, checklist identity, and manifest scope — mirrors `src/core/brief.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -71,7 +72,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(80 in total), including all supporting lemmas, and
+(83 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -123,6 +124,14 @@ audit or uses an axiom outside Lean's standard set.
 | `confirmed_preserves_citation` | Live confirmation strengthens evidence to `observed` while keeping the original `file:line` citation. |
 | `confirmed_no_requeue` | Clean runs terminate: confirmed verdicts enqueue no requeue task. |
 
+### `Brief.lean` (`src/core/brief.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `closure_terminates` | Reference closure is a finite fixed-point computation, including over cyclic schemas. |
+| `checklist_equals_fingerprint_view` | The acceptance checklist is exactly the fingerprint per-operation view. |
+| `manifest_scope_sound` | Scoped comparison never admits an operation absent from the manifest. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -138,7 +147,9 @@ trust boundary:
   table;
 - probe verdict handling: requeue on mismatch, no `observed` upgrade on
   mismatch, citation preservation on confirmation, and termination on clean
-  runs.
+  runs;
+- finite port-brief reference closure, exact checklist projection, and sound
+  manifest operation scope.
 
 **What Rust and HTTP handle.** Everything outside those finite decision
 functions, mirrored rule-for-rule in `src/core/`:
@@ -160,8 +171,8 @@ decision functions rule-for-rule.
 
 ## Differential oracle
 
-`lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge` and
-`Probe` over exhaustive/representative generated inputs and writes
+`lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
+`Probe` and `Brief` over exhaustive/representative generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`
 and asserts exact equality. The exporter is a pure function of the Lean

@@ -1,0 +1,77 @@
+---
+title: "Port an operation with briefs and the conformance gate"
+description: "Use a verified workspace to export one operation, port it, self-test with probe steps, and gate a staged cross-language port."
+---
+
+This walkthrough uses the tested fixture in
+`examples/port-conformance/`: the same small node service is implemented in
+axum and FastAPI. It includes a recursive `Node` schema, shared `NodeList` and
+`Error` schemas, a required JSON body, UUID formats, a path parameter, response
+headers, and bearer authentication.
+
+## 1. Verify the source and export a brief
+
+In a real source checkout, run the normal Nasca loop first: `init`, `discover`,
+claim and submit typed fragments, then `assemble`. Brief generation re-verifies
+the same workspace data and fails rather than exporting stale or uncited
+structure.
+
+```bash
+cd examples/port-conformance/axum
+nasca init
+nasca discover --schemas all
+# Claim and submit the schema/route fragments with your coding agent.
+nasca assemble
+nasca port brief --operation getNode --probe-steps --out ../port-briefs
+```
+
+The selected bundle contains `manifest.json`, `operations/get-nodes-id.json` and
+`.md`, plus `shared/schemas/Node.json` and `Error.json`. `NodeList` is absent:
+it is not reachable from `getNode`. The recursive `children.items` reference
+stays a named `$ref` and has an explicit cycle marker. Read the Markdown brief
+for the operation contract, source excerpts, naming mandate, exact fingerprint
+acceptance checklist, and this operation's probe step. The JSON file is the
+machine-readable source of truth.
+
+## 2. Port and self-test
+
+Implement `getNode` in the target language without changing `getNode`, `Node`,
+`Error`, `/nodes/{id}`, the UUID format, response statuses, or security. Prose
+may change; structural names and wire behavior may not. A rename is a remove
+and an add under the gate.
+
+The brief's `probe_steps` value contains the generated TOML fragment, expected
+statuses, path-variable save hints, and any comments that require review. Use
+it against the new local implementation before running the gate. Inactive
+steps remain commented because they need a value, authentication, or a
+state-changing review; do not silently enable them.
+
+## 3. Gate the staged port
+
+The manifest is the gate scope. This is what allows the rest of the service to
+remain unported without weakening checks on `getNode`:
+
+```bash
+nasca changes --profile port \
+  --spec-a examples/port-conformance/axum/openapi.yaml \
+  --spec-b examples/port-conformance/fastapi/openapi.yaml \
+  --briefs examples/port-conformance/port-briefs
+```
+
+Only `getNode` and its transitive schema closure are compared. Other operations
+are reported as `OUT-OF-SCOPE`, not as additions or removals. Missing evidence
+still fails unless explicitly relaxed with `--skip-evidence`; structural drift
+and fingerprint skew keep their existing exit codes and relaxation rules.
+
+The committed faithful pair can also be checked without generating briefs:
+
+```bash
+nasca changes --profile port \
+  --spec-a examples/port-conformance/axum/openapi.yaml \
+  --spec-b examples/port-conformance/fastapi/openapi.yaml
+```
+
+That unscoped check compares all three operations and passes with zero flags.
+The integration tests mutate the FastAPI side to remove a field, add an
+endpoint, and change the UUID format; each fails with its corresponding
+`PORT-MISSING`, `PORT-ADDED`, or `PORT-DRIFT` record.

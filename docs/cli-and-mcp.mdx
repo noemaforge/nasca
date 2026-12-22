@@ -387,6 +387,58 @@ details: task id, target key, pointer, element kind, drop reason, optional
 citation, old/new bounded snippets, and for `dependencyStale` the optional
 `dependency` object plus `dependency_reason`).
 
+### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR`
+
+Generate a deterministic, self-contained porting bundle from the current
+workspace. The command re-verifies the stored fragments and uses the same
+kept-pointer-pruned data as assembly and probe-plan generation. It does not
+read a previously emitted `openapi.yaml`, write OpenAPI outputs, or mutate the
+workspace. Stale citations and unexpressible routes fail closed.
+
+```bash
+nasca port brief --out port-briefs
+nasca port brief --operation getNode --probe-steps --out port-briefs
+nasca port brief --operation 'GET /nodes/{id}' --out port-briefs
+```
+
+`--operation` is repeatable and accepts an exact `operationId`, `METHOD /path`
+(the method is case-insensitive), canonical operation pointer such as
+`/paths/GET ~1nodes~1{id}`, or generated slug. With no selector every operation
+is selected. Unknown and ambiguous selectors are errors; an empty workspace or
+selection is also an error. The manifest contains exactly the selected
+operations in method/path order. Relative `--out` paths resolve under `--repo`.
+The output directory must be new or empty so files from an older selection
+cannot survive.
+
+```text
+port-briefs/
+  manifest.json
+  operations/<slug>.json
+  operations/<slug>.md
+  shared/schemas/<Name>.json
+```
+
+The manifest and every operation/schema brief pin the commit, canonical spec
+SHA-256, Nasca version, and fingerprint version. Operation JSON is the source
+of truth and contains method/path/operationId, parameters, request/response
+content and statuses, response headers, security, shared schema names, the
+naming mandate, and an acceptance checklist that is exactly the fingerprint
+module's `OperationFingerprint`. Markdown is rendered from every field of that
+same JSON value. References remain named components; the transitive `$ref`
+closure is deduplicated into `shared/schemas/`, and cycle backedges have
+explicit `cycle_markers` rather than being inlined.
+
+Every structural element carries its canonical pointer, evidence grade,
+`file:line` citation, and verbatim comment-stripped snippet from verified
+workspace evidence (the existing 16-line cap applies). A structural element
+without a complete verified citation/snippet fails brief generation; no excerpt
+is invented. `operationId`, schema names, and path spellings must be preserved:
+a rename is remove+add under the gate.
+
+`--probe-steps` runs the existing probe-plan generator and embeds only each
+operation's own structured steps, including inactive/commented steps and their
+TOML, placeholder JSON, expected statuses, save hints, and review comments.
+
 ### `nasca changes` — git revisions, plain files, standard report, or port gate
 
 Report what changed in the OpenAPI contract between two revisions of one
@@ -453,7 +505,7 @@ silent. The real workspace is never mutated.
 | `--allow-missing` | off | Port profile: permit `PORT-MISSING` fingerprint deltas (otherwise fail). Requires `--profile port`. |
 | `--skip-evidence` | off | Port profile: downgrade missing `evidence.json` on either side from failure to a loud warning. Requires `--profile port`. |
 | `--accept-fingerprint-skew X:Y` | none | Port profile: accept one exact directional version pair (`FROM:TO`, for example `1:2`) and warn + diff best-effort; any other pair still fails. Requires `--profile port`. |
-| `--briefs DIR` | none | Reserved hook for the port brief bundle workflow (issue #140, next phase). Currently exits `2` with `briefs_unsupported`. |
+| `--briefs DIR` | none | Port profile: read `DIR/manifest.json` and compare only its operation list and their transitive schema closure. Requires `--profile port`; missing/invalid manifests fail with `invalid_briefs`. |
 
 **Standard classification.** Every change is `breaking`, `review`, or
 `non_breaking`. Examples from the built-in engine:
@@ -514,6 +566,18 @@ git and plain-files modes.
 | Prose delta (`summary`, `description`, examples, `externalDocs`, `tags`) | ignored | - |
 | Schema `format` delta | **fail** | none yet; `--relax-format` is deliberately not built |
 
+**Brief-manifest scope (#140).** With `--briefs DIR`, the manifest operation
+list is the complete gate scope. Operations outside it on either side produce
+informational `OUT-OF-SCOPE` / `operation_out_of_scope` records, never
+`PORT-ADDED` or `PORT-MISSING`, and do not affect the exit code. Component
+schemas are compared only when reachable from an in-scope operation on either
+side (including transitive references), so unrelated schema drift is excluded
+too. `port_gate` records `briefs`, `scope_operations`, and
+`out_of_scope_operations`. The manifest must use the current brief/fingerprint
+versions, contain a non-empty unique sorted operation list, and agree with the
+original side's fingerprint version. This lets a staged port pass without
+weakening checks on the operations already ported.
+
 A faithful port passes with zero flags. A schema rename is never collapsed:
 it is a missing schema plus an added schema (`schema_removed` +
 `schema_added`), both carrying a `likely_rename { from, to }` hint in JSON and
@@ -527,7 +591,7 @@ MCP paging over `changes` mirrors the same shape. The report also carries
 `profile: "port"` and `port_gate { passed, exit_code, added, missing, changed,
 allowed_added, allowed_missing, evidence_missing, skip_evidence,
 fingerprint_skew, accepted_skew?, from_fingerprint?, to_fingerprint?,
-failure_class? }`.
+failure_class?, briefs?, scope_operations?, out_of_scope_operations }`.
 
 **Fingerprint versions and skew testing.** Fingerprint documents carry
 `"fingerprint": 1` and deterministic ordering; `schemas/fingerprint-v1.schema.json`

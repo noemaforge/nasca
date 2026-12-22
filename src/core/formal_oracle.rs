@@ -9,6 +9,9 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::core::brief::{acceptance_checklist, manifest_contains, reference_closure};
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -36,6 +39,7 @@ mod tests {
     const DISCOVERY_JSON: &str = include_str!("../../formal/oracle/Discovery.json");
     const MERGE_JSON: &str = include_str!("../../formal/oracle/Merge.json");
     const PROBE_JSON: &str = include_str!("../../formal/oracle/Probe.json");
+    const BRIEF_JSON: &str = include_str!("../../formal/oracle/Brief.json");
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -1165,6 +1169,75 @@ mod tests {
                     |value| encode_probe_outcome(*value),
                 ),
 
+                // Brief
+                ("Brief", "reference_closure") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "closure input");
+                        let roots =
+                            parse_vec(get(object, "roots", "closure input"), "roots", |value| {
+                                expect_u64(value, "closure root")
+                            });
+                        let edge_list =
+                            parse_vec(get(object, "edges", "closure input"), "edges", |value| {
+                                let pair = expect_array(value, "closure edge");
+                                assert_eq!(pair.len(), 2, "closure edge must have two ids");
+                                (
+                                    expect_u64(&pair[0], "closure edge source"),
+                                    expect_u64(&pair[1], "closure edge target"),
+                                )
+                            });
+                        let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+                        for (source, target) in edge_list {
+                            edges.entry(source).or_default().push(target);
+                        }
+                        (roots, edges)
+                    },
+                    |(roots, edges)| reference_closure(&roots, &edges),
+                    |value| {
+                        parse_vec(value, "closure output", |value| {
+                            expect_u64(value, "closure output id")
+                        })
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                    },
+                    |value| json!(value.iter().copied().collect::<Vec<_>>()),
+                ),
+                ("Brief", "acceptance_checklist") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_u64(value, "checklist input"),
+                    acceptance_checklist,
+                    |value| expect_u64(value, "checklist output"),
+                    |value| json!(value),
+                ),
+                ("Brief", "manifest_contains") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "manifestContains input");
+                        let scope = parse_vec(
+                            get(object, "scope", "manifestContains input"),
+                            "scope",
+                            |value| expect_u64(value, "scope operation"),
+                        )
+                        .into_iter()
+                        .collect::<BTreeSet<_>>();
+                        let operation = expect_u64(
+                            get(object, "operation", "manifestContains input"),
+                            "manifest operation",
+                        );
+                        (scope, operation)
+                    },
+                    |(scope, operation)| manifest_contains(&scope, &operation),
+                    |value| expect_bool(value, "manifestContains output"),
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -1256,13 +1329,20 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_34_function_entries_and_2549_cases() {
+    fn replays_brief_oracle_vectors() {
+        let (functions, cases) = replay_model("Brief", BRIEF_JSON);
+        assert_eq!((functions, cases), (3, 17));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_37_function_entries_and_2566_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
             ("Probe", PROBE_JSON, 5, 734),
+            ("Brief", BRIEF_JSON, 3, 17),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -1276,7 +1356,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 34);
-        assert_eq!(total_cases, 2549);
+        assert_eq!(total_functions, 37);
+        assert_eq!(total_cases, 2566);
     }
 }

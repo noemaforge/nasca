@@ -1,0 +1,27 @@
+# Port conformance fixture
+
+A small node service implemented in axum (`axum/`) and FastAPI (`fastapi/`).
+Both sides have a committed deterministic `openapi.yaml` and `evidence.json`
+for end-to-end gate tests and the porting walkthrough.
+
+The contract exercises:
+
+- `GET /nodes`, `POST /nodes`, and `GET /nodes/{id}`;
+- shared `NodeList` and `Error` schemas;
+- recursive `Node.children.items -> Node` references;
+- a required JSON request body and UUID-bearing fields/path parameter;
+- the `X-Request-Id` response header and bearer security.
+
+Run the clean gate from the repository root:
+
+```bash
+nasca changes --profile port \
+  --spec-a examples/port-conformance/axum/openapi.yaml \
+  --spec-b examples/port-conformance/fastapi/openapi.yaml
+```
+
+`tests/issue143.rs` proves the clean pair passes, checks removed-field,
+added-operation, and format mutations, verifies missing-evidence behavior,
+runs discovery through both adapters, and exports a cycle-marked brief from
+the axum contract. `tests/issue140.rs` covers workspace brief generation and
+manifest-scoped staged ports. See `docs/porting.mdx` for the workflow.

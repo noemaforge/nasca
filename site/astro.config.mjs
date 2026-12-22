@@ -141,6 +141,7 @@ export default defineConfig({
           label: 'Verification',
           items: [
             { label: 'Live probing', slug: 'probing' },
+            { label: 'Porting with briefs', slug: 'porting' },
             { label: 'Trust model and guarantees', slug: 'trust-model' },
             { label: 'Nasca ❤️ Lean', slug: 'nasca-hearts-lean' },
           ],
