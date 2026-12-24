@@ -246,7 +246,7 @@ jobs:
       # Installs elan and builds the Lean package (toolchain pinned by
       # formal/lean-toolchain = leanprover/lean4:v4.37.0); caches formal/.lake.
       - name: Build Lean proofs (lake build --wfail)
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
         with:
           lake-package-directory: formal
           auto-config: "false"
