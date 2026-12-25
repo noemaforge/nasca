@@ -268,7 +268,8 @@ control-character, or over-expanded glob pattern fails with
 `invalid_glob_pattern` (exit `1`). Discovery is idempotent: existing task rows
 keep their status and lease when re-discovered (except parking pending
 unreachable schemas and re-enabling previously parked `unreachable_schema`
-rows under `all`). Excluded routes are stored as `requeue` tasks with status
+rows under `all`). When the members of an enum have changed since its schema was
+drafted, a `requeue` task with the current members is added. Excluded routes are stored as `requeue` tasks with status
 `excluded` and id `exclude:METHOD /path`.
 
 **Human output:**

@@ -1218,7 +1218,7 @@ impl Emitter<'_> {
             &pointer,
             &schema.constraints,
             None,
-            default_evidence,
+            Evidence::Cited,
             &mut entries,
         )?;
         children.insert(0, ("description".to_owned(), description_pointer));
@@ -1275,7 +1275,7 @@ impl Emitter<'_> {
             pointer,
             &property.constraints,
             property.pattern.as_deref(),
-            default_evidence,
+            Evidence::Cited,
             &mut entries,
         )?;
         children.insert(0, ("description".to_owned(), description_pointer));
@@ -1618,13 +1618,10 @@ impl Emitter<'_> {
             entries.push(("description".to_owned(), Yaml::Str(description.clone())));
         }
         entries.push(("required".to_owned(), Yaml::Bool(header.required)));
-        let schema = self.build_header_schema(pointer, header)?;
+        let (schema, mut children) = self.build_header_schema(pointer, header)?;
+        children.insert(0, ("description".to_owned(), description_pointer));
         entries.push(("schema".to_owned(), schema));
-        self.attach_inline_evidence(
-            &mut entries,
-            pointer,
-            &[("description".to_owned(), description_pointer)],
-        );
+        self.attach_inline_evidence(&mut entries, pointer, &children);
         Ok(Yaml::Map(entries))
     }
 
@@ -1632,7 +1629,7 @@ impl Emitter<'_> {
         &mut self,
         pointer: &str,
         header: &PropertyDraft,
-    ) -> Result<Yaml, EmitError> {
+    ) -> Result<(Yaml, Vec<(String, String)>), EmitError> {
         let mut entries = vec![(
             "type".to_owned(),
             self.type_yaml(pointer, header.schema_type),
@@ -1640,7 +1637,7 @@ impl Emitter<'_> {
         if let Some(format) = &header.format {
             entries.push(("format".to_owned(), Yaml::Str(format.clone())));
         }
-        self.build_constraints(
+        let children = self.build_constraints(
             pointer,
             &header.constraints,
             header.pattern.as_deref(),
@@ -1672,7 +1669,7 @@ impl Emitter<'_> {
             let items_yaml = self.build_schema_node(&items_ptr, items, Evidence::Cited)?;
             entries.push(("items".to_owned(), items_yaml));
         }
-        Ok(Yaml::Map(entries))
+        Ok((Yaml::Map(entries), children))
     }
 
     fn build_body_schema(

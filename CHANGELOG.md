@@ -83,7 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `nasca verify --spec` then rejected members such as `FAST = "Extreme Speed"`.
   Schema tasks list them in `source_spans.enum_values`, and a draft that lists
   other values is refused with `enum_mismatch`. **Such a schema has to be drafted
-  again after `nasca discover`.**
+  again: `nasca discover` adds a `requeue` task for it.**
+- A `requeue` task from `nasca refresh` for a schema whose source changed carries
+  the spans of the current source, not those of the old one (issue #164).
 - A parameter is anchored by the key that the code reads, not by the variable
   that holds the value (issue #162). `limit := r.URL.Query().Get("max")` was
   evidence for a parameter `limit`, which the service does not have, and often not

@@ -2887,8 +2887,26 @@ impl App {
             tasks_total: 0,
         };
 
+        // A draft that was verified against other enum members, or against none,
+        // has to be written again (issue #164).
+        let mut redrafts = Vec::new();
+        for task in &schema_tasks {
+            let Some(existing) = self.require_store()?.get_task(&task.id)? else {
+                continue;
+            };
+            if existing.status == TaskStatus::Done && enum_members(&existing) != enum_members(task)
+            {
+                let current = cleared_parked_payloads.get(&task.id).unwrap_or(task);
+                let redraft = build_refresh_requeue_task(current, REASON_SOURCE_CHANGED, None)?;
+                redrafts.push(redraft);
+            }
+        }
+
         let store = self.require_store_mut()?;
         store.with_transaction(|tx| {
+            for task in &redrafts {
+                tx.enqueue_requeue_task(task)?;
+            }
             Self::persist_discovery_metadata_tx(
                 tx,
                 discovery.title.as_deref(),
@@ -6022,12 +6040,23 @@ fn enum_mismatch(schema: &SchemaFragment, members: &[AdapterEnumValue]) -> Optio
         ));
     }
     let values = &schema.constraints.values;
+    let extra: Vec<String> = values
+        .iter()
+        .filter(|value| !members.iter().any(|member| member.value.same(&value.value)))
+        .map(|value| value.value.to_string())
+        .collect();
+    if !extra.is_empty() {
+        return Some(format!(
+            "the draft lists {}, which is no member of the enum",
+            extra.join(", ")
+        ));
+    }
     let missing: Vec<String> = members
         .iter()
         .filter(|member| !values.iter().any(|value| value.value.same(&member.value)))
         .map(|member| member.value.to_string())
         .collect();
-    (!values.is_empty() && !missing.is_empty()).then(|| {
+    (!missing.is_empty()).then(|| {
         format!(
             "the draft leaves out {}, which the code allows",
             missing.join(", ")
@@ -11079,6 +11108,18 @@ fn row_citation_files(
     Ok(files)
 }
 
+/// The enum members of a schema task, by name and value.
+fn enum_members(task: &Task) -> Vec<(String, String)> {
+    let payload = task.payload_json.as_deref().map(TaskPayload::from_json);
+    let Some(Ok(TaskPayload::Schema(schema))) = payload else {
+        return Vec::new();
+    };
+    let members = schema.source_spans.enum_values.into_iter();
+    members
+        .map(|member| (member.name, member.value.to_string()))
+        .collect()
+}
+
 /// Shape-relevant description of a task payload.
 ///
 /// Line numbers are deliberately excluded: a declaration that only moved is
@@ -11516,7 +11557,10 @@ fn plan_refresh(
             skipped_claimed.insert(requeue_id);
             continue;
         }
-        let task = build_refresh_requeue_task(canonical, REASON_SOURCE_CHANGED, None)?;
+        // The new draft has to follow the source as it is now.
+        let mut current = canonical.clone();
+        current.payload_json = Some(fresh.to_json()?);
+        let task = build_refresh_requeue_task(&current, REASON_SOURCE_CHANGED, None)?;
         requeued_ids.insert(requeue_id);
         extra_requeues.push(task);
     }

@@ -654,8 +654,14 @@ A bound is shown by its number, unless the word next to the number is known to
 mean something else. `gt=0` shows `exclusive_minimum` and not `minimum`. A
 default (`= 10`, `default=10`, `unwrap_or(10)`, `|| 10`) and a clamp
 (`limit.min(100)`, `Math.min(100, limit)`) show no bound: the service accepts
-other values and changes them. A pattern is shown by a string literal or regular
-expression with exactly that text.
+other values and changes them. Examples and numbers in a calculation
+(`1024 * 1024`) show none either. A pattern is shown by a string literal or regular
+expression with exactly that text, unless a flag such as `i` changes what it
+matches.
+
+In Rust, the attributes `serde`, `validate`, `garde`, `schemars`, `schema` and
+`param` are read. Other attributes, comments and strings of more than one line
+show nothing.
 
 If one value of an `enum` fails, the other values are dropped too, with the
 `drop_reason` of the value that failed: without one of its values the contract

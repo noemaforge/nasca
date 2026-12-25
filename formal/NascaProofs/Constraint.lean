@@ -27,7 +27,13 @@ values a field allows (`enum`) and which bounds they keep (`minimum`,
 * The span is stripped of comments. Equal texts have equal ids, and so have equal
   numbers: `1`, `1.0` and `10e-1` are one number. A sign belongs to its number.
 * A `literal` is a whole string literal with its escapes resolved, or the text
-  of a regular expression. One with parts filled in at run time is a `symbol`.
+  of a regular expression. One with parts filled in at run time is a `symbol`,
+  and so is an expression with a flag that changes what it matches. Python
+  literals that follow each other are one literal.
+* In Rust and Python, a string that contains `#` or `//` is kept whole, and so are
+  the attributes that describe values (`serde`, `validate`, `garde`, `schemars`,
+  `schema` and `param`). Other attributes are left out.
+* A number in a calculation, as in `1024 * 1024`, is a `symbol`.
 * `==`, `<=`, `>=`, `=>` and their kind, and everything else without a token of
   its own, are `symbol`.
 
@@ -53,7 +59,7 @@ Members:
 * TypeScript, Go, PHP and other languages: a `symbol`.
 * `renamed` stands right before a member with a wire name of its own, as with
   `#[serde(rename = "done")]` or `@JsonProperty("done")`, and before every member
-  of an enum with a `@JsonValue` in the span.
+  of an enum with a `@JsonValue` in the span, its constructor included.
 * `assign` after a member gives it a value that is sent. The `=` before the
   discriminant of a Rust or C# enum is a `symbol`: `Active = 1` is sent as
   `"Active"`.
@@ -71,6 +77,11 @@ Labels:
 * A `value =` directly inside an annotation is left out: `@Max(value = 100)` is
   `@Max(100)`. The two positional arguments of C#'s `[Range(1, 100)]` are labelled
   as if they were `Minimum = 1` and `Maximum = 100`.
+* `@DecimalMin` with `inclusive = false` has the label `gt`, and otherwise
+  `minimum`; `@DecimalMax` has `lt` or `maximum`. The end of a range that leaves
+  it out, as in Rust's `1..100`, has the label `lt`.
+* After `dive` in a Go struct tag, the rules are those of the items and not of
+  the list.
 * A string that is only a number is a `number` where it is the argument of a
   label that the table gives at least one bound, as in `@DecimalMin("0.01")` and
   `gt=Decimal("0")`, where the label is `gt`: a call that only wraps a number,
@@ -88,7 +99,9 @@ Labels:
   for the element, or a variable of the element's own name, where it is given a
   value; and a `min` or `max` that computes, as in `limit.min(100)` or
   `Math.min(100, limit)`. An element called `max` still has the bound of a callee
-  or an argument `max`.
+  or an argument `max`. So do examples, and calls whose number bounds nothing,
+  such as `parseInt(x, 10)` or `HTTPException(400)`; every number of a list
+  behind such a label has it too, as in `examples=[50]`.
 -/
 
 namespace Nasca.Constraint

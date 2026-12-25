@@ -125,6 +125,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::discovery::{Method, RouteKey, Transport};
 use crate::core::fragment::{Citation, EnumValue, SchemaType, SourceKind, is_valid_route_path};
+use crate::core::value_source::python_text;
 use crate::io::citation_reader::{AnchorLanguage, MAX_SPAN_LINE_DIFF, operation_anchor_matches_in};
 
 use super::{
@@ -5275,6 +5276,22 @@ fn pydantic_default_facts(default: Option<&str>) -> (bool, Option<String>) {
     (true, None)
 }
 
+/// [`element_static_value`] with the escapes resolved.
+fn resolved_text(element: &str) -> Option<String> {
+    element_static_value(element)?;
+    let mut value = String::new();
+    for literal in scan_py_literals(element) {
+        let own = &element[literal.start..literal.end];
+        let quote = own.find(['"', '\''])?;
+        let (prefix, own) = own.split_at(quote);
+        let triple = own.starts_with("\"\"\"") || own.starts_with("'''");
+        let delimiter = if triple { 3 } else { 1 };
+        let content = own.get(delimiter..own.len().checked_sub(delimiter)?)?;
+        value.push_str(&python_text(prefix, content)?);
+    }
+    Some(value)
+}
+
 /// The members of an enum with what is sent for them, or `None` if one of them
 /// cannot be read: a list with a gap would look like a complete one.
 fn parse_enum_members(
@@ -5295,22 +5312,43 @@ fn parse_enum_members(
         }
         let trimmed = line.text.trim_start();
         let leading = line.text.len() - trimmed.len();
+        let end = logical_statement_end(&file.masked, line_idx).min(body_end.saturating_sub(1));
         let name = leading_ident(trimmed);
-        if name.is_empty() || name.starts_with('_') {
+        let after = trimmed[name.len()..].trim_start();
+        // `_ignore_` names members that are none, and `__new__` makes values.
+        if name == "_ignore_" || (name == "def" && after.starts_with("__new__")) {
+            return None;
+        }
+        if matches!(name, "def" | "async" | "class") {
             line_idx += 1;
             continue;
         }
-        let end = logical_statement_end(&file.masked, line_idx).min(body_end.saturating_sub(1));
-        let joined_orig = file.lines[line_idx..=end].join("\n");
-        let clean_orig = strip_py_comments_preserve_len(&joined_orig);
-        let Some(eq) = find_assignment_eq(&file.masked[line_idx].text, leading + name.len()) else {
+        let special = name.len() > 2 && name.starts_with('_') && name.ends_with('_');
+        if special
+            || name.starts_with("__")
+            || name == "pass"
+            || trimmed.is_empty()
+            || trimmed.starts_with(['@', '"', '\'', ')', ']', '}', '.'])
+        {
             line_idx = end + 1;
             continue;
-        };
+        }
+        let joined_orig = file.lines[line_idx..=end].join("\n");
+        let clean_orig = strip_py_comments_preserve_len(&joined_orig);
+        // `label: str` declares no member.
+        let eq = find_assignment_eq(&file.masked[line_idx].text, leading + name.len());
+        if eq.is_none() && !name.is_empty() && after.starts_with(':') {
+            line_idx = end + 1;
+            continue;
+        }
+        let eq = eq.filter(|_| !name.is_empty() && after.starts_with(['=', ':']))?;
         let value_text = clean_orig[eq + 1..].trim();
-        let value = if let Some((value, _)) = element_static_value(value_text) {
+        let mut start = line_idx;
+        let value = if let Some(value) = resolved_text(value_text) {
             EnumValue::Text(value)
         } else if let Ok(number) = value_text.replace('_', "").parse::<serde_json::Number>()
+            // A larger integer would lose digits.
+            && (!number.is_f64() || value_text.contains(['.', 'e', 'E']))
             && !has("str")
             && !has("StrEnum")
         {
@@ -5322,6 +5360,16 @@ fn parse_enum_members(
             && parse_python_call(value_text)
                 .is_some_and(|(callee, _)| last_dotted_component(callee) == "auto")
         {
+            // Only the class says what `auto()` makes, so it is cited too.
+            while start > 0
+                && (file.masked[start].indent >= body_indent
+                    || keyword_rest(file.masked[start].text.trim_start(), "class").is_none())
+            {
+                start -= 1;
+            }
+            if end - start > MAX_SPAN_LINE_DIFF as usize {
+                return None;
+            }
             EnumValue::Text(name.to_lowercase())
         } else {
             return None;
@@ -5331,7 +5379,7 @@ fn parse_enum_members(
             out.push(AdapterEnumValue {
                 name: name.to_owned(),
                 value,
-                citation: clamped_citation(&file.lines, &file.rel, line_idx, end, line_idx),
+                citation: clamped_citation(&file.lines, &file.rel, start, end, line_idx),
             });
         }
         line_idx = end + 1;

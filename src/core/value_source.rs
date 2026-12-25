@@ -66,10 +66,56 @@ pub fn pattern_anchors(
     literals: &[LiteralSpan],
     pattern: &str,
 ) -> bool {
-    let mut ids = Ids::default();
-    let id = ids.text(pattern);
-    let tokens = tokens(language, text, literals, &[], &mut ids);
-    tokens.contains(&Token::Literal(id))
+    // A slash may be escaped or not; it is the same expression.
+    let plain = |text: &str| text.replace("\\/", "/");
+    let pattern = plain(pattern);
+    let raws = scan(language, text, literals);
+    // A flag changes what the expression accepts, and a pattern cannot say it.
+    let flagged = |at: usize| {
+        let after = &raws[at + 1..];
+        let option = matches!(after, [comma, Raw::Text(flags), ..]
+            if comma.is(",") && changes_matches(flags));
+        let end = after
+            .iter()
+            .position(|raw| raw.is(")") || *raw == Raw::Newline)
+            .unwrap_or(after.len());
+        option
+            || after[..end].windows(2).any(|raws| {
+                let Raw::Word(word) = raws[1] else {
+                    return false;
+                };
+                raws[0].is(".") && matches!(word, "I" | "M" | "S" | "X")
+                    || [
+                        "ignorecase",
+                        "caseinsensitive",
+                        "multiline",
+                        "dotmatcheslineseparators",
+                        "dotall",
+                        "verbose",
+                    ]
+                    .contains(&normalized(word).as_str())
+            })
+    };
+    (0..raws.len()).any(|at| match &raws[at] {
+        Raw::Text(own) => {
+            let own = plain(own);
+            // PHP writes the delimiters into the string: `"/^a$/"`.
+            let inner = own
+                .strip_prefix('/')
+                .filter(|_| language == Language::Php)
+                .and_then(|own| own.rsplit_once('/'))
+                .filter(|(_, flags)| !changes_matches(flags))
+                .map(|(own, _)| own);
+            (own == pattern || inner == Some(pattern.as_str())) && !flagged(at)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `flags` are those of a regular expression and one of them changes
+/// which texts it matches.
+fn changes_matches(flags: &str) -> bool {
+    flags.chars().all(|c| "dgimsuvxy".contains(c)) && flags.contains(['i', 'm', 's', 'x'])
 }
 
 /// Whether the span shows `value` where it can be the bound `bound` of the
@@ -160,23 +206,32 @@ fn meaning(label: &str) -> Option<&'static [u64]> {
         // `inclusive = false` makes these exclusive.
         "decimalmin" => &[MIN, ABOVE],
         "decimalmax" => &[MAX, BELOW],
-        "gt" | "greaterthan" | "morethan" | "exclusiveminimum" | "exclusivemin" => &[ABOVE],
-        "lt" | "lessthan" | "exclusivemaximum" | "exclusivemax" => &[BELOW],
+        "gt" | "greater" | "greaterthan" | "morethan" | "exclusiveminimum" | "exclusivemin" => {
+            &[ABOVE]
+        }
+        "lt" | "less" | "lessthan" | "exclusivemaximum" | "exclusivemax" => &[BELOW],
+        "exclusivebetween" => &[ABOVE, BELOW],
         "min" => &[MIN, MIN_LENGTH, MIN_ITEMS],
         "max" => &[MAX, MAX_LENGTH, MAX_ITEMS],
-        "minlength" | "minlen" | "minsize" => &[MIN_LENGTH, MIN_ITEMS],
-        "maxlength" | "maxlen" | "maxsize" | "stringlength" => &[MAX_LENGTH, MAX_ITEMS],
+        // After `dive`, the rules of a Go tag are those of the items.
+        "divemin" => &[MIN, MIN_LENGTH],
+        "divemax" => &[MAX, MAX_LENGTH],
+        "minlength" | "minimumlength" | "minlen" | "minsize" => &[MIN_LENGTH, MIN_ITEMS],
+        "maxlength" | "maximumlength" | "maxlen" | "maxsize" | "stringlength" => {
+            &[MAX_LENGTH, MAX_ITEMS]
+        }
         "minitems" => &[MIN_ITEMS],
         "maxitems" => &[MAX_ITEMS],
         "len" | "length" | "size" => &[MIN_LENGTH, MAX_LENGTH, MIN_ITEMS, MAX_ITEMS],
-        DEFAULT | "defaultvalue" | "example" | "examples" | "multipleof" | "decimalplaces"
-        | "status" | "statuscode" => &[],
+        "example" | "examples" | "multipleof" | "decimalplaces" | "status" | "statuscode"
+        | "loaddefault" | "dumpdefault" | "missing" | "initial" | "fallback" => &[],
+        _ if label.starts_with(DEFAULT) => &[],
         _ => return None,
     })
 }
 
 /// Calls that take the default first, or as their only argument.
-const DEFAULT_CALLS: [&str; 14] = [
+const DEFAULT_CALLS: [&str; 17] = [
     "field",
     "query",
     "body",
@@ -191,10 +246,17 @@ const DEFAULT_CALLS: [&str; 14] = [
     "valueor",
     "ordefault",
     "withdefault",
+    "mapor",
+    "catch",
+    "prefault",
 ];
 
-/// Calls that compute a value and refuse none.
-const CLAMPS: [&str; 6] = [
+/// Calls whose numbers bound nothing: they compute a value or answer a request.
+const CLAMPS: [&str; 10] = [
+    "parseint",
+    "tofixed",
+    "httpexception",
+    "abort",
     "clamp",
     "minof",
     "maxof",
@@ -280,9 +342,8 @@ fn canonical_number(text: &str) -> Option<String> {
         None => ("", text.strip_prefix('+').unwrap_or(text)),
     };
     let text = text.replace('_', "");
-    if !text.starts_with(|c: char| c.is_ascii_digit())
-        && !(text.starts_with('.') && text[1..].starts_with(|c: char| c.is_ascii_digit()))
-    {
+    let digits = text.strip_prefix('.').unwrap_or(&text);
+    if !digits.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
     let lower = text.to_ascii_lowercase();
@@ -377,8 +438,10 @@ fn literal_text(language: Language, text: &str, literal: LiteralSpan) -> Option<
     let triple = literal.content_start - literal.start == 3;
 
     if language == Language::JavaScript && quote == '/' {
-        let end = content.rfind('/').unwrap_or(content.len());
-        return Some(content[..end].replace("\\/", "/"));
+        let (own, flags) = content.rsplit_once('/').unwrap_or((content, ""));
+        let after = &text[literal.end..];
+        let after = &after[..after.find(|c| !is_name(c)).unwrap_or(after.len())];
+        return (!changes_matches(flags) && !changes_matches(after)).then(|| own.to_owned());
     }
     let filled = |opener: &str| {
         content.match_indices(opener).any(|(at, _)| {
@@ -421,12 +484,38 @@ fn literal_text(language: Language, text: &str, literal: LiteralSpan) -> Option<
         });
     }
     let plain = quote == '\'' && matches!(language, Language::Php | Language::Ruby);
-    Some(unescaped(content, plain))
+    Some(unescaped(language, content, plain))
+}
+
+/// The text of a Python literal with this `prefix`, or `None` where an escape is
+/// not one that is resolved here.
+#[must_use]
+pub fn python_text(prefix: &str, content: &str) -> Option<String> {
+    let prefix = prefix.to_ascii_lowercase();
+    if prefix.contains(['b', 'f', 't']) {
+        return None;
+    }
+    if prefix.contains('r') {
+        return Some(content.to_owned());
+    }
+    let mut chars = content.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.next(), Some('N' | 'a' | '\n' | '\r' | '0'..='7')) {
+            return None;
+        }
+    }
+    Some(unescaped(Language::Python, content, false))
 }
 
 /// Resolve escapes. One that is not known stays as it is, as in Python's
-/// `"\d"`. In a `plain` literal only the quote and the backslash have one.
-fn unescaped(content: &str, plain: bool) -> String {
+/// `"\d"`; JavaScript, Ruby and Swift leave out its backslash. In a `plain`
+/// literal only the quote and the backslash have one.
+fn unescaped(language: Language, content: &str, plain: bool) -> String {
+    let kept = plain
+        || !matches!(
+            language,
+            Language::JavaScript | Language::Ruby | Language::Swift
+        );
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
     while let Some(at) = rest.find('\\') {
@@ -444,6 +533,9 @@ fn unescaped(content: &str, plain: bool) -> String {
             'n' => Some('\n'),
             't' => Some('\t'),
             'r' => Some('\r'),
+            'b' => Some('\u{8}'),
+            'f' => Some('\u{c}'),
+            'v' => Some('\u{b}'),
             '0' if !after.starts_with(|c: char| c.is_ascii_digit()) => Some('\0'),
             _ => None,
         };
@@ -459,6 +551,7 @@ fn unescaped(content: &str, plain: bool) -> String {
                 .map(|end| (&after[1..end], &after[end + 1..])),
             'x' => after.get(..2).map(|code| (code, &after[2..])),
             'u' => after.get(..4).map(|code| (code, &after[4..])),
+            'U' => after.get(..8).map(|code| (code, &after[8..])),
             _ => None,
         };
         let code = code.and_then(|(code, after)| {
@@ -469,7 +562,9 @@ fn unescaped(content: &str, plain: bool) -> String {
             out.push(c);
             rest = after;
         } else {
-            out.push('\\');
+            if kept {
+                out.push('\\');
+            }
             out.push(c);
             rest = after;
         }
@@ -482,6 +577,7 @@ fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<
     let mut raws: Vec<Raw<'a>> = Vec::new();
     let mut literals = literals.iter().peekable();
     let mut at = 0;
+    let mut depth = 0_usize;
     while let Some(c) = text[at..].chars().next() {
         if let Some(literal) = literals.next_if(|literal| literal.start <= at) {
             if literal.start == at && literal.end > at {
@@ -489,17 +585,32 @@ fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<
                 if language == Language::Go && text[at..].starts_with('`') && is_tag(content) {
                     raws.push(Raw::Tag(content));
                 } else {
-                    raws.push(
-                        literal_text(language, text, *literal)
-                            .map_or(Raw::Symbol("literal"), Raw::Text),
-                    );
+                    let mut own = literal_text(language, text, *literal);
+                    // Python joins literals that follow each other.
+                    if language == Language::Python {
+                        let last = raws.iter().rposition(|raw| *raw != Raw::Newline);
+                        let joined = last.filter(|last| depth > 0 || last + 1 == raws.len());
+                        if let Some(last) = joined
+                            && (raws[last].is("literal") || matches!(raws[last], Raw::Text(_)))
+                        {
+                            own = match (&raws[last], own) {
+                                (Raw::Text(before), Some(own)) => Some(format!("{before}{own}")),
+                                _ => None,
+                            };
+                            raws.truncate(last);
+                        }
+                    }
+                    raws.push(own.map_or(Raw::Symbol("literal"), Raw::Text));
                 }
                 at = literal.end;
             }
             continue;
         }
         let rest = &text[at..];
-        if c.is_ascii_digit() {
+        let point = c == '.'
+            && rest[1..].starts_with(|c: char| c.is_ascii_digit())
+            && !text[..at].ends_with(|c| is_name(c) || ".)]?".contains(c));
+        if c.is_ascii_digit() || point {
             let mut end = 0;
             for (offset, c) in rest.char_indices() {
                 let after = &rest[offset + c.len_utf8()..];
@@ -536,6 +647,20 @@ fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<
             }
             raws.push(number.map_or(Raw::Symbol("number"), Raw::Number));
             at += end;
+            continue;
+        }
+        // `r#type` is called `type`.
+        if language == Language::Rust
+            && let Some(name) = rest.strip_prefix("r#")
+            && name.starts_with(is_name)
+            && !text[..at].ends_with(is_name)
+        {
+            at += 2;
+            continue;
+        }
+        // So is `` `default` ``.
+        if c == '`' && matches!(language, Language::Swift | Language::Kotlin) {
+            at += 1;
             continue;
         }
         if is_name(c) || (c == '$' && rest[1..].starts_with(is_name)) {
@@ -609,6 +734,11 @@ fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<
             // `limit ?: Int` is Kotlin's; TypeScript writes `limit?: number`.
             .filter(|operator| language != Language::JavaScript || **operator != "?:")
             .map_or(c.len_utf8(), |operator| operator.len());
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
         raws.push(Raw::Symbol(&rest[..len]));
         at += len;
     }
@@ -690,12 +820,12 @@ impl Members {
                         let rules = (language == Language::Rust)
                             .then(|| rename_rules(raws, groups, at))
                             .flatten();
-                        members.add(language, raws, items, rules.as_deref(), (open, close));
+                        members.add(language, raws, items, rules.as_deref());
                     }
                 }
                 if !declared {
                     let items = items(language, raws, groups, 0, raws.len(), true);
-                    members.add(language, raws, items, None, (0, raws.len()));
+                    members.add(language, raws, items, None);
                 }
             }
             _ => {}
@@ -709,9 +839,8 @@ impl Members {
         raws: &[Raw<'_>],
         items: Vec<Item>,
         rules: Option<&[String]>,
-        (open, close): (usize, usize),
     ) {
-        let all_renamed = (open..close).any(|at| raws[at].is_word("JsonValue"));
+        let all_renamed = raws.iter().any(|raw| raw.is_word("JsonValue"));
         for item in items {
             let Raw::Word(name) = raws[item.name] else {
                 continue;
@@ -754,6 +883,10 @@ impl Members {
     /// `FAST = auto()` in a `StrEnum`.
     fn python(&mut self, raws: &[Raw<'_>], groups: &Groups) {
         let mut strings = false;
+        // A class can say itself what `auto()` makes.
+        if raws.iter().any(|raw| raw.is_word("_generate_next_value_")) {
+            return;
+        }
         for at in 0..raws.len() {
             if raws[at].is_word("class") {
                 strings = raws.get(at + 2).is_some_and(|raw| raw.is("(")) && {
@@ -797,8 +930,9 @@ impl Members {
                 continue;
             }
             let end = (at..raws.len())
+                .take(LOOKAHEAD)
                 .find(|end| raws[*end].is(";") || raws[*end].is("}") || raws[*end] == Raw::Newline)
-                .unwrap_or(raws.len());
+                .unwrap_or(raws.len().min(at + LOOKAHEAD));
             // `case .active:` and `case active:` belong to a switch.
             if raws[at + 1..end]
                 .iter()
@@ -837,8 +971,18 @@ fn items(
         }
         at
     };
+    // The span may end with the bracket that closes the enum.
+    let over = |mut at: usize| {
+        while at < to && (raws[at] == Raw::Newline || raws[at].is("}") || raws[at].is(";")) {
+            at += 1;
+        }
+        at >= to
+    };
     let mut at = blank(from);
     while at < to {
+        if alone && !found.is_empty() && over(at) {
+            return found;
+        }
         let mut attributes = Vec::new();
         loop {
             let start = at;
@@ -906,7 +1050,7 @@ fn items(
         }
         // After `;` a Java enum has its fields and methods.
         if at >= to || !raws[at].is(",") {
-            if alone && blank(at + 1) < to {
+            if alone && !over(at) {
                 return Vec::new();
             }
             return found;
@@ -1041,6 +1185,16 @@ impl Lexer<'_, '_> {
         while at < raws.len() {
             let parent = self.groups.parent[at];
             let arguments = parent.and_then(|parent| calls.get(&parent).copied());
+            // `examples=[50]`
+            if (raws[at].is("[") || raws[at].is("{"))
+                && (arguments == Some(Arguments::Clamp)
+                    || self
+                        .labelled()
+                        .and_then(|label| self.ids.meanings.get(&label))
+                        .is_some_and(|bounds| bounds.is_empty()))
+            {
+                calls.insert(at, Arguments::Clamp);
+            }
             if let Some(texts) = members.texts.get(&at) {
                 if members.renamed.contains(&at) {
                     self.out.push(Token::Renamed);
@@ -1104,6 +1258,9 @@ impl Lexer<'_, '_> {
                         None => Token::Literal(self.ids.text(text)),
                     };
                     self.out.push(token);
+                    if self.language == Language::Php {
+                        self.rules(text);
+                    }
                     // `"maximum": 100`
                     if raws
                         .get(at + 1)
@@ -1114,7 +1271,12 @@ impl Lexer<'_, '_> {
                     }
                 }
                 Raw::Tag(tag) => self.tag(at, tag),
+                // What `1024 * 1024` makes is not in the span.
+                Raw::Number(_) if self.is_operand(at) => self.out.push(Token::Symbol),
                 Raw::Number(number) => {
+                    if self.labelled().is_none() && self.is_excluded(at) {
+                        self.label("lt", Token::Assign);
+                    }
                     if self.labelled().is_none() {
                         match arguments {
                             Some(Arguments::Clamp) => self.label(DEFAULT, Token::Assign),
@@ -1134,6 +1296,8 @@ impl Lexer<'_, '_> {
                 }
                 Raw::Symbol("=") => match declared.remove(&parent) {
                     Some(name) => self.label(&name, Token::Assign),
+                    // `public int Limit { get; set; } = 20;`
+                    None if at > 0 && raws[at - 1].is("}") => self.label(DEFAULT, Token::Assign),
                     None => self.out.push(Token::Assign),
                 },
                 Raw::Symbol("(") => self.out.push(Token::Opener),
@@ -1168,6 +1332,45 @@ impl Lexer<'_, '_> {
             [.., Token::Label(label), Token::Assign | Token::Opener] => Some(*label),
             _ => None,
         }
+    }
+
+    /// Whether the number at `at` is part of a calculation.
+    fn is_operand(&self, at: usize) -> bool {
+        let operator = |raw: &Raw<'_>| {
+            matches!(
+                raw,
+                Raw::Symbol("*" | "/" | "%" | "+" | "-" | "**" | "<<" | ">>")
+            )
+        };
+        self.raws.get(at + 1).is_some_and(operator)
+            || at.checked_sub(1).is_some_and(|at| operator(&self.raws[at]))
+    }
+
+    /// Whether the number at `at` ends a range that it is not in, as in `1..100`.
+    fn is_excluded(&self, at: usize) -> bool {
+        match at.checked_sub(1).map(|at| &self.raws[at]) {
+            Some(Raw::Symbol("..<") | Raw::Word("until")) => true,
+            Some(Raw::Symbol("..")) => self.language == Language::Rust,
+            Some(Raw::Symbol("...")) => self.language == Language::Ruby,
+            _ => false,
+        }
+    }
+
+    /// The label of the annotation at `at`. Its other argument says whether
+    /// `@DecimalMin` allows the number itself.
+    fn annotation(&self, at: usize, word: &str) -> String {
+        let (inclusive, exclusive) = match normalized(word).as_str() {
+            "decimalmin" => ("minimum", "gt"),
+            "decimalmax" => ("maximum", "lt"),
+            _ => return word.to_owned(),
+        };
+        let Some(close) = self.groups.partner.get(at + 1).copied().flatten() else {
+            return word.to_owned();
+        };
+        let excluded = self.raws[at + 1..close].windows(3).any(|raws| {
+            raws[0].is_word("inclusive") && raws[1].is("=") && raws[2].is_word("false")
+        });
+        if excluded { exclusive } else { inclusive }.to_owned()
     }
 
     fn is_own(&self, name: &str) -> bool {
@@ -1207,8 +1410,8 @@ impl Lexer<'_, '_> {
             && let Some((callee, word)) = self.callee(at)
             && (self.is_annotation(callee) || self.language == Language::Csharp)
         {
-            let word = word.to_owned();
-            self.label(&word, Token::Opener);
+            let label = self.annotation(callee, word);
+            self.label(&label, Token::Opener);
             return;
         }
         let bounds = meaning(&normalized(name)).is_some_and(|bounds| !bounds.is_empty());
@@ -1222,7 +1425,13 @@ impl Lexer<'_, '_> {
         } else {
             !bounds && self.declares_own(at)
         };
-        let name = if default { DEFAULT } else { name };
+        let name = match name {
+            _ if default => DEFAULT,
+            // Rails: `length: { minimum: 2 }`
+            "minimum" if self.language == Language::Ruby => "min",
+            "maximum" if self.language == Language::Ruby => "max",
+            _ => name,
+        };
         self.label(name, Token::Assign);
         if self.raws[mark].is(":") {
             declared.insert(self.groups.parent[at], name.to_owned());
@@ -1302,7 +1511,8 @@ impl Lexer<'_, '_> {
         } else if DEFAULT_CALLS.contains(&name.as_str()) {
             self.label(DEFAULT, Token::Opener);
         } else {
-            self.label(word, Token::Opener);
+            let label = self.annotation(at, word);
+            self.label(&label, Token::Opener);
         }
     }
 
@@ -1360,17 +1570,37 @@ impl Lexer<'_, '_> {
                 .any(|kind| name.starts_with(kind)));
         let mut rest = tag;
         while let Some((key, after)) = rest.split_once(":\"") {
-            let end = (0..after.len())
-                .find(|at| after[*at..].starts_with('"') && !after[..*at].ends_with('\\'))
+            let end = after
+                .match_indices('"')
+                .map(|(at, _)| at)
+                .find(|at| !after[..*at].ends_with('\\'))
                 .unwrap_or(after.len());
-            let value = unescaped(&after[..end], false);
+            let value = unescaped(Language::Go, &after[..end], false);
             rest = after.get(end + 1..).unwrap_or("").trim_start();
             let key = key.trim();
             match key {
                 "enums" | "enum" => self.listed(value.split(','), numeric),
                 "validate" | "binding" => {
+                    let dives = value.split(',').any(|rule| rule == "dive");
+                    let mut dived = false;
                     for rule in value.split([',', '|']) {
+                        dived |= rule == "dive";
                         match rule.split_once('=') {
+                            Some(("ne" | "excludes" | "excludesall", _)) => {
+                                self.out.push(Token::Symbol);
+                            }
+                            Some((rule @ ("min" | "gte" | "max" | "lte"), value)) => {
+                                let least = matches!(rule, "min" | "gte");
+                                let label = match (least, dives, dived) {
+                                    (true, false, _) => "min",
+                                    (false, false, _) => "max",
+                                    (true, _, false) => "minitems",
+                                    (false, _, false) => "maxitems",
+                                    (true, _, true) => "divemin",
+                                    (false, _, true) => "divemax",
+                                };
+                                self.setting(label, value);
+                            }
                             Some(("oneof" | "eq" | "oneofci", values)) => {
                                 self.listed(words(values).into_iter(), numeric);
                             }
@@ -1382,7 +1612,9 @@ impl Lexer<'_, '_> {
                 _ => {
                     for (at, part) in value.split(',').enumerate() {
                         match part.split_once('=') {
-                            Some((name, value)) if at > 0 => self.setting(name, value),
+                            Some((name, value)) if at > 0 || key == "jsonschema" => {
+                                self.setting(name, value);
+                            }
                             _ if at == 0 => self.setting(key, part),
                             _ => self.out.push(Token::Symbol),
                         }
@@ -1390,6 +1622,25 @@ impl Lexer<'_, '_> {
                 }
             }
             self.out.push(Token::Symbol);
+        }
+    }
+
+    /// Laravel's `'integer|min:1|max:100'` and `'in:fast,slow'`.
+    fn rules(&mut self, text: &str) {
+        for rule in text.split('|') {
+            match rule.split_once(':') {
+                Some(("in", values)) => self.listed(values.split(','), false),
+                Some((name @ ("min" | "max" | "gte" | "lte" | "gt" | "lt"), value)) => {
+                    self.setting(name, value);
+                }
+                Some(("between", values)) => {
+                    if let Some((least, most)) = values.split_once(',') {
+                        self.setting("min", least);
+                        self.setting("max", most);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1405,9 +1656,11 @@ impl Lexer<'_, '_> {
 
     fn setting(&mut self, name: &str, value: &str) {
         let bounds = meaning(&normalized(name)).is_some_and(|bounds| !bounds.is_empty());
+        let excluded = meaning(&normalized(name)).is_some_and(<[u64]>::is_empty);
         self.label(name, Token::Assign);
         let token = match canonical_number(value).filter(|_| bounds) {
             Some(number) => Token::Number(self.ids.number(number)),
+            None if excluded => Token::Symbol,
             None => Token::Literal(self.ids.text(value)),
         };
         self.out.push(token);
@@ -1433,7 +1686,10 @@ fn words(values: &str) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::core::fragment::Constraint;
-    use crate::io::citation_reader::{AnchorRules, AnchorTarget, anchor_language};
+    use crate::io::citation_reader::{
+        AnchorLanguage, AnchorRules, AnchorTarget, anchor_language, constraint_source,
+        strip_comments_in,
+    };
     use Bound::{ExclusiveMinimum, MaxItems, MaxLength, Maximum, MinLength, Minimum};
 
     fn anchors(file: &str, text: &str, names: &[&str], constraint: Constraint) -> bool {
@@ -1441,12 +1697,13 @@ mod tests {
             constraint,
             names: names.iter().map(|name| (*name).to_owned()).collect(),
         };
-        AnchorRules::empty().matches_in(
-            crate::core::evidence::ElementKind::RequestField,
-            &target,
-            text,
-            anchor_language(std::path::Path::new(file)),
-        )
+        let language = anchor_language(std::path::Path::new(file));
+        let text = match language {
+            AnchorLanguage::Rust | AnchorLanguage::Python => constraint_source(text, language),
+            _ => strip_comments_in(text, language),
+        };
+        let kind = crate::core::evidence::ElementKind::RequestField;
+        AnchorRules::empty().matches_in(kind, &target, &text, language)
     }
 
     fn text(file: &str, source: &str, value: &str) -> bool {
@@ -1715,5 +1972,185 @@ mod tests {
         assert!(pattern("a.ts", "new RegExp(\"^\\\\d+/x$\")"));
         assert!(pattern("a.go", "regexp.MustCompile(`^\\d+/x$`)"));
         assert!(!pattern("a.py", "Field(pattern=r\"^\\d+/xy$\")"));
+    }
+
+    #[test]
+    fn strings_and_attributes_are_read_in_full() {
+        assert!(text("a.py", "RED = \"#ff0000\"  # not \"blue\"", "#ff0000"));
+        assert!(!text("a.py", "RED = \"#ff0000\"  # not \"blue\"", "blue"));
+        assert!(text("a.py", "B = 'http://b'", "http://b"));
+        assert!(!text("a.py", "\"\"\"fast\"\"\"", "fast"));
+        assert!(text("a.rs", "const A: &str = \"a//b\"; // \"c\"", "a//b"));
+        assert!(!text("a.rs", "const A: &str = \"a//b\"; // \"c\"", "c"));
+        assert!(!text("a.rs", "#[doc = \"fast\"]\nstruct A;", "fast"));
+        let inline = "pub enum Kind { #[serde(rename = \"f\")] Fast, SlowOne }";
+        assert!(text("a.rs", inline, "f"));
+        assert!(!text("a.rs", inline, "Fast"));
+        assert!(text("a.rs", "r#Type,", "Type"));
+        assert!(bound(
+            "a.rs",
+            "#[garde(range(min = 1, max = 100))]",
+            Minimum,
+            "1"
+        ));
+        assert!(bound(
+            "a.rs",
+            "#[validate(length(max = 9))]",
+            MaxLength,
+            "9"
+        ));
+    }
+
+    #[test]
+    fn words_near_a_number_exclude_it() {
+        for (file, source, bound_of, value) in [
+            ("a.py", "x: float = Field(ge=.5)", Minimum, "5"),
+            (
+                "a.cs",
+                "[StringLength(100, MinimumLength = 6)]",
+                MaxLength,
+                "6",
+            ),
+            ("a.cs", "RuleFor(x => x.A).MaximumLength(9)", MinLength, "9"),
+            (
+                "a.cs",
+                "public int Limit { get; set; } = 20;",
+                Maximum,
+                "20",
+            ),
+            ("a.py", "limit: int = Query(examples=[50])", Maximum, "50"),
+            ("a.py", "DEFAULT_LIMIT = 10", Maximum, "10"),
+            ("a.py", "limit = Int(load_default=20)", Maximum, "20"),
+            ("a.py", "x: int = Field(le=1024 * 1024)", Maximum, "1024"),
+            ("a.py", "raise HTTPException(400)", Maximum, "400"),
+            ("a.ts", "const limit = parseInt(x, 10)", Maximum, "10"),
+            ("a.ts", "z.number().catch(20)", Maximum, "20"),
+            ("a.rs", "(1..100).contains(&limit)", Maximum, "100"),
+            ("a.kt", "limit in 1 until 100", Maximum, "100"),
+            (
+                "A.java",
+                "@DecimalMin(value = \"0.0\", inclusive = false)",
+                Minimum,
+                "0",
+            ),
+            ("A.java", "@DecimalMin(\"0.0\")", ExclusiveMinimum, "0"),
+            (
+                "a.go",
+                "Tags []string `validate:\"max=5,dive,max=10\"`",
+                MaxItems,
+                "10",
+            ),
+        ] {
+            assert!(!bound(file, source, bound_of, value), "{file}: {source}");
+        }
+        for (file, source, bound_of, value) in [
+            ("a.py", "x: float = Field(ge=.5)", Minimum, "0.5"),
+            (
+                "a.cs",
+                "[StringLength(100, MinimumLength = 6)]",
+                MinLength,
+                "6",
+            ),
+            (
+                "a.cs",
+                "[StringLength(100, MinimumLength = 6)]",
+                MaxLength,
+                "100",
+            ),
+            (
+                "a.rs",
+                "(1..100).contains(&limit)",
+                Bound::ExclusiveMaximum,
+                "100",
+            ),
+            (
+                "A.java",
+                "@DecimalMin(value = \"0.0\", inclusive = false)",
+                ExclusiveMinimum,
+                "0",
+            ),
+            (
+                "a.go",
+                "Tags []string `validate:\"max=5,dive,max=10\"`",
+                MaxItems,
+                "5",
+            ),
+            (
+                "a.go",
+                "Name string `validate:\"lte=100\"`",
+                MaxLength,
+                "100",
+            ),
+            (
+                "a.go",
+                "N int `description:\"Größe\" validate:\"max=7\"`",
+                Maximum,
+                "7",
+            ),
+            (
+                "a.go",
+                "N int `jsonschema:\"minimum=1,maximum=100\"`",
+                Minimum,
+                "1",
+            ),
+            (
+                "a.rb",
+                "length: { minimum: 2, maximum: 50 }",
+                MaxLength,
+                "50",
+            ),
+            (
+                "a.php",
+                "'limit' => 'integer|min:1|max:100'",
+                Maximum,
+                "100",
+            ),
+        ] {
+            assert!(bound(file, source, bound_of, value), "{file}: {source}");
+        }
+    }
+
+    #[test]
+    fn values_that_are_not_sent_or_not_allowed() {
+        let json_value = "enum class Kind(@JsonValue val v: String) { FAST(\"fast\") }";
+        assert!(!text("A.kt", json_value, "FAST"));
+        assert!(text("A.kt", json_value, "fast"));
+        assert!(!text("a.go", "K string `validate:\"ne=red\"`", "red"));
+        assert!(!text("a.go", "K string `default:\"c\"`", "c"));
+        assert!(!text("a.py", "K = 'a' 'b'", "a"));
+        assert!(text("a.py", "K = 'a' 'b'", "ab"));
+        assert!(text("a.py", "class K:\n    A = 'a'\n    'about a'", "a"));
+        let own =
+            "class K(StrEnum):\n    def _generate_next_value_(n, *a): return n\n    A = auto()";
+        assert!(!text("a.py", own, "a"));
+        for (file, source) in [
+            ("a.rs", "    Fast,\n    Slow,\n}"),
+            ("A.java", "    Fast,\n    Slow;\n}"),
+            ("a.swift", "case `Slow`"),
+            ("a.php", "'kind' => 'in:Fast,Slow'"),
+        ] {
+            assert!(text(file, source, "Slow"), "{file}: {source}");
+        }
+    }
+
+    #[test]
+    fn flags_change_a_pattern() {
+        let pattern = |file: &str, source: &str, pattern: &str| {
+            anchors(
+                file,
+                source,
+                &["id"],
+                Constraint::Pattern(pattern.to_owned()),
+            )
+        };
+        assert!(!pattern("a.ts", "z.string().regex(/^a$/i)", "^a$"));
+        assert!(pattern("a.ts", "z.string().regex(/^a$/u)", "^a$"));
+        assert!(!pattern("a.ts", "new RegExp(\"^a$\", \"i\")", "^a$"));
+        assert!(!pattern("a.py", "re.compile(r\"^a$\", re.I)", "^a$"));
+        assert!(pattern("a.py", "re.match(r\"^a$\", s)", "^a$"));
+        assert!(pattern("a.py", "Field(pattern=r\"^#//\\d$\")", "^#//\\d$"));
+        assert!(pattern("a.ts", "z.string().regex(/^a\\/b$/)", "^a\\/b$"));
+        assert!(pattern("a.php", "'regex' => '/^a$/'", "^a$"));
+        assert!(!pattern("a.php", "'regex' => '/^a$/i'", "^a$"));
     }
 }

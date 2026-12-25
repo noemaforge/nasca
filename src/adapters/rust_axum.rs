@@ -5013,6 +5013,9 @@ struct SerdeAttrs {
     content: Option<String>,
     untagged: bool,
     transparent: bool,
+    /// The name is not all that decides what is sent or accepted: a conversion,
+    /// a function, `other`, or another name in each direction.
+    opaque: bool,
 }
 
 /// `serde(rename_all = "...")` casing rules.
@@ -5147,7 +5150,10 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
                 } else if bytes.get(after) == Some(&b'(') {
                     find_matching_delim(source, after, b'(', b')').and_then(|close| {
                         i = close + 1;
-                        directional_serde_string(source, after + 1, close)
+                        let (serialize, deserialize) =
+                            directional_serde_strings(source, after + 1, close);
+                        attrs.opaque |= serialize != deserialize;
+                        serialize.or(deserialize)
                     })
                 } else {
                     None
@@ -5209,6 +5215,17 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
                 continue;
             }
             _ => {
+                attrs.opaque |= matches!(
+                    key,
+                    "into"
+                        | "from"
+                        | "try_from"
+                        | "remote"
+                        | "other"
+                        | "with"
+                        | "serialize_with"
+                        | "deserialize_with"
+                );
                 if bytes.get(after) == Some(&b'(') {
                     i = find_matching_delim(source, after, b'(', b')')
                         .map_or(end, |close| close + 1);
@@ -5228,7 +5245,11 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
 /// Deterministic choice for the shared schema: the `serialize` spelling wins
 /// (the name the server emits on the wire), falling back to `deserialize`
 /// when only that direction is given.
-fn directional_serde_string(source: &str, start: usize, end: usize) -> Option<String> {
+fn directional_serde_strings(
+    source: &str,
+    start: usize,
+    end: usize,
+) -> (Option<String>, Option<String>) {
     let bytes = source.as_bytes();
     let mut serialize = None;
     let mut deserialize = None;
@@ -5263,7 +5284,7 @@ fn directional_serde_string(source: &str, start: usize, end: usize) -> Option<St
         }
         i = advance_char(source, i);
     }
-    serialize.or(deserialize)
+    (serialize, deserialize)
 }
 
 /// Skip one serde option value (`= "..."` or `= path`) and return its end.
@@ -6453,6 +6474,7 @@ struct VariantInfo {
     wire_name: String,
     citation: Citation,
     payload: VariantPayload,
+    opaque: bool,
 }
 
 fn parse_enum_variants(
@@ -6462,9 +6484,11 @@ fn parse_enum_variants(
     open: usize,
     close: usize,
     container: &SerdeAttrs,
-) -> Vec<VariantInfo> {
+) -> (Vec<VariantInfo>, bool) {
     let bytes = source.as_bytes();
     let mut variants = Vec::new();
+    // Whether all that stands between the braces was read.
+    let mut complete = true;
     let mut attrs: Vec<AttrBlock> = Vec::new();
     let mut attr_start: Option<usize> = None;
     let mut i = open + 1;
@@ -6490,6 +6514,7 @@ fn parse_enum_variants(
         }
         if !is_ident_start(bytes[i]) {
             if !bytes[i].is_ascii_whitespace() {
+                complete &= bytes[i] == b',';
                 attrs.clear();
                 attr_start = None;
             }
@@ -6498,6 +6523,7 @@ fn parse_enum_variants(
         }
         let name_start = i;
         let (name_end, rust_name) = scan_logical_ident(source, i);
+        complete &= bytes.get(name_end).is_none_or(u8::is_ascii);
         let serde = collect_serde_attrs(source, &attrs);
         let after = skip_trivia_until(source, name_end, close);
         let mut payload = VariantPayload::Unit;
@@ -6552,13 +6578,14 @@ fn parse_enum_variants(
                 wire_name,
                 citation: property_citation(lines, rel, start, payload_end, name_start),
                 payload,
+                opaque: serde.opaque,
             });
         }
         attrs.clear();
         attr_start = None;
         i = next.max(name_end);
     }
-    variants
+    (variants, complete)
 }
 
 /// Parse the types of a tuple-variant payload.
@@ -6744,15 +6771,17 @@ fn tagged_enum_properties(
     properties
 }
 
-/// The values of an enum with only unit variants in serde's default (externally
-/// tagged) representation, where each is sent as its name.
-fn unit_enum_values(container: &SerdeAttrs, variants: &[VariantInfo]) -> Vec<AdapterEnumValue> {
-    let all_unit = variants
-        .iter()
-        .all(|variant| matches!(variant.payload, VariantPayload::Unit));
-    if !all_unit || container.tag.is_some() || container.untagged {
-        return Vec::new();
-    }
+/// Whether an enum has only unit variants in serde's default (externally tagged)
+/// representation, where each is sent as its name.
+fn is_unit_enum(container: &SerdeAttrs, variants: &[VariantInfo]) -> bool {
+    container.tag.is_none()
+        && !container.untagged
+        && variants
+            .iter()
+            .all(|variant| matches!(variant.payload, VariantPayload::Unit))
+}
+
+fn unit_enum_values(variants: &[VariantInfo]) -> Vec<AdapterEnumValue> {
     let mut values: Vec<AdapterEnumValue> = Vec::new();
     for variant in variants {
         let value = EnumValue::Text(variant.wire_name.clone());
@@ -6874,13 +6903,23 @@ fn parse_enum_item(
     };
     let item_attrs = collect_item_attrs(source, attrs);
     let schema = if item_attrs.derive_serde {
-        let variants = parse_enum_variants(source, lines, rel, open, close, &item_attrs.serde);
+        let (variants, complete) =
+            parse_enum_variants(source, lines, rel, open, close, &item_attrs.serde);
         let citation = declaration_citation(lines, rel, attrs, name_start, open);
-        let enum_values = unit_enum_values(&item_attrs.serde, &variants);
-        let properties = if enum_values.is_empty() {
-            enum_properties(&item_attrs.serde, &variants, &citation)
+        // An enum of names is never an object, but its values are listed only
+        // when they are certain.
+        let names = is_unit_enum(&item_attrs.serde, &variants);
+        let certain =
+            complete && !item_attrs.serde.opaque && !variants.iter().any(|variant| variant.opaque);
+        let enum_values = if names && certain {
+            unit_enum_values(&variants)
         } else {
             Vec::new()
+        };
+        let properties = if names {
+            Vec::new()
+        } else {
+            enum_properties(&item_attrs.serde, &variants, &citation)
         };
         Some(SchemaDraft {
             name,

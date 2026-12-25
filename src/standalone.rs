@@ -474,7 +474,11 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
                                         text, name, *location, identifier, language,
                                     )
                                 }
-                                Some(target) => rules.matches_in(gate_kind, target, text, language),
+                                Some(target) => {
+                                    let constraint = reader.constraint_text(&source, target);
+                                    let text = constraint.as_deref().unwrap_or(text);
+                                    rules.matches_in(gate_kind, target, text, language)
+                                }
                                 None => true,
                             };
                             reader.verify_citation_without_snippet(&source, Some(&predicate))

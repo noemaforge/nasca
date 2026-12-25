@@ -496,7 +496,10 @@ Additional rules:
   other crates contribute no named fields; this is a documented static
   discovery limitation.
 - An externally tagged enum with only unit variants is a string. Its variants
-  are listed in `enum_values` with their wire names. Other enums are projected
+  are listed in `enum_values` with their wire names. None is listed when the names
+  do not decide what is sent and accepted: with serde's `into`, `from`, `try_from`,
+  `remote` or `other`, with another name in each direction, or with a variant that
+  the adapter cannot read. Other enums are projected
   into the same flat property map because the schema contract has no `oneOf`
   element. Externally tagged enums with a payload keep one
   property per variant key (unit variants `string`, newtype variants with the
@@ -1007,8 +1010,9 @@ exposes `AdapterProperty` metadata keyed by wire name:
 Inherited fields are merged from discovered base models (own fields win).
 The members of an `Enum`, `StrEnum` or `IntEnum` class are listed in
 `enum_values` with the value that is sent, and the schema has no properties.
-`auto()` is read only in a `StrEnum`. If one member cannot be read, or strings
-and numbers are mixed, none is listed. Schemas are
+`auto()` is read only in a `StrEnum`, in the first lines of the class: its citation
+starts at the class. If one member cannot be read, or strings and numbers are
+mixed, or the class defines `__new__` or `_ignore_`, none is listed. Schemas are
 deduplicated by name and sorted by name.
 
 Not interpreted: `Config`/`model_config` `alias_generator`, validators,
