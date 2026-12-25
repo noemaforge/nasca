@@ -211,8 +211,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Constraint.lean"
-read_against = ""
-read_digest = ""
+read_against = "d9fe22d38f05"
+read_digest = "v1:sha256:84a9ef6ffa3b46c9c3727aa61778dec11783656e95295065cb31971f38cec986"
 # Turning source into tokens (`src/core/value_source.rs`) is outside the model.
 # The model's comment states what it owes it.
 rust = [
