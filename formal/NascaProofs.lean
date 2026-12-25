@@ -12,4 +12,5 @@ import NascaProofs.Lexical
 import NascaProofs.RouteAnchor
 import NascaProofs.Bundle
 import NascaProofs.ProbeReplay
+import NascaProofs.ParamKey
 import NascaProofs.Audit

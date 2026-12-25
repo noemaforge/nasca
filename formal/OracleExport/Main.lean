@@ -24,6 +24,7 @@ import OracleExport.LexicalVectors
 import OracleExport.RouteAnchorVectors
 import OracleExport.BundleVectors
 import OracleExport.ProbeReplayVectors
+import OracleExport.ParamKeyVectors
 
 open Nasca.Oracle
 
@@ -41,7 +42,8 @@ def allVectors : List Vectors := [
   LexicalVectors.vectors,
   RouteAnchorVectors.vectors,
   BundleVectors.vectors,
-  ProbeReplayVectors.vectors
+  ProbeReplayVectors.vectors,
+  ParamKeyVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do
