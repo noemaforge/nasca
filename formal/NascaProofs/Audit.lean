@@ -25,6 +25,7 @@ import NascaProofs.Lock
 import NascaProofs.BundleTrust
 import NascaProofs.Context
 import NascaProofs.SchemaInline
+import NascaProofs.Constraint
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -505,3 +506,23 @@ import NascaProofs.SchemaInline
 #print axioms Nasca.SchemaInline.different_inline_port_fails
 #print axioms Nasca.SchemaInline.renamed_port_fails
 #print axioms Nasca.SchemaInline.mentioned_schema_is_not_dropped
+#print axioms Nasca.Constraint.member_sound
+#print axioms Nasca.Constraint.text_anchor_sound
+#print axioms Nasca.Constraint.number_anchor_iff
+#print axioms Nasca.Constraint.literal_anchors
+#print axioms Nasca.Constraint.given_member_does_not_anchor
+#print axioms Nasca.Constraint.renamed_member_does_not_anchor
+#print axioms Nasca.Constraint.plain_member_anchors
+#print axioms Nasca.Constraint.shown_after_label
+#print axioms Nasca.Constraint.shown_after_other
+#print axioms Nasca.Constraint.bound_anchor_sound
+#print axioms Nasca.Constraint.other_label_does_not_anchor
+#print axioms Nasca.Constraint.own_label_anchors
+#print axioms Nasca.Constraint.unknown_label_anchors
+#print axioms Nasca.Constraint.keptValues_all
+#print axioms Nasca.Constraint.keptValues_none
+#print axioms Nasca.Constraint.kept_verified
+#print axioms Nasca.Constraint.dropping_widens
+#print axioms Nasca.Constraint.shortened_enum_refuses
+#print axioms Nasca.Constraint.null_iff_nullable
+#print axioms Nasca.Constraint.value_iff_listed

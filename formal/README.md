@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, and SchemaInline. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, and Constraint. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -64,6 +64,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/BundleTrust.lean` | When a signed bundle is accepted (issue #146) — mirrors `src/core/bundle_trust.rs`. |
 | `NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out (issue #147) — mirrors `src/core/context.rs`. |
 | `NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to (issue #190) — mirrors `src/core/schema_inline.rs`. |
+| `NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails (issues #159, #164) — mirrors `src/core/constraint.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -86,7 +87,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(466 in total), including all supporting lemmas, and
+(486 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -360,6 +361,20 @@ function, so `tests/issue147.rs` compares the bytes instead.
 | `different_inline_port_fails` | An inline schema with another type, or without a field, is reported. |
 | Supporting lemmas (the rest of the file) | Used above; all are audited. |
 
+### `Constraint.lean` (`src/core/constraint.rs`)
+
+- `text_anchor_sound`, `bound_anchor_sound`: an allowed value is shown only by a
+  literal or by a member that has no other value, and a bound only by its number
+  where the label can mean that bound.
+- `given_member_does_not_anchor`, `renamed_member_does_not_anchor`,
+  `other_label_does_not_anchor`: `fast = "Extreme Speed"` does not show `fast`,
+  and `gt=0` is no `minimum`.
+- `kept_verified`, `dropping_widens`: only verified claims are written, and what
+  is dropped never makes the contract refuse a value that the draft allows.
+  `shortened_enum_refuses` shows why an `enum` is kept whole or not at all.
+- `null_iff_nullable`: a written `enum` accepts `null` exactly when the field may
+  be `null`.
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -414,7 +429,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, and `SchemaInline` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, and `Constraint` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`
