@@ -259,6 +259,7 @@ expect_in "$case_dir/outputs" "command=changes"
 expect_in "$case_dir/outputs" "exit-code-class=pass"
 expect_in "$case_dir/outputs" "findings=0"
 expect_in "$case_dir/summary" "| Port gate | passed |"
+expect_in "$case_dir/summary" "| Port citations | not checked |"
 port_sarif="$(sed -n 's/^sarif-file=//p' "$case_dir/outputs" | tail -n1)"
 expect_file "$port_sarif"
 if ! python3 - "$port_sarif" <<'CLEAN_SARIF_PY'
@@ -272,6 +273,17 @@ then
   failures=$((failures + 1))
   echo "FAIL $case_name: clean port SARIF assertions failed" >&2
 fi
+
+# 8d2. A sidecar copied from the original fails once port-source is given.
+begin_case port-gate-copied-evidence 4
+cp -R "${root}/examples/port-conformance/axum" "$case_repo/original"
+cp -R "${root}/examples/port-conformance/fastapi" "$case_repo/port"
+cp "$case_repo/original/evidence.json" "$case_repo/port/evidence.json"
+run_action INPUT_PORT_GATE=true INPUT_SPEC_A=original/openapi.yaml INPUT_SPEC_B=port/openapi.yaml \
+  INPUT_PORT_SOURCE=port INPUT_WORKING_DIRECTORY=src
+end_case
+expect_in "$case_dir/outputs" "exit-code-class=missing-evidence"
+expect_in "$case_dir/summary" "| Port citations | checked,"
 
 # 8e. A relative briefs path also resolves from the caller and scopes the gate.
 begin_case port-gate-briefs 0

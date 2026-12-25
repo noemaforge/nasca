@@ -50,8 +50,12 @@ inputs:
     description: "Port gate: permit PORT-MISSING records instead of failing on them"
     required: false
     default: "false"
+  port-source:
+    description: "Port gate: port source checkout; verifies the port's citations there (requires spec-a + spec-b)"
+    required: false
+    default: ""
   skip-evidence:
-    description: "Port gate: downgrade a missing evidence.json sidecar to a warning"
+    description: "Port gate: downgrade missing evidence (no evidence.json, or unsupported port elements) to a warning"
     required: false
     default: "false"
   accept-fingerprint-skew:
@@ -216,6 +220,7 @@ runs:
         INPUT_BRIEFS: ${{ inputs.briefs }}
         INPUT_ALLOW_ADDED: ${{ inputs.allow-added }}
         INPUT_ALLOW_MISSING: ${{ inputs.allow-missing }}
+        INPUT_PORT_SOURCE: ${{ inputs.port-source }}
         INPUT_SKIP_EVIDENCE: ${{ inputs.skip-evidence }}
         INPUT_ACCEPT_FINGERPRINT_SKEW: ${{ inputs.accept-fingerprint-skew }}
         INPUT_CONFIG: ${{ inputs.config }}

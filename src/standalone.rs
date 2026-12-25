@@ -1085,6 +1085,43 @@ fn parse_grade(value: &str) -> Option<Evidence> {
 // OpenAPI walk: the element set the emitted document expresses
 // ---------------------------------------------------------------------------
 
+/// Whether a contract's elements are supported by an evidence sidecar.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContractEvidence {
+    /// Structural elements that need evidence, as sorted canonical pointers.
+    pub required: Vec<String>,
+    /// Required elements with an admissible entry that carries its citation.
+    pub covered: Vec<String>,
+}
+
+/// Compare the elements of an OpenAPI document with an evidence sidecar.
+///
+/// `lookup` returns an entry's grade spelling and whether it has a citation.
+/// Summaries and descriptions are left out: they are prose, which the port
+/// gate ignores. Citations are not read here; [`run`] does that.
+#[must_use]
+pub fn contract_evidence<'a>(
+    spec: &serde_yaml_ng::Value,
+    lookup: impl Fn(&str) -> Option<(&'a str, bool)>,
+) -> ContractEvidence {
+    let mut result = ContractEvidence::default();
+    for (pointer, element) in walk_spec(spec).required {
+        if element.gate_kind == ElementKind::Description {
+            continue;
+        }
+        let supported = lookup(&pointer).is_some_and(|(grade, cited)| {
+            parse_grade(grade).is_some_and(|parsed| {
+                is_admissible(element.gate_kind, parsed) && (cited || parsed == Evidence::Inferred)
+            })
+        });
+        if supported {
+            result.covered.push(pointer.clone());
+        }
+        result.required.push(pointer);
+    }
+    result
+}
+
 /// One element discovered in the emitted OpenAPI document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpecElement {

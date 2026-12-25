@@ -250,6 +250,20 @@ fn commit(repo: &Path, message: &str) -> String {
     git(repo, &["rev-parse", "HEAD"]).trim().to_owned()
 }
 
+/// Give every contract element an evidence entry, so that a scenario about
+/// drift or skew is not also a missing-evidence failure (issue #186).
+fn complete_evidence(spec: &Value, evidence: &Value) -> Value {
+    let mut evidence = evidence.clone();
+    let spec = serde_yaml_ng::to_value(spec).expect("spec value");
+    let elements = evidence["elements"].as_object_mut().expect("elements");
+    for pointer in nasca::standalone::contract_evidence(&spec, |_| None).required {
+        elements.entry(pointer).or_insert_with(|| {
+            json!({"evidence": "cited", "citation": {"file": "src/filled.rs", "start_line": 1, "end_line": 1}})
+        });
+    }
+    evidence
+}
+
 fn write_side(
     dir: &Path,
     spec: &Value,
@@ -268,7 +282,8 @@ fn write_side(
         Some(evidence) => {
             fs::write(
                 &evidence_path,
-                serde_json::to_vec_pretty(evidence).expect("evidence json"),
+                serde_json::to_vec_pretty(&complete_evidence(spec, evidence))
+                    .expect("evidence json"),
             )
             .expect("write evidence");
         }

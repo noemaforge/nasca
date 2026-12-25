@@ -55,7 +55,23 @@ it against the new local implementation before running the gate. Inactive
 steps remain commented because they need a value, authentication, or a
 state-changing review; do not silently enable them.
 
-## 3. Gate the staged port
+## 3. Verify the port's evidence
+
+The gate compares contracts. First check that the port's own contract is backed
+by the port's own source:
+
+```bash
+nasca verify --strict \
+  --spec examples/port-conformance/fastapi/openapi.yaml \
+  --evidence examples/port-conformance/fastapi/evidence.json \
+  --repo examples/port-conformance/fastapi
+```
+
+`--strict` fails on a stale citation, on an element without evidence, on
+evidence for an element that does not exist, and on a recorded commit that is
+not the checkout's `HEAD`.
+
+## 4. Gate the staged port
 
 The manifest is the gate scope. This is what allows the rest of the service to
 remain unported without weakening checks on `getNode`:
@@ -73,8 +89,8 @@ with the step 1 `nasca port brief ... --out ../port-briefs` command, or point
 
 Only `getNode` and its transitive schema closure are compared. Other operations
 are reported as `OUT-OF-SCOPE`, not as additions or removals. Missing evidence
-still fails unless explicitly relaxed with `--skip-evidence`; structural drift
-and fingerprint skew keep their existing exit codes and relaxation rules. The
+for the operations and schemas in scope still fails unless explicitly relaxed
+with `--skip-evidence`; structural drift and fingerprint skew keep their existing exit codes and relaxation rules. The
 manifest's `spec_sha256` (and, in git mode, `commit`) is checked against the
 original side before diffing, and manifest operations absent from the original
 contract fail `invalid_briefs`; regenerate the briefs after committing source
@@ -91,11 +107,37 @@ nasca changes --profile port \
 ```
 
 That unscoped check compares all three operations and passes with zero flags.
+
+### What the gate checks in `evidence.json`
+
+| Check | When |
+| --- | --- |
+| `evidence.json` exists on both sides | always |
+| Every structural element of the port's contract in scope has an entry with an admissible grade and a citation | always |
+| Each of those citations still verifies in the port's source | only with `--port-source DIR` (plain-files mode) |
+
+A failed check is an `EVIDENCE-MISSING` record and exit `4`. An empty
+`evidence.json` therefore fails. A sidecar copied from the original has an entry
+for every element, so it fails only when the citations are checked:
+
+```bash
+nasca changes --profile port \
+  --spec-a examples/port-conformance/axum/openapi.yaml \
+  --spec-b examples/port-conformance/fastapi/openapi.yaml \
+  --port-source examples/port-conformance/fastapi
+```
+
+Without `--port-source`, the report says `citations not checked against source`,
+and `port_gate.evidence_stale` is absent from the JSON.
+
+The gate does not check the entries in the original's sidecar, evidence for
+summaries and descriptions, or how the running port behaves. Under `--briefs` it
+also skips security scheme declarations, which belong to no single operation.
 The integration tests mutate the FastAPI side to remove a field, add an
 endpoint, and change the UUID format; each fails with its corresponding
 `PORT-MISSING`, `PORT-ADDED`, or `PORT-DRIFT` record.
 
-## 4. Run the gate in CI
+## 5. Run the gate in CI
 
 The CLI is strict by default: do not add relaxation flags just to make a port
 green. Fix `PORT-DRIFT` first. Use `--allow-added` or `--allow-missing` only for
@@ -114,7 +156,7 @@ is machine-stable:
 | `1` | Runtime or I/O error; no conformance verdict was completed. |
 | `2` | CLI usage or argument-validation error (clap and pre-run port-gate argument checks; `--json` combined with `--sarif -` is an `invalid_arguments` error that exits `1`, not `2`). |
 | `3` | Structural drift: a changed delta, or an added/missing delta not explicitly allowed. |
-| `4` | Missing `evidence.json` without `--skip-evidence`. |
+| `4` | Missing `evidence.json`, or port elements it does not support, without `--skip-evidence`. |
 | `5` | Fingerprint version skew without a matching acceptance pair. |
 
 When several failure classes occur together, priority is **skew (`5`) > missing
@@ -158,6 +200,7 @@ compared. Relative spec and brief paths are resolved from the caller before
 | `briefs` | empty | Manifest directory that scopes a staged port. |
 | `allow-added` | `false` | Permit `PORT-ADDED` records. |
 | `allow-missing` | `false` | Permit `PORT-MISSING` records. |
+| `port-source` | empty | Port source checkout; verifies the port's citations there. Plain-files mode only. |
 | `skip-evidence` | `false` | Downgrade missing evidence to a warning. |
 | `accept-fingerprint-skew` | empty | Accept one exact directional `FROM:TO` version pair. |
 | `sarif` | `false` | Write a SARIF 2.1.0 document and expose `sarif-file`. |
@@ -190,7 +233,7 @@ and cycle/backedge detection are modelled and proved in
 `formal/NascaProofs/Brief.lean`. The structural-vs-prose fingerprint split,
 deterministic canonicalization, schema diff/rename detection, and structural
 field completeness are modelled in `formal/NascaProofs/Fingerprint.lean`; the
-port-gate delta classification/allow flags, missing-evidence and version-skew
+port-gate delta classification/allow flags, port-evidence and version-skew
 rules, failure priority/exit mapping, and strict zero-flag pass iff
 fingerprint equality are modelled in `formal/NascaProofs/PortGate.lean` (see
 `formal/README.md`). Raw OpenAPI JSON/YAML extraction, canonical media-type

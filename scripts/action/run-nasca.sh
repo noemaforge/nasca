@@ -80,6 +80,7 @@ evidence="$(absolute_path "${INPUT_EVIDENCE:-}")"
 spec_a="$(absolute_path "${INPUT_SPEC_A:-}")"
 spec_b="$(absolute_path "${INPUT_SPEC_B:-}")"
 briefs="$(absolute_path "${INPUT_BRIEFS:-}")"
+port_source="$(absolute_path "${INPUT_PORT_SOURCE:-}")"
 config="$(absolute_path "${INPUT_CONFIG:-}")"
 baseline="$(absolute_path "${INPUT_BASELINE:-}")"
 policy_input="$(absolute_path "${INPUT_POLICY:-}")"
@@ -160,7 +161,9 @@ case "$cmd" in
         [ -z "${INPUT_FROM:-}" ] && [ -z "${INPUT_TO:-}" ] && [ -z "$spec" ] ||
           fail "port-gate: spec-a/spec-b are mutually exclusive with from/to/spec"
         args+=(--spec-a "$spec_a" --spec-b "$spec_b")
+        [ -n "$port_source" ] && args+=(--port-source "$port_source")
       else
+        [ -z "$port_source" ] || fail "port-gate: port-source requires spec-a + spec-b"
         [ -n "${INPUT_FROM:-}" ] ||
           fail "port-gate: provide spec-a + spec-b, or use git mode with 'from' (briefs only scopes the comparison)"
         args+=(--from "$INPUT_FROM")

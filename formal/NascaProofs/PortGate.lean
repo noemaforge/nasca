@@ -13,9 +13,13 @@ mapping, and the pass/fail decision over abstract fingerprints.
 * Version pairs are natural-number pairs; evidence presence, skip-evidence,
   allow-added/allow-missing and accepted-skew flags are finite booleans/options.
 * `gatePass` combines the three independent failure signals with priority
-  skew > missing evidence > structural drift. The model abstracts evidence
-  presence to one boolean supplied by the loader; which side is missing and
-  the warning text stay in Rust.
+  skew > missing evidence > structural drift. Its evidence signal is one
+  boolean; which side is missing and the warning text stay in Rust.
+* `portGatePass` (issue #186) supplies that signal from what the port's
+  sidecar says: the contract elements that need evidence (`required`), the
+  ones it supports (`covered`), and, when the port's source was given, the
+  citations that no longer verify (`stale`). Contract elements are opaque
+  `Nat`s; reading the sidecar and checking citations stay in Rust.
 
 ## Boundary
 
@@ -138,6 +142,37 @@ def gatePass (flags : Flags) (fromDoc toDoc : Fingerprint)
   let evidenceFailed := evidenceMissingFails evidenceMissing flags.skipEvidence
   let driftFailed := driftFails flags fromDoc toDoc
   (decideGate skewFailed evidenceFailed driftFailed).passed
+
+/-- What the port's `evidence.json` says about its own contract. -/
+structure PortEvidence where
+  /-- The sidecar exists. -/
+  present : Bool
+  /-- Contract elements in scope that need evidence. -/
+  required : List Nat
+  /-- Elements with an admissible, cited entry. -/
+  covered : List Nat
+  /-- Elements whose citation failed against the port's source, or `none`
+  when no source was given and citations were not checked. -/
+  stale : Option (List Nat)
+  deriving DecidableEq, Repr
+
+/-- Contract elements the sidecar does not support. -/
+def uncovered (evidence : PortEvidence) : List Nat :=
+  evidence.required.filter (fun element => !evidence.covered.contains element)
+
+/-- Citations known to be stale; none when they were not checked. -/
+def staleElements (evidence : PortEvidence) : List Nat :=
+  evidence.stale.getD []
+
+/-- Whether the port's evidence fails to support its contract. -/
+def evidenceGap (evidence : PortEvidence) : Bool :=
+  !evidence.present || !(uncovered evidence).isEmpty || !(staleElements evidence).isEmpty
+
+/-- The port gate over the original's evidence presence and the port's
+evidence content. -/
+def portGatePass (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent : Bool) (evidence : PortEvidence) : Bool :=
+  gatePass flags fromDoc toDoc (!originalPresent || evidenceGap evidence)
 
 /-- Rename delta pair: a missing old schema plus an added new schema. -/
 def renameDeltas (oldName newName : Nat) : List Delta :=
@@ -313,5 +348,77 @@ theorem skew_fails_by_default (flags : Flags) (doc : Fingerprint)
   · intro h
     refine ⟨hskewEq.mpr ?_, hevidence, hdrift⟩
     exact (skewAccepted_eq_true_iff flags fromVersion toVersion).mpr h
+
+/-! ## The port's evidence must support its contract (issue #186) -/
+
+/-- There is no gap exactly when the sidecar exists, supports every required
+element, and no checked citation is stale. -/
+theorem evidenceGap_eq_false_iff (evidence : PortEvidence) :
+    evidenceGap evidence = false ↔
+      evidence.present = true ∧
+        (∀ element ∈ evidence.required, element ∈ evidence.covered) ∧
+        staleElements evidence = [] := by
+  simp [evidenceGap, uncovered, List.filter_eq_nil_iff, and_assoc]
+
+/-- With no relaxation flags the gate passes exactly when both sidecars exist,
+the port's evidence supports its contract, and the fingerprints are equal. -/
+theorem port_gate_pass_iff (fromDoc toDoc : Fingerprint) (originalPresent : Bool)
+    (evidence : PortEvidence) :
+    portGatePass zeroFlags fromDoc toDoc originalPresent evidence = true ↔
+      originalPresent = true ∧ evidenceGap evidence = false ∧ fromDoc = toDoc := by
+  have hmissing : gatePass zeroFlags fromDoc toDoc true = false := by
+    cases h : gatePass zeroFlags fromDoc toDoc true with
+    | false => rfl
+    | true => simp [gatePass_eq_true_iff, evidenceMissingFails, zeroFlags] at h
+  unfold portGatePass
+  cases originalPresent <;> cases evidenceGap evidence <;>
+    simp [zero_flag_pass_iff_fingerprints_equal, hmissing]
+
+/-- Any evidence gap fails the gate unless `--skip-evidence` is set, whatever
+the other flags allow. -/
+theorem evidence_gap_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent : Bool) (evidence : PortEvidence)
+    (hskip : flags.skipEvidence = false) (hgap : evidenceGap evidence = true) :
+    portGatePass flags fromDoc toDoc originalPresent evidence = false := by
+  cases hpass : portGatePass flags fromDoc toDoc originalPresent evidence with
+  | false => rfl
+  | true =>
+    have h := ((gatePass_eq_true_iff _ _ _ _).mp hpass).2.1
+    simp [evidenceMissingFails, hskip, hgap] at h
+
+/-- Issue #186, empty sidecar: a contract with any element that needs
+evidence cannot pass on an `evidence.json` that supports nothing. -/
+theorem empty_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent present : Bool) (element : Nat) (rest : List Nat)
+    (stale : Option (List Nat)) (hskip : flags.skipEvidence = false) :
+    portGatePass flags fromDoc toDoc originalPresent
+      ⟨present, element :: rest, [], stale⟩ = false := by
+  apply evidence_gap_fails _ _ _ _ _ hskip
+  simp [evidenceGap, uncovered]
+
+/-- Issue #186, copied sidecar: when the port's source is checked, one stale
+citation fails the gate even if every element has an entry. -/
+theorem stale_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent present : Bool) (required covered : List Nat) (element : Nat)
+    (rest : List Nat) (hskip : flags.skipEvidence = false) :
+    portGatePass flags fromDoc toDoc originalPresent
+      ⟨present, required, covered, some (element :: rest)⟩ = false := by
+  apply evidence_gap_fails _ _ _ _ _ hskip
+  simp [evidenceGap, staleElements]
+
+/-- Checking the port's source can only make the gate stricter. -/
+theorem source_check_only_tightens (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent : Bool) (evidence : PortEvidence)
+    (h : portGatePass flags fromDoc toDoc originalPresent evidence = true) :
+    portGatePass flags fromDoc toDoc originalPresent { evidence with stale := none } = true := by
+  unfold portGatePass at *
+  rw [gatePass_eq_true_iff] at *
+  refine ⟨h.1, ?_, h.2.2⟩
+  have hev := h.2.1
+  cases hskip : flags.skipEvidence
+  · simp only [evidenceMissingFails, hskip, Bool.not_false, Bool.and_true,
+      Bool.or_eq_false_iff, evidenceGap, uncovered, staleElements] at hev ⊢
+    simp_all
+  · simp [evidenceMissingFails]
 
 end Nasca.PortGate

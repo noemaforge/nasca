@@ -10,6 +10,8 @@
   codes).
 * `gatePass` on equal, prose-only, added, missing, changed, rename, evidence
   missing/skip, skew default/accepted/mismatch, and combined cases.
+* `uncovered`, `evidenceGap` and `portGatePass` on port sidecars that are
+  absent, empty, partial, complete, stale and unchecked (issue #186).
 -/
 import NascaProofs.PortGate
 import OracleExport.FingerprintVectors
@@ -175,6 +177,22 @@ def gatePassCases : List (Flags × Fingerprint × Fingerprint × Bool) := [
     withVersion baseFp 2, true)
 ]
 
+def portEvidenceJson (evidence : PortEvidence) : Json :=
+  Json.mkObj [
+    ("present", toJson evidence.present),
+    ("required", toJson evidence.required),
+    ("covered", toJson evidence.covered),
+    ("stale", match evidence.stale with
+      | none => Json.null
+      | some elements => toJson elements)
+  ]
+
+def portEvidenceSamples : List PortEvidence :=
+  [false, true].flatMap fun present =>
+    [([], []), ([1, 2, 3], []), ([1, 2, 3], [2]), ([1, 2, 3], [3, 2, 1, 9]), ([], [4])].flatMap
+      fun (required, covered) =>
+        [none, some [], some [2]].map fun stale => ⟨present, required, covered, stale⟩
+
 def vectors : Vectors := {
   model := "PortGate"
   leanFile := "PortGate"
@@ -238,7 +256,25 @@ def vectors : Vectors := {
             ("from", fingerprintJson fromDoc),
             ("to", fingerprintJson toDoc),
             ("evidenceMissing", toJson evidenceMissing)
-          ]) (toJson (gatePass flags fromDoc toDoc evidenceMissing)) }
+          ]) (toJson (gatePass flags fromDoc toDoc evidenceMissing)) },
+    { lean := "uncovered", rust := "uncovered",
+      cases := portEvidenceSamples.map fun evidence =>
+        case (portEvidenceJson evidence) (toJson (uncovered evidence)) },
+    { lean := "evidenceGap", rust := "evidence_gap",
+      cases := portEvidenceSamples.map fun evidence =>
+        case (portEvidenceJson evidence) (toJson (evidenceGap evidence)) },
+    { lean := "portGatePass", rust := "port_gate_pass",
+      cases := [zeroFlags, skipEvidenceFlags].flatMap fun flags =>
+        [(baseFp, baseFp), (baseFp, changedFp)].flatMap fun (fromDoc, toDoc) =>
+          [false, true].flatMap fun originalPresent =>
+            portEvidenceSamples.map fun evidence =>
+              case (Json.mkObj [
+                  ("flags", flagsJson flags),
+                  ("from", fingerprintJson fromDoc),
+                  ("to", fingerprintJson toDoc),
+                  ("originalPresent", toJson originalPresent),
+                  ("evidence", portEvidenceJson evidence)
+                ]) (toJson (portGatePass flags fromDoc toDoc originalPresent evidence)) }
   ]
 }
 

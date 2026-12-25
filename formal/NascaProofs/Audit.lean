@@ -169,6 +169,12 @@ import NascaProofs.Lexical
 #print axioms Nasca.PortGate.every_delta_classified
 #print axioms Nasca.PortGate.missing_evidence_fails
 #print axioms Nasca.PortGate.skew_fails_by_default
+#print axioms Nasca.PortGate.evidenceGap_eq_false_iff
+#print axioms Nasca.PortGate.port_gate_pass_iff
+#print axioms Nasca.PortGate.evidence_gap_fails
+#print axioms Nasca.PortGate.empty_evidence_fails
+#print axioms Nasca.PortGate.stale_evidence_fails
+#print axioms Nasca.PortGate.source_check_only_tightens
 
 #print axioms Nasca.RepoScope.fromGit_toGit
 #print axioms Nasca.RepoScope.toGit_of_fromGit

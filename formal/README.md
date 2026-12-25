@@ -51,7 +51,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile` — mirrors `src/core/probe.rs`. |
 | `NascaProofs/Brief.lean` | Finite reference closure, fixed-point/membership characterization, cycle/backedge detection, checklist identity, and manifest scope — mirrors `src/core/brief.rs` and the brief cycle-marker decision. |
 | `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic/permutation-invariant fingerprinting, prose-edit invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness — mirrors `src/core/fingerprint.rs`. |
-| `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, missing-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
+| `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, port-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
 | `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
@@ -77,7 +77,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(211 in total), including all supporting lemmas, and
+(217 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -159,6 +159,10 @@ audit or uses an axiom outside Lean's standard set.
 | Theorem | Rust behaviour |
 | --- | --- |
 | `zero_flag_pass_iff_fingerprints_equal` | With no relaxation flags and evidence present, the port gate passes exactly when the two fingerprints are equal. |
+| `port_gate_pass_iff` | With no relaxation flags the gate passes exactly when both sidecars exist, the port's evidence has no gap, and the fingerprints are equal. |
+| `evidenceGap_eq_false_iff` | There is no gap exactly when the port's sidecar exists, supports every required element, and has no stale checked citation. |
+| `evidence_gap_fails`, `empty_evidence_fails`, `stale_evidence_fails` | Without `--skip-evidence`, any gap fails the gate whatever the other flags allow: an empty sidecar for a non-empty contract, or one stale citation (issue #186). |
+| `source_check_only_tightens` | Checking citations against the port's source never turns a failing gate into a passing one. |
 | `rename_needs_both_flags` | A rename (remove+add pair) passes only under both `--allow-added` and `--allow-missing`. |
 | `every_delta_classified` | Conservation: every fingerprint delta is classified exactly once, so delta count equals added + missing + changed. |
 | `missing_evidence_fails` | Missing evidence fails unless `--skip-evidence` is set. |

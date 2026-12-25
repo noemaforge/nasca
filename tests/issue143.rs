@@ -70,6 +70,20 @@ fn gate(spec_b: &Path, evidence_b: Option<&Path>, flags: &[&str]) -> Output {
     command.output().expect("spawn gate")
 }
 
+/// Give every contract element an evidence entry, so that a scenario about
+/// drift or skew is not also a missing-evidence failure (issue #186).
+fn complete_evidence(spec: &Value, evidence: &Value) -> Value {
+    let mut evidence = evidence.clone();
+    let spec = serde_yaml_ng::to_value(spec).expect("spec value");
+    let elements = evidence["elements"].as_object_mut().expect("elements");
+    for pointer in nasca::standalone::contract_evidence(&spec, |_| None).required {
+        elements.entry(pointer).or_insert_with(|| {
+            json!({"evidence": "cited", "citation": {"file": "src/filled.rs", "start_line": 1, "end_line": 1}})
+        });
+    }
+    evidence
+}
+
 fn write_mutation(
     name: &str,
     mutate: impl FnOnce(&mut Value),
@@ -83,7 +97,15 @@ fn write_mutation(
     .expect("parse fixture");
     mutate(&mut spec);
     fs::write(&spec_path, serde_yaml_ng::to_string(&spec).expect("yaml")).expect("spec");
-    fs::copy(fixture("fastapi").join("evidence.json"), &evidence_path).expect("evidence");
+    let evidence: Value = serde_json::from_slice(
+        &fs::read(fixture("fastapi").join("evidence.json")).expect("fixture evidence"),
+    )
+    .expect("parse evidence");
+    fs::write(
+        &evidence_path,
+        complete_evidence(&spec, &evidence).to_string(),
+    )
+    .expect("evidence");
     assert!(!name.is_empty());
     (dir, spec_path, evidence_path)
 }

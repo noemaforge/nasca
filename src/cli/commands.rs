@@ -415,7 +415,8 @@ pub struct ChangesArgs {
     #[arg(long = "allow-missing")]
     pub allow_missing: bool,
 
-    /// Port profile: downgrade missing evidence.json to a loud warning.
+    /// Port profile: downgrade missing evidence (no evidence.json, or port
+    /// elements it does not support) to a loud warning.
     #[arg(long = "skip-evidence")]
     pub skip_evidence: bool,
 
@@ -431,6 +432,11 @@ pub struct ChangesArgs {
     /// Port brief bundle whose manifest operation list scopes the gate.
     #[arg(long = "briefs", value_name = "DIR")]
     pub briefs: Option<PathBuf>,
+
+    /// Port profile, plain-files mode: the port's source checkout. Verifies
+    /// the port's citations there; without it citations are not checked.
+    #[arg(long = "port-source", value_name = "DIR", requires = "spec_b")]
+    pub port_source: Option<PathBuf>,
 
     /// Write port-gate records as SARIF 2.1.0 to PATH (`-` = stdout, which
     /// suppresses the ordinary report). Requires --profile port.
@@ -1388,11 +1394,12 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     || args.allow_missing
                     || args.skip_evidence
                     || args.accept_fingerprint_skew.is_some()
-                    || args.briefs.is_some())
+                    || args.briefs.is_some()
+                    || args.port_source.is_some())
             {
                 return Err(CliError::with_exit_code(
                     "usage_error",
-                    "--allow-added, --allow-missing, --skip-evidence, --accept-fingerprint-skew, and --briefs require --profile port",
+                    "--allow-added, --allow-missing, --skip-evidence, --accept-fingerprint-skew, --briefs, and --port-source require --profile port",
                     2,
                 ));
             }
@@ -1434,6 +1441,9 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
             if let Some(briefs) = args.briefs {
                 options = options.with_briefs(briefs);
+            }
+            if let Some(port_source) = args.port_source {
+                options = options.with_port_source(port_source);
             }
             let report = crate::changes::run(&repo, &options)
                 .map_err(|err| CliError::new(err.code(), err.to_string()))?;

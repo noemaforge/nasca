@@ -318,6 +318,12 @@ def main():
                 ("Missing", str(as_int(gate.get("missing")))),
                 ("Changed", str(as_int(gate.get("changed")))),
                 ("Evidence missing", "yes" if gate.get("evidence_missing") else "no"),
+                (
+                    "Port citations",
+                    "not checked"
+                    if gate.get("evidence_stale") is None
+                    else f"checked, {as_int(gate.get('evidence_stale'))} stale",
+                ),
                 ("Fingerprint skew", "yes" if gate.get("fingerprint_skew") else "no"),
             ]
         )

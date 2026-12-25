@@ -68,7 +68,8 @@ T2.7 decoder must map:
 - PortGate `Flags.acceptSkew` is `null` or
   `{"fromVersion": Nat, "toVersion": Nat}`; `PortGrade` and
   `PortFailureClass` use their Lean constructor names; `GateDecision` is
-  `{"failureClass": null or PortFailureClass, "exitCode": Nat, "passed": Bool}`.
+  `{"failureClass": null or PortFailureClass, "exitCode": Nat, "passed": Bool}`;
+  `PortEvidence.stale` is `null` when citations were not checked.
 
 ## Coverage
 
@@ -105,8 +106,10 @@ T2.7 decoder must map:
   `evidenceMissingFails` (4 booleans), `skewAccepted` / `skewFails`
   (4 accept-skew options x 5 version pairs), `deltasAllowed` (6 delta lists x
   4 flag combos including rename), `decideGate` (all 8 priority/exit-signal
-  triples), and `gatePass` (25 full-gate cases covering every semantics-table
-  row).
+  triples), `gatePass` (25 full-gate cases covering every semantics-table
+  row), `uncovered` / `evidenceGap` (30 port sidecars: absent, empty, partial,
+  complete, unchecked and stale), and `portGatePass` (those sidecars x
+  skip-evidence x drift x original presence).
 - **RepoScope**: `classify` (every git-runs x inside x unknown/empty/two
   prefixes x 4 track probes x ignored), `pinnedCommit` (every location
   shape, with and without a `HEAD`), `readScope` (every location x all 7 read

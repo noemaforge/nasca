@@ -42,9 +42,9 @@ mod tests {
         resolves,
     };
     use crate::core::port_gate::{
-        DeltaDecision, FingerprintSkew, GateDecision, PortFailureClass, PortFlags, PortGrade,
-        classify_delta, decide_gate, deltas_allowed, evidence_missing_fails, gate_pass,
-        skew_accepted, skew_fails,
+        DeltaDecision, FingerprintSkew, GateDecision, PortEvidence, PortFailureClass, PortFlags,
+        PortGrade, classify_delta, decide_gate, deltas_allowed, evidence_gap,
+        evidence_missing_fails, gate_pass, port_gate_pass, skew_accepted, skew_fails, uncovered,
     };
     use crate::core::probe::{
         Observation, ObservedPresence, PrimType, ProbeOutcome, ProbeState, ProbeVerdict,
@@ -800,6 +800,26 @@ mod tests {
             "missingEvidence" => PortFailureClass::MissingEvidence,
             "fingerprintSkew" => PortFailureClass::FingerprintSkew,
             other => panic!("unknown PortFailureClass {other:?}"),
+        }
+    }
+
+    fn parse_port_evidence(value: &Value) -> PortEvidence<u64> {
+        let object = expect_object(value, "PortEvidence");
+        let stale = get(object, "stale", "PortEvidence");
+        PortEvidence {
+            present: expect_bool(
+                get(object, "present", "PortEvidence"),
+                "PortEvidence.present",
+            ),
+            required: parse_u64_list(
+                get(object, "required", "PortEvidence"),
+                "PortEvidence.required",
+            ),
+            covered: parse_u64_list(
+                get(object, "covered", "PortEvidence"),
+                "PortEvidence.covered",
+            ),
+            stale: (!stale.is_null()).then(|| parse_u64_list(stale, "PortEvidence.stale")),
         }
     }
 
@@ -2088,6 +2108,48 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                ("PortGate", "uncovered") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_port_evidence,
+                    |evidence| uncovered(&evidence),
+                    |value| parse_u64_list(value, "uncovered output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "evidence_gap") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_port_evidence,
+                    |evidence| evidence_gap(&evidence),
+                    |value| expect_bool(value, "evidenceGap output"),
+                    |value| json!(value),
+                ),
+                ("PortGate", "port_gate_pass") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "portGatePass input");
+                        (
+                            parse_port_flags(get(object, "flags", "portGatePass input")),
+                            parse_model_fingerprint(get(object, "from", "portGatePass input")),
+                            parse_model_fingerprint(get(object, "to", "portGatePass input")),
+                            expect_bool(
+                                get(object, "originalPresent", "portGatePass input"),
+                                "portGatePass.originalPresent",
+                            ),
+                            parse_port_evidence(get(object, "evidence", "portGatePass input")),
+                        )
+                    },
+                    |(flags, from, to, original_present, evidence)| {
+                        port_gate_pass(flags, &from, &to, original_present, &evidence)
+                    },
+                    |value| expect_bool(value, "portGatePass output"),
+                    |value| json!(value),
+                ),
+
                 // RepoScope
                 ("RepoScope", "classify") => replay(
                     model,
@@ -2450,7 +2512,7 @@ mod tests {
     #[test]
     fn replays_port_gate_oracle_vectors() {
         let (functions, cases) = replay_model("PortGate", PORT_GATE_JSON);
-        assert_eq!((functions, cases), (7, 113));
+        assert_eq!((functions, cases), (10, 413));
     }
 
     #[test]
@@ -2472,7 +2534,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_65_function_entries_and_4415_cases() {
+    fn oracle_files_contain_all_68_function_entries_and_4715_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2481,7 +2543,7 @@ mod tests {
             ("Probe", PROBE_JSON, 5, 734),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
-            ("PortGate", PORT_GATE_JSON, 7, 113),
+            ("PortGate", PORT_GATE_JSON, 10, 413),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 593),
@@ -2498,7 +2560,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 65);
-        assert_eq!(total_cases, 4415);
+        assert_eq!(total_functions, 68);
+        assert_eq!(total_cases, 4715);
     }
 }

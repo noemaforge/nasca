@@ -1,10 +1,11 @@
 //! Pure port-gate decisions.
 //!
 //! Mirrors `formal/NascaProofs/PortGate.lean`: delta classification and
-//! relaxation flags, missing-evidence and version-skew rules, failure priority,
+//! relaxation flags, port-evidence and version-skew rules, failure priority,
 //! and exit-code mapping. File/git I/O, report construction, manifest scope
 //! validation, sidecar handling and SARIF output stay in `src/changes.rs`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,8 @@ use crate::core::fingerprint::{
 /// added/missing delta not relaxed by `--allow-added`/`--allow-missing`).
 pub const PORT_EXIT_DRIFT: i32 = 3;
 
-/// Port-profile exit code: `evidence.json` missing on either side and not
+/// Port-profile exit code: `evidence.json` missing on either side, or the
+/// port's sidecar not supporting its contract ([`evidence_gap`]), and not
 /// relaxed by `--skip-evidence`.
 pub const PORT_EXIT_EVIDENCE_MISSING: i32 = 4;
 
@@ -49,7 +51,8 @@ pub enum PortGrade {
     PortAdded,
     /// Structural element only in the older (original) fingerprint.
     PortMissing,
-    /// Evidence sidecar missing on a side.
+    /// Evidence sidecar missing on a side, or a port contract element without
+    /// supporting evidence.
     EvidenceMissing,
     /// Fingerprint versions differ between sides.
     FingerprintSkew,
@@ -281,4 +284,56 @@ pub fn gate_pass(
     let evidence_failed = evidence_missing_fails(evidence_missing, flags.skip_evidence);
     let drift_failed = !deltas_allowed(flags, &model_diff_fingerprints(from, to));
     decide_gate(skew_failed, evidence_failed, drift_failed).passed
+}
+
+/// What the port's `evidence.json` says about its own contract (issue #186).
+/// Elements are contract pointers in production and opaque ids in the model.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PortEvidence<T> {
+    /// The sidecar exists.
+    pub present: bool,
+    /// Contract elements in scope that need evidence.
+    pub required: Vec<T>,
+    /// Elements with an admissible, cited entry.
+    pub covered: Vec<T>,
+    /// Elements whose citation failed against the port's source, or `None`
+    /// when no source was given and citations were not checked.
+    pub stale: Option<Vec<T>>,
+}
+
+/// Contract elements the sidecar does not support, in contract order.
+#[must_use]
+pub fn uncovered<T: Ord + Clone>(evidence: &PortEvidence<T>) -> Vec<T> {
+    let covered: BTreeSet<&T> = evidence.covered.iter().collect();
+    evidence
+        .required
+        .iter()
+        .filter(|element| !covered.contains(element))
+        .cloned()
+        .collect()
+}
+
+/// Whether the port's evidence fails to support its contract: no sidecar, an
+/// unsupported element, or a checked citation that no longer verifies.
+#[must_use]
+pub fn evidence_gap<T: Ord + Clone>(evidence: &PortEvidence<T>) -> bool {
+    !evidence.present
+        || !uncovered(evidence).is_empty()
+        || evidence
+            .stale
+            .as_ref()
+            .is_some_and(|stale| !stale.is_empty())
+}
+
+/// The port gate over the original's evidence presence and the port's
+/// evidence content.
+#[must_use]
+pub fn port_gate_pass<T: Ord + Clone>(
+    flags: PortFlags,
+    from: &ModelFingerprint,
+    to: &ModelFingerprint,
+    original_present: bool,
+    evidence: &PortEvidence<T>,
+) -> bool {
+    gate_pass(flags, from, to, !original_present || evidence_gap(evidence))
 }

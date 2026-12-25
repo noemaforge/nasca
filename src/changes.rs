@@ -63,7 +63,8 @@ pub use crate::core::port_gate::{
     PortGrade, exit_code_class,
 };
 use crate::core::port_gate::{
-    PortFlags, classify_delta, decide_gate, evidence_missing_fails, skew_accepted, skew_fails,
+    PortEvidence, PortFlags, classify_delta, decide_gate, evidence_gap, evidence_missing_fails,
+    skew_accepted, skew_fails, uncovered,
 };
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
@@ -74,6 +75,7 @@ use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_t
 use crate::io::sha256::sha256_hex;
 use crate::io::store::backup_workspace_read_only;
 use crate::io::vimanam::{VimanamOptions, detect_diff, diff_json};
+use crate::standalone::{StandaloneOptions, contract_evidence};
 
 /// Default newer revision for `nasca changes` (`HEAD`).
 pub const DEFAULT_TO_REF: &str = "HEAD";
@@ -174,6 +176,9 @@ pub struct ChangesOptions {
     pub accept_fingerprint_skew: Option<FingerprintSkew>,
     /// Port brief bundle whose manifest operation list scopes the gate.
     pub briefs: Option<PathBuf>,
+    /// Port profile, plain-files mode: the port's source checkout. Its
+    /// citations are verified there; without it they are not checked.
+    pub port_source: Option<PathBuf>,
 }
 
 impl ChangesOptions {
@@ -269,6 +274,13 @@ impl ChangesOptions {
         self
     }
 
+    /// Verify the port's citations against its source checkout.
+    #[must_use]
+    pub fn with_port_source(mut self, port_source: impl Into<PathBuf>) -> Self {
+        self.port_source = Some(port_source.into());
+        self
+    }
+
     /// Whether this run uses plain-files comparison mode.
     #[must_use]
     pub fn is_plain(&self) -> bool {
@@ -326,6 +338,13 @@ pub enum ChangesError {
         /// Underlying error.
         message: String,
     },
+    /// The port could not be verified against `--port-source`.
+    PortSource {
+        /// Port source checkout.
+        path: PathBuf,
+        /// Why verification could not run.
+        message: String,
+    },
     /// `--spec` is not a confined repository-relative path.
     SpecPath {
         /// Rejected path.
@@ -380,6 +399,7 @@ impl ChangesError {
             Self::FileIo { .. } => "io_error",
             Self::Fingerprint { .. } => "fingerprint_error",
             Self::Briefs { .. } => "invalid_briefs",
+            Self::PortSource { .. } => "invalid_port_source",
         }
     }
 }
@@ -420,6 +440,13 @@ impl fmt::Display for ChangesError {
             Self::Fingerprint { source, message } => {
                 write!(f, "invalid fingerprint sidecar at {source}: {message}")
             }
+            Self::PortSource { path, message } => {
+                write!(
+                    f,
+                    "could not verify the port against {}: {message}",
+                    path.display()
+                )
+            }
             Self::Briefs { path, message } => {
                 write!(
                     f,
@@ -447,7 +474,8 @@ impl std::error::Error for ChangesError {
             | Self::PlainOptions { .. }
             | Self::FileIo { .. }
             | Self::Fingerprint { .. }
-            | Self::Briefs { .. } => None,
+            | Self::Briefs { .. }
+            | Self::PortSource { .. } => None,
         }
     }
 }
@@ -828,8 +856,16 @@ pub struct PortGateSummary {
     pub allowed_added: bool,
     /// Whether `--allow-missing` was set.
     pub allowed_missing: bool,
-    /// Whether evidence was missing on either side.
+    /// Whether a sidecar was missing on either side, or the port's sidecar
+    /// did not support its contract.
     pub evidence_missing: bool,
+    /// Port contract elements in scope without supporting evidence.
+    #[serde(default)]
+    pub evidence_uncovered: usize,
+    /// Port citations that failed against `--port-source`. Omitted when no
+    /// source was given and citations were not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_stale: Option<usize>,
     /// Whether `--skip-evidence` was set.
     pub skip_evidence: bool,
     /// Whether fingerprint versions differed between sides.
@@ -994,6 +1030,22 @@ impl ChangeReport {
                 gate.missing,
                 gate.changed
             );
+            match gate.evidence_stale {
+                Some(stale) => {
+                    let _ = writeln!(
+                        out,
+                        "\n**Port evidence:** {} unsupported element(s) · {stale} stale citation(s)",
+                        gate.evidence_uncovered
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "\n**Port evidence:** {} unsupported element(s) · citations not checked against source",
+                        gate.evidence_uncovered
+                    );
+                }
+            }
         }
         for warning in &self.warnings {
             let _ = writeln!(out, "\n> warning: {warning}");
@@ -1125,6 +1177,13 @@ pub fn run(repo_root: &Path, options: &ChangesOptions) -> Result<ChangeReport, C
         return Err(ChangesError::Briefs {
             path: dir.join("manifest.json"),
             message: "--briefs requires --profile port".to_owned(),
+        });
+    }
+    if options.port_source.is_some()
+        && (options.profile == ChangeProfile::Standard || !options.is_plain())
+    {
+        return Err(ChangesError::PlainOptions {
+            detail: "--port-source requires --profile port with --spec-a/--spec-b".to_owned(),
         });
     }
     if options.is_plain() {
@@ -1379,6 +1438,7 @@ fn build_port_report(
         .clone()
         .unwrap_or_else(|| fingerprint(&to_side.spec));
     let mut brief_manifest = None;
+    let mut evidence_scope = None;
     let mut out_of_scope_operations = Vec::new();
     if let Some(dir) = &options.briefs {
         let manifest = BriefManifest::read(dir).map_err(|err| match err {
@@ -1465,6 +1525,13 @@ fn build_port_report(
         }
         from_fingerprint = scoped_fingerprint(&from_fingerprint, &scope, &schema_scope);
         to_fingerprint = scoped_fingerprint(&to_fingerprint, &scope, &schema_scope);
+        evidence_scope = Some(
+            scope
+                .iter()
+                .map(|(method, path)| route_pointer(method, path))
+                .chain(schema_scope.iter().map(|name| schema_pointer(name)))
+                .collect::<BTreeSet<_>>(),
+        );
         brief_manifest = Some(manifest);
     }
 
@@ -1565,9 +1632,18 @@ fn build_port_report(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    let evidence_missing = !missing_sides.is_empty();
+    let sidecar_missing = !missing_sides.is_empty();
+    let (port_evidence, stale_details) =
+        load_port_evidence(options, &to_side, evidence_scope.as_ref())?;
+    // A missing sidecar is one record, not one per element.
+    let uncovered_elements = if port_evidence.present {
+        uncovered(&port_evidence)
+    } else {
+        Vec::new()
+    };
+    let evidence_missing = !from_side.evidence_present || evidence_gap(&port_evidence);
     let evidence_missing_failed = evidence_missing_fails(evidence_missing, flags.skip_evidence);
-    if evidence_missing {
+    if sidecar_missing {
         let sides = missing_sides
             .iter()
             .map(|(side, path)| format!("{side} ({path})"))
@@ -1593,6 +1669,43 @@ fn build_port_report(
             change.skip_after = true;
             changes.push(change);
         }
+    }
+
+    let stale_count = port_evidence.stale.as_ref().map(Vec::len);
+    if !uncovered_elements.is_empty() || stale_count.is_some_and(|count| count > 0) {
+        let problem = format!(
+            "{} does not support the port's contract: {} element(s) without evidence, {} stale citation(s)",
+            to_side.evidence_path_label,
+            uncovered_elements.len(),
+            stale_count.unwrap_or(0)
+        );
+        warnings.push(if flags.skip_evidence {
+            format!("warning: {problem}; --skip-evidence set, evidence integrity check skipped")
+        } else {
+            format!("port gate fails: {problem} (pass --skip-evidence to downgrade to a warning)")
+        });
+    }
+    let gaps = uncovered_elements
+        .iter()
+        .map(|pointer| {
+            (
+                "evidence_uncovered",
+                pointer,
+                "the port's evidence.json has no admissible, cited entry for this element"
+                    .to_owned(),
+            )
+        })
+        .chain(
+            stale_details
+                .iter()
+                .map(|(pointer, detail)| ("evidence_stale", pointer, detail.clone())),
+        );
+    for (kind, pointer, detail) in gaps {
+        let mut change = Change::new(kind, Severity::Review, pointer.clone())
+            .with_grade(PortGrade::EvidenceMissing)
+            .with_detail(detail);
+        change.skip_before = true;
+        changes.push(change);
     }
 
     for change in &mut changes {
@@ -1661,6 +1774,8 @@ fn build_port_report(
         allowed_added: flags.allow_added,
         allowed_missing: flags.allow_missing,
         evidence_missing,
+        evidence_uncovered: uncovered_elements.len(),
+        evidence_stale: stale_count,
         skip_evidence: flags.skip_evidence,
         fingerprint_skew,
         accepted_skew,
@@ -1704,6 +1819,89 @@ fn build_port_report(
     };
     report.finalize();
     Ok(report)
+}
+
+/// Whether an element belongs to one of the scoped operations or schemas.
+/// `scope` holds `/paths/<token>` and `/components/schemas/<token>` roots.
+fn in_evidence_scope(scope: Option<&BTreeSet<String>>, pointer: &str) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    let depth = if pointer.starts_with("/components/") {
+        3
+    } else {
+        2
+    };
+    let root = pointer
+        .match_indices('/')
+        .nth(depth)
+        .map_or(pointer, |(end, _)| &pointer[..end]);
+    scope.contains(root)
+}
+
+/// What the port's sidecar says about its contract, plus the reason for each
+/// stale citation when `--port-source` was given.
+fn load_port_evidence(
+    options: &ChangesOptions,
+    port: &LoadedSide,
+    scope: Option<&BTreeSet<String>>,
+) -> Result<(PortEvidence<String>, BTreeMap<String, String>), ChangesError> {
+    let spec = serde_yaml_ng::to_value(&port.spec).map_err(|err| ChangesError::Yaml {
+        source: port.evidence_path_label.clone(),
+        message: err.to_string(),
+    })?;
+    let mut contract = contract_evidence(&spec, |pointer| {
+        port.evidence
+            .get(pointer)
+            .map(|element| (element.evidence.as_str(), element.citation.is_some()))
+    });
+    contract
+        .required
+        .retain(|pointer| in_evidence_scope(scope, pointer));
+    let mut evidence = PortEvidence {
+        present: port.evidence_present,
+        required: contract.required,
+        covered: contract.covered,
+        stale: None,
+    };
+    let mut details = BTreeMap::new();
+    if let (Some(source), Some(spec_b), true) =
+        (&options.port_source, &options.spec_b, port.evidence_present)
+    {
+        let report = crate::standalone::run(&StandaloneOptions {
+            spec: spec_b.clone(),
+            evidence: PathBuf::from(&port.evidence_path_label),
+            repo: source.clone(),
+            strict: false,
+        })
+        .map_err(|err| ChangesError::PortSource {
+            path: source.clone(),
+            message: err.to_string(),
+        })?;
+        let covered: BTreeSet<&String> = evidence.covered.iter().collect();
+        for stale in report.stale {
+            // Unsupported elements are already reported as uncovered, and
+            // prose is outside the gate.
+            if covered.contains(&stale.pointer) && in_evidence_scope(scope, &stale.pointer) {
+                let detail = stale.detail.map_or_else(
+                    || stale.reason.clone(),
+                    |detail| format!("{}: {detail}", stale.reason),
+                );
+                details.insert(stale.pointer, detail);
+            }
+        }
+        if !report.evidence_errors.is_empty() {
+            details.insert(
+                "/evidence".to_owned(),
+                format!(
+                    "invalid evidence.json: {}",
+                    report.evidence_errors.join("; ")
+                ),
+            );
+        }
+        evidence.stale = Some(details.keys().cloned().collect());
+    }
+    Ok((evidence, details))
 }
 
 fn parameter_contract_pointers(
