@@ -13,4 +13,6 @@ import NascaProofs.RouteAnchor
 import NascaProofs.Bundle
 import NascaProofs.ProbeReplay
 import NascaProofs.ParamKey
+import NascaProofs.Lock
+import NascaProofs.BundleTrust
 import NascaProofs.Audit

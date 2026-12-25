@@ -21,6 +21,8 @@ import NascaProofs.RouteAnchor
 import NascaProofs.Bundle
 import NascaProofs.ProbeReplay
 import NascaProofs.ParamKey
+import NascaProofs.Lock
+import NascaProofs.BundleTrust
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -396,3 +398,27 @@ import NascaProofs.ParamKey
 #print axioms Nasca.ParamKey.no_lookup_keeps_identifier_rule
 #print axioms Nasca.ParamKey.anchor_needs_evidence
 #print axioms Nasca.ParamKey.other_locations_do_not_count
+
+#print axioms Nasca.Lock.drifts_eq_nil_iff
+#print axioms Nasca.Lock.matched_iff
+#print axioms Nasca.Lock.exit_zero_iff
+#print axioms Nasca.Lock.locked_pass_is_pinned
+#print axioms Nasca.Lock.invalid_lock_fails
+#print axioms Nasca.Lock.missing_file_fails
+#print axioms Nasca.Lock.mem_drifts
+#print axioms Nasca.Lock.drifted_reports_all
+#print axioms Nasca.Lock.written_lock_matches
+#print axioms Nasca.Lock.writeLock_isSome_iff
+#print axioms Nasca.Lock.provenance_is_not_compared
+#print axioms Nasca.Lock.combinedExit_eq_zero_iff
+
+#print axioms Nasca.BundleTrust.digestOf_eq_none_iff
+#print axioms Nasca.BundleTrust.contents_agree_iff
+#print axioms Nasca.BundleTrust.accepted_iff
+#print axioms Nasca.BundleTrust.unsigned_is_refused
+#print axioms Nasca.BundleTrust.unknown_key_is_refused
+#print axioms Nasca.BundleTrust.accepted_directory_was_signed
+#print axioms Nasca.BundleTrust.tampered_directory_is_refused
+#print axioms Nasca.BundleTrust.contents_verdict_is_authenticated
+#print axioms Nasca.BundleTrust.added_key_keeps_verdicts
+#print axioms Nasca.BundleTrust.retired_key_accepts_nothing
