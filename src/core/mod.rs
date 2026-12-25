@@ -7,6 +7,7 @@
 //! no I/O and are not part of the I/O layer's runtime behavior.
 
 pub mod brief;
+pub mod bundle;
 pub mod citation;
 pub mod claim_scan;
 pub mod dependency;

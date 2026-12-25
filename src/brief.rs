@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +21,7 @@ use crate::fingerprint::{
     FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
     ResponseFingerprint, SchemaShape, fingerprint,
 };
+use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::openapi_emit::PointerEvidence;
 use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
 use crate::io::probe_plan::{GeneratedProbeStep, generate_probe_plan};
@@ -734,70 +734,10 @@ impl BriefBundle {
     /// staged in a sibling temporary directory and renamed into place, so a
     /// failed write never leaves a partial bundle behind.
     pub fn write_to(&self, out: &Path) -> Result<(), BriefError> {
-        let out_exists = match fs::symlink_metadata(out) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(BriefError::Output {
-                        path: out.to_path_buf(),
-                        message: "output path must not be a symbolic link".to_owned(),
-                    });
-                }
-                if !metadata.is_dir() {
-                    return Err(BriefError::Output {
-                        path: out.to_path_buf(),
-                        message: "output exists and is not a directory".to_owned(),
-                    });
-                }
-                if fs::read_dir(out).map_err(BriefError::Io)?.next().is_some() {
-                    return Err(BriefError::Output {
-                        path: out.to_path_buf(),
-                        message: "output directory must be empty so stale briefs cannot survive a new selection"
-                            .to_owned(),
-                    });
-                }
-                true
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-            Err(err) => return Err(BriefError::Io(err)),
-        };
-        let parent = out
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let Some(file_name) = out.file_name() else {
-            return Err(BriefError::Output {
-                path: out.to_path_buf(),
-                message: "output path must name a directory".to_owned(),
-            });
-        };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let stage = parent.join(format!(
-            ".{}.tmp-{}-{nanos}",
-            file_name.to_string_lossy(),
-            std::process::id()
-        ));
-        fs::create_dir_all(&stage).map_err(BriefError::Io)?;
-        let result = (|| -> Result<(), BriefError> {
-            for (relative, contents) in self.files() {
-                let path = stage.join(relative);
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(BriefError::Io)?;
-                }
-                fs::write(&path, contents).map_err(BriefError::Io)?;
-            }
-            if out_exists {
-                fs::remove_dir(out).map_err(BriefError::Io)?;
-            }
-            fs::rename(&stage, out).map_err(BriefError::Io)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&stage);
-        }
-        result
+        write_new_dir(out, &self.files()).map_err(|err| match err {
+            BundleDirError::Output { path, message } => BriefError::Output { path, message },
+            BundleDirError::Io(err) => BriefError::Io(err),
+        })
     }
 }
 
@@ -1720,6 +1660,7 @@ mod tests {
     use crate::core::evidence::Evidence;
     use crate::core::fragment::{RouteFragment, SchemaFragment};
     use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn evidence(pointer: &str) -> PointerEvidence {
         PointerEvidence::new(pointer, Evidence::Cited).with_citation(Citation {

@@ -4587,6 +4587,29 @@ impl App {
     /// drops, or requeues are mutated. Stale citations and unexpressible route
     /// paths fail closed instead of producing an incomplete brief.
     pub fn verified_contract_for_brief(&self) -> Result<VerifiedContract, AppError> {
+        Ok(self.verified_contract("generate port briefs", None)?.0)
+    }
+
+    /// Re-verify the workspace and return the `openapi.yaml` and
+    /// `evidence.json` contents that assembly would write, without writing
+    /// them or changing the store (issue #136). Stale citations fail closed.
+    pub fn verified_outputs(&self) -> Result<(String, String), AppError> {
+        let commit = self.repo_root.as_deref().map(git_head).unwrap_or_default();
+        let provenance = EvidenceProvenance {
+            commit,
+            nasca_version: NASCA_VERSION.to_owned(),
+            generated_at: format_timestamp(unix_now()),
+        };
+        let (contract, evidence_json) = self.verified_contract("export", Some(provenance))?;
+        Ok((contract.yaml, evidence_json))
+    }
+
+    /// Shared read-only assembly: the contract and its sidecar JSON.
+    fn verified_contract(
+        &self,
+        purpose: &str,
+        provenance: Option<EvidenceProvenance>,
+    ) -> Result<(VerifiedContract, String), AppError> {
         let repo_root = self
             .repo_root
             .clone()
@@ -4604,7 +4627,7 @@ impl App {
             return Err(AppError::InvalidStoredFragment {
                 task_id: finding.task_id.clone(),
                 reason: format!(
-                    "cannot generate port briefs while a route is unexpressible: {}",
+                    "cannot {purpose} while a route is unexpressible: {}",
                     finding.detail
                 ),
             });
@@ -4627,14 +4650,19 @@ impl App {
             .with_version(metadata.api_version)
             .with_servers(metadata.servers)
             .with_nullable_pointers(nullable_pointers);
+        let input = match provenance {
+            Some(provenance) => input.with_provenance(provenance),
+            None => input,
+        };
         let output = emit(&input)?;
-        Ok(VerifiedContract {
+        let contract = VerifiedContract {
             yaml: output.yaml,
             commit: git_head(&repo_root),
             schemas: effective.schemas,
             routes: effective.routes,
             evidence: effective.evidence,
-        })
+        };
+        Ok((contract, output.evidence_json))
     }
 
     /// Explain stored provenance for one target (issue #109).

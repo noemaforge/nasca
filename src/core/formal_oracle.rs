@@ -14,6 +14,7 @@ mod tests {
     use crate::core::brief::{
         acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
     };
+    use crate::core::bundle::{Element, Entry, Row, gaps, operation_pointers, orphans, source_map};
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -69,6 +70,67 @@ mod tests {
     const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
+    const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
+
+    type BundleElements = Vec<Element<u64>>;
+    type BundleEntries = Vec<Entry<u64, u64, u64>>;
+
+    fn parse_nullable_u64(value: &Value, context: &str) -> Option<u64> {
+        (!value.is_null()).then(|| expect_u64(value, context))
+    }
+
+    fn parse_bundle_element(value: &Value) -> Element<u64> {
+        let context = "Bundle element";
+        let object = expect_object(value, context);
+        Element {
+            pointer: expect_u64(get(object, "pointer", context), context),
+            owner: parse_nullable_u64(get(object, "owner", context), context),
+            required: expect_bool(get(object, "required", context), context),
+        }
+    }
+
+    fn parse_bundle_entry(value: &Value) -> Entry<u64, u64, u64> {
+        let context = "Bundle entry";
+        let object = expect_object(value, context);
+        Entry {
+            pointer: expect_u64(get(object, "pointer", context), context),
+            grade: expect_u64(get(object, "grade", context), context),
+            citation: parse_nullable_u64(get(object, "citation", context), context),
+        }
+    }
+
+    fn parse_bundle_row(value: &Value) -> Row<u64, u64, u64> {
+        let context = "Bundle row";
+        let object = expect_object(value, context);
+        Row {
+            pointer: expect_u64(get(object, "pointer", context), context),
+            owner: parse_nullable_u64(get(object, "owner", context), context),
+            grade: expect_u64(get(object, "grade", context), context),
+            citation: parse_nullable_u64(get(object, "citation", context), context),
+        }
+    }
+
+    fn parse_bundle_pair(value: &Value) -> (BundleElements, BundleEntries) {
+        let object = expect_object(value, "Bundle input");
+        (
+            parse_vec(
+                get(object, "elements", "Bundle input"),
+                "Bundle.elements",
+                parse_bundle_element,
+            ),
+            parse_vec(
+                get(object, "entries", "Bundle input"),
+                "Bundle.entries",
+                parse_bundle_entry,
+            ),
+        )
+    }
+
+    fn parse_u64s(value: &Value) -> Vec<u64> {
+        parse_vec(value, "Bundle pointers", |item| {
+            expect_u64(item, "Bundle pointer")
+        })
+    }
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -2405,6 +2467,73 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // Bundle
+                ("Bundle", "gaps") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_bundle_pair,
+                    |(elements, entries)| gaps(&elements, &entries),
+                    parse_u64s,
+                    |value| json!(value),
+                ),
+                ("Bundle", "orphans") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_bundle_pair,
+                    |(elements, entries)| orphans(&elements, &entries),
+                    parse_u64s,
+                    |value| json!(value),
+                ),
+                ("Bundle", "source_map") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_bundle_pair,
+                    |(elements, entries)| source_map(&elements, &entries),
+                    |value| {
+                        (!value.is_null())
+                            .then(|| parse_vec(value, "sourceMap output", parse_bundle_row))
+                    },
+                    |rows| {
+                        rows.as_ref().map_or(Value::Null, |rows| {
+                            rows.iter()
+                                .map(|row| {
+                                    json!({
+                                        "pointer": row.pointer,
+                                        "owner": row.owner,
+                                        "grade": row.grade,
+                                        "citation": row.citation,
+                                    })
+                                })
+                                .collect()
+                        })
+                    },
+                ),
+                ("Bundle", "operation_pointers") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "operationPointers input");
+                        (
+                            expect_u64(
+                                get(object, "operation", "operationPointers input"),
+                                "operationPointers.operation",
+                            ),
+                            parse_vec(
+                                get(object, "map", "operationPointers input"),
+                                "operationPointers.map",
+                                parse_bundle_row,
+                            ),
+                        )
+                    },
+                    |(operation, map)| operation_pointers(&operation, &map),
+                    parse_u64s,
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -2599,7 +2728,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_69_function_entries_and_5569_cases() {
+    fn replays_bundle_oracle_vectors() {
+        let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
+        assert_eq!((functions, cases), (4, 594));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_73_function_entries_and_6163_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2613,6 +2748,7 @@ mod tests {
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 593),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 854),
+            ("Bundle", BUNDLE_JSON, 4, 594),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2626,7 +2762,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 69);
-        assert_eq!(total_cases, 5569);
+        assert_eq!(total_functions, 73);
+        assert_eq!(total_cases, 6163);
     }
 }

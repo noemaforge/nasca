@@ -182,6 +182,9 @@ pub enum Command {
     Demo(DemoArgs),
     /// Diagnose repository, workspace, and integration readiness.
     Doctor(DoctorArgs),
+    /// Write a self-contained contract bundle: spec, evidence, source map and
+    /// operation index.
+    Export(ExportArgs),
     /// Generate per-operation artifacts for a cross-language port.
     Port(PortArgs),
     /// Execute a live probe plan, upgrade cited→observed, and enqueue mismatches.
@@ -447,6 +450,23 @@ pub struct ChangesArgs {
         default_missing_value = "-"
     )]
     pub sarif: Option<PathBuf>,
+}
+
+/// Arguments for `nasca export`.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// New or empty output directory for the bundle.
+    #[arg(long = "out", value_name = "DIR", required = true)]
+    pub out: PathBuf,
+
+    /// Export this OpenAPI document instead of the workspace. No workspace or
+    /// source checkout is needed, and citations are not re-verified.
+    #[arg(long = "spec", value_name = "PATH")]
+    pub spec: Option<PathBuf>,
+
+    /// Evidence sidecar of --spec (default: sibling `evidence.json`).
+    #[arg(long = "evidence", value_name = "PATH", requires = "spec")]
+    pub evidence: Option<PathBuf>,
 }
 
 /// Arguments for `nasca port`.
@@ -1967,6 +1987,39 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
             if report.has_failures() {
                 return Ok(1);
+            }
+        }
+        Command::Export(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let (source, out) = match args.spec {
+                Some(spec) => {
+                    let evidence = args
+                        .evidence
+                        .unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
+                    (
+                        crate::export::ExportSource::Files { spec, evidence },
+                        args.out,
+                    )
+                }
+                None => {
+                    let out = repo.join(args.out);
+                    (crate::export::ExportSource::Workspace(repo), out)
+                }
+            };
+            let result = crate::export::run(&source, &out).map_err(|err| match err {
+                crate::export::ExportError::App(err) => CliError::from(err),
+                other => CliError::new(other.code(), other.to_string()),
+            })?;
+            if json {
+                print_json(&result)?;
+            } else {
+                write_stdout(&format!(
+                    "wrote {} files for {} operation(s) and {} element(s) to {}\n",
+                    result.files.len(),
+                    result.operations,
+                    result.elements,
+                    result.out_dir.display()
+                ))?;
             }
         }
         Command::Port(args) => {

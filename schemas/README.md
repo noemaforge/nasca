@@ -7,6 +7,12 @@
 versioned structural fingerprint document (`"fingerprint": 1`) produced by
 `src/core/fingerprint.rs` for the port conformance gate (issues #138/#139).
 
+`bundle-v1.schema.json` is the JSON Schema (Draft 2020-12) for `manifest.json`,
+`source-map.json` and `operations.json` in the bundle that `nasca export` writes
+(issue #136). It is validated in `tests/issue136.rs`.
+
+The fingerprint schema:
+
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/fingerprint-v1.schema.json>
 - The document ignores prose fields (`summary`, `description`,
   `example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`,
@@ -23,6 +29,8 @@ versioned structural fingerprint document (`"fingerprint": 1`) produced by
   contracts serialize byte-identically.
 - The schema is shipped in the crate (`schemas/` is not excluded by
   `Cargo.toml`) and validated in `tests/fingerprint_schema.rs`.
+
+The evidence schema:
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/evidence-v1.schema.json>
 - Format version: `format_version` is `MAJOR.MINOR` (`1.1` today).

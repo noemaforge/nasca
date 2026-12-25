@@ -18,6 +18,7 @@ import NascaProofs.RepoScope
 import NascaProofs.ClaimScan
 import NascaProofs.Lexical
 import NascaProofs.RouteAnchor
+import NascaProofs.Bundle
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -265,3 +266,11 @@ import NascaProofs.RouteAnchor
 #print axioms Nasca.RouteAnchor.handler_name_is_not_a_method
 #print axioms Nasca.RouteAnchor.concatenated_path_is_refused
 #print axioms Nasca.RouteAnchor.no_method_is_refused
+#print axioms Nasca.Bundle.lookup_spec
+#print axioms Nasca.Bundle.sourceMap_isSome_iff
+#print axioms Nasca.Bundle.sourceMap_eq_rows
+#print axioms Nasca.Bundle.row_comes_from_evidence
+#print axioms Nasca.Bundle.required_element_has_row
+#print axioms Nasca.Bundle.entry_has_row
+#print axioms Nasca.Bundle.operation_pointer_in_source_map
+#print axioms Nasca.Bundle.operations_share_no_pointer

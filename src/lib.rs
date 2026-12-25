@@ -27,6 +27,7 @@ pub mod demo;
 pub mod doctor;
 pub mod explain;
 pub mod explorer;
+pub mod export;
 pub mod io;
 pub mod mcp;
 pub mod path_parameters;

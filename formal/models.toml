@@ -135,3 +135,12 @@ read_digest = "v1:sha256:4d93a2b4e5fb325a294badf5fe103f46479ac5ab3f6dd8297dae038
 rust = [
   "src/core/route_anchor.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Bundle.lean"
+read_digest = "v1:sha256:ac31fe14e44883425929130988e80a03f8c54aaf68c7ee82a54e1d3afdaad062"
+# Walking the documents, naming operations and writing files (`src/export.rs`)
+# are outside the model.
+rust = [
+  "src/core/bundle.rs",
+]

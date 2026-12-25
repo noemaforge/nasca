@@ -464,6 +464,49 @@ details: task id, target key, pointer, element kind, drop reason, optional
 citation, old/new bounded snippets, and for `dependencyStale` the optional
 `dependency` object plus `dependency_reason`).
 
+### `nasca export [--spec PATH [--evidence PATH]] --out DIR`
+
+Write a contract bundle that can be used without Nasca, a workspace, or the
+source checkout (issue #136):
+
+```text
+nasca-contract/
+  README.md         how to use the bundle, and what is not in it
+  manifest.json     versions, repo name, commit, assembly time, SHA-256 hashes
+  openapi.yaml      the contract
+  evidence.json     the evidence sidecar
+  source-map.json   pointer -> element_kind, grade, file, start_line, end_line
+  operations.json   operation id -> method, path, task_id, pointers, schemas,
+                    parameters, request_body, responses, security
+```
+
+```bash
+nasca export --out nasca-contract
+nasca export --spec openapi.yaml --evidence evidence.json --out nasca-contract
+```
+
+- Without `--spec`, the bundle comes from the workspace. Every stored citation is
+  re-verified, and a stale one fails with `stale_citations`. The command does not
+  write `openapi.yaml` to the repository or change the workspace. Relative
+  `--out` paths resolve under `--repo`.
+- With `--spec`, the two files are copied unchanged and no workspace is needed.
+  `--evidence` defaults to the `evidence.json` next to the spec. Citations are not
+  checked against source; run `nasca verify --strict` for that.
+- In both forms the contract and the sidecar must agree. A contract element
+  without evidence, or evidence for an element that is not in the contract, fails
+  with `inconsistent_evidence`. An uncited `inferred` description has no location
+  in `source-map.json`.
+- An operation's `pointers` are its own elements. Shared components are named in
+  `schemas` and found in the source map as `/components/schemas/<name>`. An
+  operation without a unique `operationId` is keyed `METHOD /path`.
+- The output directory must be new or empty. Exporting the same pair twice gives
+  identical bytes. Two exports of an unchanged workspace differ only in
+  `generated_at` and the evidence hash that covers it.
+
+The JSON files follow
+[`schemas/bundle-v1.schema.json`](https://github.com/noemaforge/nasca/blob/main/schemas/bundle-v1.schema.json),
+served at `https://vimanam.dev/nasca/schemas/bundle-v1.schema.json`.
+
 ### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR`
 
 Generate a deterministic, self-contained porting bundle from the current

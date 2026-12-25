@@ -1,6 +1,7 @@
 //! I/O boundary: storage, citation checks, OpenAPI emission, probing, and
 //! the external Vimanam CLI.
 
+pub mod bundle_dir;
 pub mod citation_reader;
 pub mod git_repo;
 pub(crate) mod go_lex;

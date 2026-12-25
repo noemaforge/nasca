@@ -10,4 +10,5 @@ import NascaProofs.RepoScope
 import NascaProofs.ClaimScan
 import NascaProofs.Lexical
 import NascaProofs.RouteAnchor
+import NascaProofs.Bundle
 import NascaProofs.Audit

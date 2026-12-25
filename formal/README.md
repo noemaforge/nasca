@@ -14,8 +14,8 @@ with no `sorry`, no `native_decide`, and every theorem must rest on Lean's
 standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
-> Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical, and
-> RouteAnchor. Their models and proofs, the axiom audit,
+> Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
+> RouteAnchor, and Bundle. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -57,6 +57,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
 | `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issue #185) — mirrors `src/core/route_anchor.rs`. |
+| `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -79,7 +80,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(236 in total), including all supporting lemmas, and
+(244 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -234,6 +235,17 @@ refusal.
 | `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` | The declarations of issue #185 that are accepted. |
 | Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `anchorFrom_spec`) | Used above; all are audited. |
 
+### `Bundle.lean` (`src/core/bundle.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `sourceMap_isSome_iff` | `nasca export` succeeds exactly when no required element lacks evidence and no evidence names an unknown element. |
+| `row_comes_from_evidence` | Every source-map row restates one contract element and one sidecar entry for the same pointer. |
+| `required_element_has_row` / `entry_has_row` | No required element and no sidecar entry is left out. |
+| `operation_pointer_in_source_map` | Every pointer in `operations.json` is a source-map row of that operation. |
+| `operations_share_no_pointer` | No element is listed for two operations. |
+| Supporting lemmas (`lookup_spec`, `sourceMap_eq_rows`) | Used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -288,7 +300,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, and `RouteAnchor` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, and `Bundle` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

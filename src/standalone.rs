@@ -609,6 +609,31 @@ fn parse_evidence(bytes: &[u8], path: &Path) -> Result<ParsedEvidence, Standalon
     Ok(validate_evidence(&value))
 }
 
+/// A structurally valid evidence sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sidecar {
+    /// Recorded provenance, when present.
+    pub(crate) provenance: Option<EvidenceProvenance>,
+    /// Entries by canonical pointer.
+    pub(crate) elements: BTreeMap<String, EvidenceElement>,
+}
+
+/// Parse a sidecar. The inner error lists every structural problem.
+pub(crate) fn load_sidecar(
+    bytes: &[u8],
+    path: &Path,
+) -> Result<Result<Sidecar, Vec<String>>, StandaloneError> {
+    let parsed = parse_evidence(bytes, path)?;
+    Ok(if parsed.errors.is_empty() {
+        Ok(Sidecar {
+            provenance: parsed.provenance,
+            elements: parsed.elements,
+        })
+    } else {
+        Err(parsed.errors)
+    })
+}
+
 fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
     let mut parsed = ParsedEvidence {
         provenance: None,
@@ -1084,6 +1109,30 @@ fn parse_grade(value: &str) -> Option<Evidence> {
 // ---------------------------------------------------------------------------
 // OpenAPI walk: the element set the emitted document expresses
 // ---------------------------------------------------------------------------
+
+/// One element an OpenAPI document expresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContractElement {
+    /// Canonical pointer.
+    pub(crate) pointer: String,
+    /// Element kind (`operation`, `parameter`, `schemaProperty`, ...).
+    pub(crate) kind: &'static str,
+    /// Whether it must have evidence.
+    pub(crate) required: bool,
+}
+
+/// Every element of an OpenAPI document that can have evidence, by pointer.
+pub(crate) fn contract_elements(spec: &serde_yaml_ng::Value) -> Vec<ContractElement> {
+    let walk = walk_spec(spec);
+    walk.allowed
+        .into_iter()
+        .map(|(pointer, element)| ContractElement {
+            required: walk.required.contains_key(&pointer),
+            kind: element.label,
+            pointer,
+        })
+        .collect()
+}
 
 /// Whether a contract's elements are supported by an evidence sidecar.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

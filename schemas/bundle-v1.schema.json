@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vimanam.dev/nasca/schemas/bundle-v1.schema.json",
+  "title": "Nasca contract bundle (format version 1)",
+  "description": "JSON Schema (Draft 2020-12) for the JSON files `nasca export` writes next to openapi.yaml and evidence.json: manifest.json, source-map.json and operations.json. Each file matches exactly one branch. evidence.json has its own schema, evidence-v1.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/manifest"
+    },
+    {
+      "$ref": "#/$defs/sourceMap"
+    },
+    {
+      "$ref": "#/$defs/operationIndex"
+    }
+  ],
+  "$defs": {
+    "formatVersion": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$",
+      "description": "MAJOR.MINOR. Additive changes bump the minor version; breaking changes publish a new schema."
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "Canonical pointer: RFC 6901, except that an operation is one token, `/paths/GET ~1users~1{id}`."
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$schema",
+        "format_version",
+        "nasca_version",
+        "repo",
+        "commit",
+        "generated_at",
+        "spec_sha256",
+        "evidence_sha256"
+      ],
+      "properties": {
+        "$schema": {
+          "const": "https://vimanam.dev/nasca/schemas/bundle-v1.schema.json"
+        },
+        "format_version": {
+          "$ref": "#/$defs/formatVersion"
+        },
+        "nasca_version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Version that wrote the bundle."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Repository directory name; null when exported from a spec and evidence pair."
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source commit recorded in evidence.json; null when it records none."
+        },
+        "generated_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "description": "Assembly time recorded in evidence.json; null when it records none."
+        },
+        "spec_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the bundled openapi.yaml."
+        },
+        "evidence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the bundled evidence.json."
+        }
+      }
+    },
+    "sourceMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$schema",
+        "format_version",
+        "elements"
+      ],
+      "properties": {
+        "$schema": {
+          "const": "https://vimanam.dev/nasca/schemas/bundle-v1.schema.json"
+        },
+        "format_version": {
+          "$ref": "#/$defs/formatVersion"
+        },
+        "elements": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/pointer"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/element"
+          }
+        }
+      }
+    },
+    "element": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "element_kind",
+        "grade"
+      ],
+      "properties": {
+        "element_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grade": {
+          "enum": [
+            "static",
+            "cited",
+            "observed",
+            "inferred"
+          ]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository-relative path at the source commit."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Inclusive."
+        }
+      },
+      "dependentRequired": {
+        "file": [
+          "start_line",
+          "end_line"
+        ],
+        "start_line": [
+          "file",
+          "end_line"
+        ],
+        "end_line": [
+          "file",
+          "start_line"
+        ]
+      },
+      "if": {
+        "properties": {
+          "grade": {
+            "not": {
+              "const": "inferred"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "file"
+        ]
+      }
+    },
+    "operationIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$schema",
+        "format_version",
+        "operations"
+      ],
+      "properties": {
+        "$schema": {
+          "const": "https://vimanam.dev/nasca/schemas/bundle-v1.schema.json"
+        },
+        "format_version": {
+          "$ref": "#/$defs/formatVersion"
+        },
+        "operations": {
+          "type": "object",
+          "description": "Keyed by operationId, or by `METHOD /path` when the id is missing or not unique.",
+          "additionalProperties": {
+            "$ref": "#/$defs/operation"
+          }
+        }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "path",
+        "task_id",
+        "pointers",
+        "schemas",
+        "parameters",
+        "request_body",
+        "responses",
+        "security"
+      ],
+      "properties": {
+        "method": {
+          "type": "string",
+          "pattern": "^[A-Z]+$"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^route:"
+        },
+        "pointers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pointer"
+          },
+          "description": "Keys of source-map.json for the operation's own elements, sorted."
+        },
+        "schemas": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Component schemas the operation reaches, directly or through others, sorted."
+        },
+        "parameters": {
+          "type": "array"
+        },
+        "request_body": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "responses": {
+          "type": "object"
+        },
+        "security": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "null when the contract states no requirement."
+        }
+      }
+    }
+  }
+}
