@@ -1077,6 +1077,8 @@ fn serve(listener: TcpListener, stop: &AtomicBool, requests: &AtomicU64, rejecte
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // An accepted socket inherits the listener's mode on macOS.
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut request = [0u8; 4096];
                 let read = stream.read(&mut request).unwrap_or(0);
