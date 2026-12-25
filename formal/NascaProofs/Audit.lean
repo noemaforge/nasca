@@ -410,10 +410,17 @@ import NascaProofs.BundleTrust
 #print axioms Nasca.Lock.written_lock_matches
 #print axioms Nasca.Lock.writeLock_isSome_iff
 #print axioms Nasca.Lock.provenance_is_not_compared
+#print axioms Nasca.Lock.drift_exit_priority
 #print axioms Nasca.Lock.combinedExit_eq_zero_iff
 
+#print axioms Nasca.BundleTrust.exit_zero_iff
+#print axioms Nasca.BundleTrust.trustedKey_mem
+#print axioms Nasca.BundleTrust.shared_id_is_not_trusted
 #print axioms Nasca.BundleTrust.digestOf_eq_none_iff
 #print axioms Nasca.BundleTrust.contents_agree_iff
+#print axioms Nasca.BundleTrust.digestOf_of_mem
+#print axioms Nasca.BundleTrust.digestOf_eq_some_mem
+#print axioms Nasca.BundleTrust.difference_is_reported
 #print axioms Nasca.BundleTrust.accepted_iff
 #print axioms Nasca.BundleTrust.unsigned_is_refused
 #print axioms Nasca.BundleTrust.unknown_key_is_refused

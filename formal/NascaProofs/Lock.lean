@@ -5,6 +5,11 @@ Models `src/core/lock.rs` (issue #146). `nasca lock` pins the contract, its
 evidence sidecar and the fingerprint version; `nasca verify` and `nasca check`
 compare the working files with that pin. Digests, versions and commits are
 opaque `Nat`s; hashing, parsing the lockfile and reading files stay in Rust.
+
+The contract digest is of the file's bytes. The evidence digest is of the
+sidecar without its `provenance` object: assembling writes the time, the commit
+and the Nasca version there, so with it an unchanged contract would drift each
+time it is assembled.
 -/
 
 namespace Nasca.Lock
@@ -75,8 +80,9 @@ def checkLock (required : Bool) (file : LockFile) (working : Working) : Outcome 
     | [] => .matched
     | first :: rest => .drifted first rest
 
-/-- Exit codes: those of the port gate for the same three classes, and the
-general error code when the lockfile itself is the problem. -/
+/-- Exit codes: 3 for the contract, 4 for its evidence and 5 for the
+fingerprint version, as in the port gate, and the general error code when the
+lockfile itself is the problem. -/
 def exitCode : Outcome → Nat
   | .notLocked => 0
   | .matched => 0
@@ -87,7 +93,7 @@ def exitCode : Outcome → Nat
   | .drifted .fingerprintVersion _ => 5
 
 /-- The exit code of a command that has its own result and a lock result. The
-lock's comes first, because it is the more specific. -/
+lock's comes first, so that a drift keeps its code when the command fails too. -/
 def combinedExit (own : Nat) (outcome : Outcome) : Nat :=
   if exitCode outcome == 0 then own else exitCode outcome
 
@@ -193,14 +199,26 @@ theorem writeLock_isSome_iff (working : Working) (commit : Option Nat) (nascaVer
   unfold writeLock
   cases working.spec <;> cases working.evidence <;> simp
 
-/-- The recorded commit and Nasca version never decide the outcome, so a new
-commit that leaves the contract alone is not drift. -/
+/-- The commit and Nasca version in the lockfile never decide the outcome. -/
 theorem provenance_is_not_compared (required : Bool) (lock : Lock) (working : Working)
     (commit : Option Nat) (nascaVersion : Nat) :
     checkLock required (.present { lock with commit, nascaVersion }) working =
       checkLock required (.present lock) working := rfl
 
 /-! ## Exit codes -/
+
+/-- Which code a drift has: the fingerprint version's, else the evidence's,
+else the contract's. -/
+theorem drift_exit_priority (required : Bool) (lock : Lock) (working : Working) :
+    exitCode (checkLock required (.present lock) working) =
+      if working.fingerprintVersion ≠ lock.fingerprintVersion then 5
+      else if working.evidence ≠ some lock.evidence then 4
+      else if working.spec ≠ some lock.spec then 3
+      else 0 := by
+  unfold checkLock drifts
+  by_cases hf : working.fingerprintVersion = lock.fingerprintVersion <;>
+    by_cases he : working.evidence = some lock.evidence <;>
+      by_cases hs : working.spec = some lock.spec <;> simp [hf, he, hs, exitCode]
 
 /-- Combining results hides neither failure. -/
 theorem combinedExit_eq_zero_iff (own : Nat) (outcome : Outcome) :
