@@ -18,6 +18,9 @@ A declaration has one of two forms:
   path and lists the method, as in `(value = "/nodes", method = Method.GET)`
   or `{"/nodes", handler, [get]}`.
 
+The path may also be an item of a list of string literals, as in Spring's
+`@GetMapping({"/nodes", "/nodes/"})`, which declares each of them.
+
 A method name with something before it that makes it a call on a value, as in
 `client.get("/nodes")`, `n = get("/nodes")` or `new HttpGet("/nodes")`, needs a
 sign that it declares a route: a further argument, a block, or a decorator.
@@ -106,12 +109,25 @@ def Slot.fill : Slot → Slot
   | .path | .labelled => .labelled
   | _ => .closed
 
+/-- Whether a list, read from its first item, holds only string literals, one of
+them the path, and is a whole argument. `found` says that an earlier item was
+the path. -/
+def listsPath (path : Nat) : (found : Bool) → List Token → Bool
+  | found, .literal text _ :: .comma :: rest => listsPath path (found || text == path) rest
+  | found, .literal text _ :: .closer :: rest => (found || text == path) && ends rest
+  -- After a trailing comma.
+  | found, .closer :: rest => found && ends rest
+  | _, _ => false
+
 /-- Whether a group's arguments include the path: as the first argument, or
-under a path label that no argument without a label precedes. `depth` counts
-nested groups, which are skipped. -/
+under a path label that no argument without a label precedes. There it may
+stand alone or in a list. `depth` counts nested groups, which are otherwise
+skipped. -/
 def pathArgument (path : Nat) : Slot → (depth : Nat) → List Token → Bool
   | _, _, [] => false
-  | slot, depth, .opener _ :: rest => pathArgument path slot.fill (depth + 1) rest
+  | slot, depth, .opener _ :: rest =>
+    (depth == 0 && (slot == .first || slot == .path) && listsPath path false rest) ||
+      pathArgument path slot.fill (depth + 1) rest
   | _, 0, .closer :: _ => false
   | slot, depth + 1, .closer :: rest => pathArgument path slot depth rest
   | slot, depth + 1, _ :: rest => pathArgument path slot (depth + 1) rest
@@ -339,6 +355,32 @@ theorem hasMethod_cons {method : Nat} {token : Token} {rest : List Token}
   · exact .inl (List.mem_cons_of_mem _ h)
   · exact .inr ⟨text, List.mem_cons_of_mem _ h⟩
 
+theorem listsPath_hasPath (path : Nat) (tokens : List Token) (found : Bool) :
+    listsPath path found tokens = true → found = true ∨ hasPath path tokens := by
+  fun_induction listsPath path found tokens with
+  | case1 found text named rest ih =>
+    intro h
+    rcases ih h with h | h
+    · simp only [Bool.or_eq_true, beq_iff_eq] at h
+      rcases h with h | rfl
+      · exact .inl h
+      · exact .inr ⟨named, List.mem_cons_self⟩
+    · exact .inr (hasPath_cons (hasPath_cons h))
+  | case2 found text named rest =>
+    intro h
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h.1 with h | rfl
+    · exact .inl h
+    · exact .inr ⟨named, List.mem_cons_self⟩
+  | case3 found rest => intro h; simp only [Bool.and_eq_true] at h; exact .inl h.1
+  | case4 => simp
+
+/-- A list that holds anything but whole string literals declares no path. -/
+theorem list_of_other_items_is_refused (path : Nat) (found : Bool) (token : Token)
+    (rest : List Token) (h : ∀ text named, token ≠ .literal text named) (hc : token ≠ .closer) :
+    listsPath path found (token :: rest) = false := by
+  cases token <;> simp_all [listsPath]
+
 theorem pathArgument_hasPath (path : Nat) (tokens : List Token) :
     ∀ (slot : Slot) (depth : Nat), pathArgument path slot depth tokens = true →
       hasPath path tokens := by
@@ -355,6 +397,11 @@ theorem pathArgument_hasPath (path : Nat) (tokens : List Token) :
         · subst heq; exact ⟨named, List.mem_cons_self⟩
         · exact hasPath_cons (ih _ _ h)
       | succ depth => simp only [pathArgument] at h; exact hasPath_cons (ih _ _ h)
+    | opener brace =>
+      simp only [pathArgument, Bool.or_eq_true, Bool.and_eq_true] at h
+      rcases h with ⟨_, h⟩ | h
+      · exact hasPath_cons ((listsPath_hasPath path rest false h).resolve_left (by simp))
+      · exact hasPath_cons (ih _ _ h)
     | _ =>
       cases depth <;> simp only [pathArgument, Bool.false_eq_true] at h <;>
         exact hasPath_cons (ih _ _ h)
@@ -518,6 +565,37 @@ theorem labelled_method_form :
     anchorMatches false 1 1
       [.decorator, .word none, .opener false, .label .path, .literal 1 none, .comma, .label .method,
         .word none, .scope, .word (some 1), .closer] = true := by
+  decide
+
+/-- `@GetMapping({"/nodes", "/nodes/"})`, `@GetMapping(value = ["/nodes"])` and
+`@RequestMapping(value = {"/nodes"}, method = GET)` (Spring). -/
+theorem path_list_form :
+    anchorMatches false 1 1
+        [.decorator, .word (some 1), .opener false, .opener true, .literal 2 none, .comma,
+          .literal 1 none, .closer, .closer] = true ∧
+      anchorMatches false 1 1
+        [.decorator, .word (some 1), .opener false, .label .path, .opener false, .literal 1 none,
+          .closer, .closer] = true ∧
+      anchorMatches false 1 1
+        [.decorator, .word none, .opener false, .label .path, .opener true, .literal 1 none, .closer,
+          .comma, .label .method, .word (some 1), .closer] = true := by
+  decide
+
+/-- `get({prefix + "/nodes"})`, `get({"/nodes" + x})`, `get(["/nodes"][i])` and
+`get(produces = {"/nodes"})` do not. -/
+theorem computed_path_list_is_refused :
+    anchorMatches false 1 1
+        [.word (some 1), .opener false, .opener true, .word none, .join, .literal 1 none, .closer,
+          .closer] = false ∧
+      anchorMatches false 1 1
+        [.word (some 1), .opener false, .opener true, .literal 1 none, .join, .word none, .closer,
+          .closer] = false ∧
+      anchorMatches false 1 1
+        [.word (some 1), .opener false, .opener false, .literal 1 none, .closer, .opener false,
+          .word none, .closer, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word (some 1), .opener false, .label .other, .opener true, .literal 1 none, .closer,
+          .closer] = false := by
   decide
 
 /-- `{"/nodes", node_handler, [get]}` (Erlang). -/

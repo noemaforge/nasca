@@ -1259,7 +1259,9 @@ language accept these forms:
 
 - The path is a whole string literal: the first argument, or labelled `path` or
   `value` with no unlabelled argument before it. A concatenated or interpolated
-  path is refused.
+  path is refused. A list of whole string literals there declares each of its
+  paths, as in Spring's `@GetMapping({"/nodes", "/nodes/"})` or Kotlin's
+  `@GetMapping(value = ["/nodes"])`; a list that holds anything else is refused.
 - The method is spelled `get`, `GET` or `Get`, alone or as `GetMapping`,
   `MapGet` or `HttpGet`. In the second form it is under a `method`, `methods` or
   `via` label, or an item of a list, and it is a plain name (`RequestMethod.GET`,

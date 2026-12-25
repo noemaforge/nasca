@@ -11,6 +11,9 @@
 //!   the path and lists the method, as in
 //!   `(value = "/nodes", method = Method.GET)` or `{"/nodes", h, [get]}`.
 //!
+//! The path may also be an item of a list of string literals, as in Spring's
+//! `@GetMapping({"/nodes", "/nodes/"})`, which declares each of them.
+//!
 //! A method name with something before it that makes it a call on a value, as
 //! in `client.get("/nodes")`, `n = get("/nodes")` or `new HttpGet("/nodes")`,
 //! needs a sign that it declares a route: a further argument, a block, or a
@@ -104,8 +107,29 @@ enum Slot {
     Closed,
 }
 
+/// Whether a list, read from its first item, holds only string literals, one of
+/// them the path, and is a whole argument.
+fn lists_path(path: u64, mut items: &[Token]) -> bool {
+    let mut found = false;
+    loop {
+        match items {
+            [Token::Literal(text, _), Token::Comma, rest @ ..] => {
+                found |= *text == path;
+                items = rest;
+            }
+            [Token::Literal(text, _), Token::Closer, rest @ ..] => {
+                return (found || *text == path) && ends(rest);
+            }
+            // After a trailing comma.
+            [Token::Closer, rest @ ..] => return found && ends(rest),
+            _ => return false,
+        }
+    }
+}
+
 /// Whether a group's arguments include the path: as the first argument, or
-/// under a path label that no argument without a label precedes.
+/// under a path label that no argument without a label precedes. There it may
+/// stand alone or in a list.
 fn path_argument(path: u64, body: &[Token]) -> bool {
     let mut slot = Slot::First;
     let mut depth = 0usize;
@@ -127,6 +151,11 @@ fn path_argument(path: u64, body: &[Token]) -> bool {
             (Token::Comma, _) => Slot::Closed,
             (Token::Literal(text, _), Slot::First | Slot::Path)
                 if *text == path && !extended(&body[at + 1..]) =>
+            {
+                return true;
+            }
+            (Token::Opener { .. }, Slot::First | Slot::Path)
+                if lists_path(path, &body[at + 1..]) =>
             {
                 return true;
             }

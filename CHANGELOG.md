@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `register-route` accepts ordinary route declarations from frameworks without
   an adapter (issue #185): Spring, Rails, Phoenix, Sinatra, Erlang, Zig,
   ASP.NET, Ktor, Laravel and Blood, and Flask's `methods=[...]`. One declaration
-  must name both the path, as a whole string literal, and the method. A client
+  must name both the path, as a whole string literal, and the method. A list of
+  paths, such as `@GetMapping({"/nodes", "/nodes/"})`, declares each of them. A client
   call such as `client.get("/nodes")` is refused. Files in
   languages without a dedicated lexer no longer accept Rust- or Python-style
   shapes such as `.route("/x", get(h))`. Django, Next.js and Gleam routes are
@@ -53,13 +54,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without evidence now exits 4 instead of 3**, by the existing class priority;
   both records are still reported.
 - Files in languages without a dedicated lexer are no longer read as Python
-  (issue #184). Each file extension now selects its language's comment markers
-  and quote rules, so an apostrophe in a comment no longer makes every later
+  (issue #184). Each file name or extension now selects its language's comment
+  markers and quote rules, so an apostrophe in a comment no longer makes every later
   citation in a Java, Kotlin, Zig, Gleam, Blood or Erlang file fail, and
   `/* */`, `%`, `--` and `;` comments no longer pass as code evidence. Neither
   do Ruby `=begin`, Perl POD, levelled Lua comments and D `/+ +/` comments, nor
   text in a string that spans lines, in the languages where strings may do so.
-  A PHP attribute (`#[Column]`) is code, not a comment.
+  A PHP attribute (`#[Column]`) is code, not a comment. A comment or a string
+  that spans lines opens only when its end occurs later in the file, and a quote
+  inside an interpolation does not end the string around it, so a glob such as
+  `"${base ?: "x"}/*"` or `dist/*` in a makefile does not hide the code below it.
   `AnchorLanguage` gains an `Other(Family)` variant. The rules are modelled
   and proved in `formal/NascaProofs/Lexical.lean`.
 

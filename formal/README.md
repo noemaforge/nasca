@@ -81,7 +81,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(303 in total), including all supporting lemmas, and
+(345 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -217,17 +217,20 @@ refusal.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 14 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. |
+| `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 20 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. Triple quotes and raw strings are separate constructs. |
 | `carried_string_origin` / `kept_string_ends_with_line` / `apostrophe_spans_only_in` | In every family, only a quote that the language lets span lines is carried to the next line, and a string kept as code never is. An apostrophe spans lines only in PHP, R and SQL. |
-| `carried_string_blank` / `carried_string_ignores_rules` / `carried_string_ends_at_quote` | Text in a string that spans lines is blank, a comment marker in it is text, and only its own quote ends it. |
+| `carried_string_blank` / `carried_string_ignores_comments` / `carried_string_ends_at_quote` | Text in a string that spans lines is blank, a comment marker in it is text, and only its own quote ends it. |
+| `multiline_opens_only_if_terminated` / `every_family_has_openers` | A comment, triple-quoted text or string that spans lines opens only when its terminator occurs later in the file; otherwise its opener is code. |
+| `file_ends_outside_comments` / `closing_families` | In every family but OCaml and F#, no file ends inside a comment, raw text or heredoc that the scanner opened, so a misread opener never hides the rest of a file. PHP text after `?>` needs no end. |
+| `nested_quote_keeps_the_string` / `glob_is_not_a_comment` / `unclosed_opener_is_code` / `heredoc_tags` / `quote_characters_open_nothing` / `elixir_interpolation` / `sql_backslash` | Openers that are not openers: a quote in an interpolation, a glob in a makefile, a shift that looks like a heredoc, `?"`, and a SQL string that ends in a backslash. |
 | `lines_independent` / `zig_is_line_local` / `gleam_and_blood_are_not_line_local` | In a family with no construct that reaches the next line (Zig), every line is scanned on its own. Gleam and Blood are not such families: their strings span lines. |
 | `marker_blanks_rest` / `line_comment_blank` / `cut_blank` | From a line-comment marker to the end of the line everything is blank, even when the marker is inside a kept string. |
 | `block_step_blank` / `triple_step_blank` / `whole_line_blank` | Block comments, triple-quoted text, Ruby and Perl sections and heredoc bodies emit only blanks. |
 | `section_opens_at_line_start` | `=begin` and Perl POD open only at the start of a line, so `@result=begin` hides nothing. |
 | `scanFrom_only_blanks` / `scanLine_length` / `scanLines_length` | Scanning invents nothing: every character is the original or a blank, in its original line and column. |
 | `apostrophe_in_comment_is_harmless` / `commented_field_is_blank` / `commented_block_is_blank` / `glob_in_string_is_not_a_comment` / `lookalikes_are_code` / `text_in_carried_string_is_blank` / `stray_quote_is_harmless` | The reported cases: each comment form is blank, and a route glob (`"/api/*"`), `x=begin`, a PHP attribute and F# `(*)` open no comment. |
-| `family_extensions_unique` / `no_extension_is_fallback` | Every extension has one family; unlisted and missing extensions use the fallback rules. |
-| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_ne_text`, `tail_ne_text`, `step_text_origin`, `scanFrom_text_origin`, `wholeLine_inline`, `strNext_local`, `step_local`, `scanFrom_local`, `tagsFrom_nil`, `carry_local`, `scanLine_local`, `strNext_inline`, `tail_inline`, `step_inline`, `scanFrom_inline`) | State-shape lemmas used above; all are audited. |
+| `family_extensions_unique` / `family_names_unique` / `name_decides_first` / `unknown_file_is_fallback` | Every extension and every known file name has one family, and the name decides first (`CMakeLists.txt` is CMake). Other files use the fallback rules. |
+| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_ne_text`, `tail_ne_text`, `opensText_spec`, `verbatimBody_rules`, `stepText_state`, `stepTriple_state`, `stepBlock_state`, `step_text_origin`, `scanFrom_text_origin`, `awaits_state`, `wholeLine_inline`, `opensBlock_terminated`, `occurrences_drop_le`, `ahead_drop_le`, `opensRaw_length`, `opensBlock_length`, `verbatimBody_drop`, `tail_closable`, `strNext_closable`, `stepBlock_closable`, `stepCode_closable`, `step_closable`, `scanFrom_closable`, `strNext_inline`, `tail_inline`, `step_inline`, `scanFrom_inline`, `wholeLine_none`, `awaits_settled`, `scanLine_settled`, `endState_settled`, `startState_settled`, `strNext_local`, `step_local`, `scanFrom_local`, `tagsFrom_nil`, `carry_local`, `scanLine_local`, `step_ignores_later`, `scanFrom_ignores_later`) | State-shape lemmas used above; all are audited. |
 
 ### `RouteAnchor.lean` (`src/core/route_anchor.rs`)
 
@@ -238,9 +241,10 @@ refusal.
 | `bound_call_needs_declaration` | A call on a value, such as `client.get("/nodes")`, anchors only with a decorator, a further argument, or a block of its own. |
 | `first_literal_is_the_path` / `closed_slot_never_matches` | A path label counts only when no argument without a label precedes it: `post("/login", path = "/nodes")` is not `/nodes`. |
 | `spent_value_names_nothing` | A method value that is more than a plain name or literal, such as `!get`, names no method. |
+| `list_of_other_items_is_refused` / `path_list_form` / `computed_path_list_is_refused` | Spring's `@GetMapping({"/nodes", "/nodes/"})` declares each path in the list. A list that holds anything but whole string literals declares none. |
 | `declarations_do_not_mix` / `handler_name_is_not_a_method` / `concatenated_path_is_refused` / `no_method_is_refused` / `client_calls_are_refused` / `label_after_positional_is_refused` / `computed_method_is_refused` | Near misses that must stay refused. |
 | `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` / `block_forms` | The declarations of issue #185 that are accepted. |
-| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `after_head`, `anchorFrom_spec`) | Used above; all are audited. |
+| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `listsPath_hasPath`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `after_head`, `anchorFrom_spec`) | Used above; all are audited. |
 
 ### `Bundle.lean` (`src/core/bundle.rs`)
 

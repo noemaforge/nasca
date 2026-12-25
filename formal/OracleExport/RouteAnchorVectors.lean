@@ -3,7 +3,7 @@
 
 `anchorMatches` on token spans for every shape in issue #185, on near misses
 (another method, a handler named after a method, a concatenated path, nested
-groups, two declarations), and on every token sequence of length two or
+groups, two declarations), on lists of paths, and on every token sequence of length two or
 less as a method call's arguments, after a method, as later arguments, before a
 method call, and after the path of a call on a value. Both rules (all forms, and the
 labelled form used for Python) are evaluated.
@@ -112,7 +112,33 @@ def spans : List (List Token) := [
     .closer, .closer],
   [name, opener, path, .comma, .label .method, opener, get, .comma, opener, post, .closer,
     .closer, .keyword, name, .closer],
-  [name, opener, path, .comma, opener, get, .closer, .scope, name, .closer]
+  [name, opener, path, .comma, opener, get, .closer, .scope, name, .closer],
+  -- A list of paths.
+  [.decorator, get, opener, brace, path, .closer, .closer],
+  [.decorator, get, opener, brace, .literal 2 none, .comma, path, .closer, .closer],
+  [.decorator, get, opener, brace, path, .comma, .literal 2 none, .comma, .closer, .closer],
+  [.decorator, get, opener, brace, .literal 2 none, .closer, .closer],
+  [.decorator, get, opener, brace, .closer, .closer],
+  [.decorator, get, opener, .label .path, opener, path, .closer, .comma, .label .other, opener,
+    .literal 2 none, .closer, .closer],
+  [.decorator, name, opener, .label .path, brace, path, .closer, .comma, .label .method, get,
+    .closer],
+  [.decorator, name, opener, brace, path, .closer, .comma, .label .method, brace, get, .closer,
+    .closer],
+  [.decorator, get, opener, .label .other, brace, path, .closer, .closer],
+  [.decorator, get, opener, name, .comma, brace, path, .closer, .closer],
+  [.decorator, get, opener, .literal 2 none, .comma, brace, path, .closer, .closer],
+  [.decorator, get, opener, brace, path, .join, name, .closer, .closer],
+  [.decorator, get, opener, brace, name, .comma, path, .closer, .closer],
+  [.decorator, get, opener, brace, path, .comma, name, .closer, .closer],
+  [.decorator, get, opener, brace, brace, path, .closer, .closer, .closer],
+  [.decorator, get, opener, brace, path, .closer, .join, name, .closer],
+  [.decorator, get, opener, brace, path, .closer, opener, name, .closer, .closer],
+  [.decorator, get, opener, brace, path, .label .path, path, .closer, .closer],
+  [name, .scope, get, opener, opener, path, .closer, .closer],
+  [name, .scope, get, opener, opener, path, .closer, .comma, name, .closer],
+  [get, opener, path],
+  [get, brace, path, .closer]
 ]
 
 def alphabet : List Token := [

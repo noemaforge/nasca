@@ -84,6 +84,22 @@ fn more_spellings_anchor() {
             "@Mapping(value = \"/nodes\", method = {HttpMethod.GET})",
         ),
         ("Node.php", "#[Get(\"/nodes\")]"),
+        // A list of paths declares each of them.
+        ("Node.java", "@GetMapping({\"/nodes\", \"/nodes/\"})"),
+        ("Node.java", "@GetMapping({\"/all\", \"/nodes\",})"),
+        (
+            "Node.java",
+            "@RequestMapping(value = {\"/nodes\"}, method = GET)",
+        ),
+        (
+            "Node.java",
+            "@RequestMapping(path = {\"/nodes\"}, method = {RequestMethod.GET})",
+        ),
+        (
+            "Node.kt",
+            "@GetMapping(value = [\"/nodes\"], produces = [\"application/json\"])\nfun list() = x",
+        ),
+        ("Node.kt", "@GetMapping([\"/nodes\", \"/nodes/\"])"),
         ("Node.php", "#[Http\\Get(\"/nodes\")]"),
         // A receiver, with a sign that the call declares a route.
         ("Routes.kt", "app.get(\"/nodes\") { listNodes() }"),
@@ -120,6 +136,19 @@ fn spans_that_do_not_declare_the_route_are_refused() {
         ("Routes.kt", "get(\"/nodes\" + suffix)"),
         ("Routes.kt", "get(prefix + \"/nodes\")"),
         ("Program.cs", "app.MapGet($\"/nodes\", ListNodes);"),
+        // A list that is computed, or is not the path.
+        ("Node.java", "@GetMapping({\"/nodes\" + SUFFIX})"),
+        ("Node.java", "@GetMapping({PREFIX + \"/nodes\"})"),
+        ("Node.java", "@GetMapping({BASE, \"/nodes\"})"),
+        ("Node.java", "@GetMapping({\"/other\", \"/nodes/x\"})"),
+        ("Node.java", "@PostMapping({\"/nodes\"})"),
+        ("Node.kt", "@GetMapping(produces = [\"/nodes\"])"),
+        (
+            "Node.kt",
+            "@GetMapping(\"/other\", produces = [\"/nodes\"])",
+        ),
+        ("Node.kt", "get(listOf(\"/nodes\"))"),
+        ("Node.kt", "client.get([\"/nodes\"])"),
         // The declaration only appears inside a string.
         ("Routes.kt", "log(\"get(\\\"/nodes\\\")\")"),
         // The method or path is somewhere else.

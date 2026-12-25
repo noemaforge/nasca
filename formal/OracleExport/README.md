@@ -125,11 +125,12 @@ T2.7 decoder must map:
   `symbolScanEligible` (lexer languages, other languages, every prose/data
   extension, none, with and without cited extensions), and `firstSymbolHit` (markdown-only,
   prose-before-source, ineligible-only and multi-hit scans).
-- **Lexical**: `familyOf` (every listed extension plus unlisted ones and
-  none) and `scanText` (26 families x 81 texts covering each comment style,
-  nesting, unclosed comments, triple quotes, escapes, globs, whole-line
-  sections, strings that span lines, heredocs and PHP tags).
-- **RouteAnchor**: `anchorMatches` (62 declarations and near misses, and every
+- **Lexical**: `familyOf` (every listed file name and extension plus unlisted
+  ones and none) and `scanText` (33 families x 118 texts covering each comment
+  style, nesting, unclosed comments, triple quotes, escapes, globs, whole-line
+  sections, strings that span lines, heredocs, PHP tags, interpolation and raw
+  strings).
+- **RouteAnchor**: `anchorMatches` (84 declarations and near misses, and every
   token sequence of length two or less as call arguments, after a method, as
   later arguments, before a call, and after the path of a call on a value; each
   under both rules).

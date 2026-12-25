@@ -45,11 +45,12 @@
 //! evidence.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::dependency::Dependency;
@@ -6344,6 +6345,23 @@ struct CachedSource {
     resolved: PathBuf,
     content: Vec<u8>,
     normalized: Vec<Vec<u8>>,
+    /// The normalized lines under the rules of [`AnchorLanguage::Other`],
+    /// scanned once for all citations of the file.
+    scanned: OnceLock<Vec<String>>,
+}
+
+impl CachedSource {
+    /// [`anchor_text_for_span`] for a span that was checked to be in range.
+    fn anchor_text(&self, start: u32, end: u32) -> String {
+        if let AnchorLanguage::Other(family) = anchor_language(&self.resolved) {
+            let scanned = self
+                .scanned
+                .get_or_init(|| scan_file(family, &self.normalized));
+            return join_trimmed(&scanned[(start - 1) as usize..end as usize]);
+        }
+        let full_text = String::from_utf8_lossy(&self.content);
+        anchor_text_for_span(&self.resolved, &full_text, start, end)
+    }
 }
 
 /// Reads cited spans from a repository, enforcing citation-gate rules 1–4
@@ -6943,6 +6961,7 @@ impl CitationReader {
             resolved,
             content,
             normalized,
+            scanned: OnceLock::new(),
         });
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(cited.to_owned(), Arc::clone(&cached));
@@ -6975,7 +6994,6 @@ impl CitationReader {
             }
         };
         let resolved = &cached.resolved;
-        let content = &cached.content;
 
         // Rules 2 and 3: range validity, anti-gaming span cap, and snippet
         // normalization/verbatim comparison.
@@ -6992,9 +7010,7 @@ impl CitationReader {
         let anchor_matches = match anchor {
             None => true,
             Some(predicate) => {
-                let full_text = String::from_utf8_lossy(content);
-                let anchor_text = anchor_text_for_span(resolved, &full_text, start, end);
-                predicate(&anchor_text, anchor_language(resolved))
+                predicate(&cached.anchor_text(start, end), anchor_language(resolved))
             }
         };
         CitationCheck {
@@ -7102,11 +7118,13 @@ pub fn anchor_language(path: &Path) -> AnchorLanguage {
     } else if is_python_path(path) {
         AnchorLanguage::Python
     } else {
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase);
-        AnchorLanguage::Other(lexical::family_of(extension.as_deref()))
+        let lower =
+            |part: Option<&OsStr>| part.and_then(OsStr::to_str).map(str::to_ascii_lowercase);
+        let (name, extension) = (lower(path.file_name()), lower(path.extension()));
+        AnchorLanguage::Other(lexical::family_of(
+            name.as_deref().map(lexical::name_stem),
+            extension.as_deref(),
+        ))
     }
 }
 
@@ -7167,14 +7185,7 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         if start == 0 || end < start || end as usize > lines.len() {
             return String::new();
         }
-        // Block comments and triple-quoted text can open above the span, so
-        // scan from the top of the file.
-        let lines: Vec<_> = lines[..end as usize]
-            .iter()
-            .map(|line| String::from_utf8_lossy(line))
-            .collect();
-        let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
-        return join_trimmed(&lexical::scan_text(family, &lines)[(start - 1) as usize..]);
+        return join_trimmed(&scan_file(family, &lines)[(start - 1) as usize..end as usize]);
     }
 
     let is_rust = language == AnchorLanguage::Rust;
@@ -7202,6 +7213,17 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         let initial_state = python_line_state_before(full_text, start);
         mask_multiline_python_strings(&stripped, &span_text, initial_state)
     }
+}
+
+/// The lines of a whole file under its family's rules. Comments and strings can
+/// open above a span and end below it, so a span is never scanned alone.
+fn scan_file(family: Family, lines: &[impl AsRef<[u8]>]) -> Vec<String> {
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|line| String::from_utf8_lossy(line.as_ref()))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
+    lexical::scan_text(family, &lines)
 }
 
 fn join_trimmed(lines: &[String]) -> String {
@@ -8081,6 +8103,42 @@ mod tests {
     use crate::core::citation::{SourceKind, VerifyResult, verify_element};
     use crate::core::evidence::{ElementKind, Evidence};
     use crate::core::fragment::description_evidence;
+
+    #[test]
+    fn citations_of_one_file_share_its_scan() {
+        let dir = tempdir().expect("tempdir");
+        let source = "/* it's */\nString label;\nString s = \"\"\"\nlabel\n\"\"\";\n// label\n";
+        fs::write(dir.path().join("Node.java"), source).expect("source");
+        let reader = CitationReader::new(dir.path()).expect("reader");
+        let check = |line: u32| {
+            let citation = Citation {
+                file: "Node.java".into(),
+                start_line: line,
+                end_line: line,
+                snippet: source.lines().nth(line as usize - 1).expect("line").into(),
+            };
+            let accepts = |text: &str, language: AnchorLanguage| {
+                identifier_anchor_matches_in(text, "label", language)
+            };
+            reader
+                .check(&citation, Some(&accepts), true)
+                .facts
+                .anchor_matches
+        };
+        assert!(check(2));
+        let cached = reader.load_source("Node.java").expect("cached");
+        let scan = cached.scanned.get().expect("scanned").as_ptr();
+        assert!(!check(1) && !check(4) && !check(6));
+        assert_eq!(cached.scanned.get().expect("scanned").as_ptr(), scan);
+        for start in 1..=6 {
+            for end in start..=6 {
+                assert_eq!(
+                    cached.anchor_text(start, end),
+                    anchor_text_for_span(Path::new("Node.java"), source, start, end)
+                );
+            }
+        }
+    }
 
     /// Four-line sample used by most range and snippet tests.
     const SAMPLE: &str = "fn handler() {\n    let mode = \"fast\";\n    Json(mode)\n}\n";

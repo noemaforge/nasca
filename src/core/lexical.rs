@@ -3,21 +3,31 @@
 //! Mirrors `formal/NascaProofs/Lexical.lean` rule for rule. Rust,
 //! JavaScript/TypeScript, Go and Python have their own lexers in
 //! `io::citation_reader`; every other file is scanned with the rules of its
-//! language [`Family`], chosen from the file extension ([`family_of`]).
+//! language [`Family`], chosen from the file name ([`family_of`]).
 //!
 //! [`scan_text`] blanks comments, triple-quoted text and strings that span
-//! lines. Three properties matter to the citation gate, and all are proved in
-//! the model:
+//! lines. What the citation gate relies on, all proved in the model:
 //!
-//! - a string continues on the next line only where the language allows it
-//!   ([`Rules::spans`], [`Rules::verbatim`]); in every other family a stray
-//!   quote can never change how a later line is read;
+//! - a comment, a triple-quoted text, a string that spans lines and a heredoc
+//!   open only when their terminator occurs later in the file; otherwise the
+//!   opener is ordinary code. Except in OCaml and F#, a block comment or a
+//!   heredoc therefore always ends before the file does. PHP's `?>` and the
+//!   whole-line sections of Ruby and Perl may run to the end;
+//! - a quote is carried to the next line only where the language allows it
+//!   ([`Rules::spans`], [`Rules::verbatim`], [`Rules::sigils`]);
 //! - text in a string that spans lines is blank, comment markers included;
 //! - a line-comment marker cuts the line even inside an ordinary string, so
 //!   commented text never survives as code (fail closed).
 //!
+//! These rules do not make a misread token impossible. An opener that is not
+//! one in the real language can still pair with a terminator below it, and
+//! then hides the lines between them.
+//!
 //! [`string_spans`] finds the string literals left in already scanned text;
-//! it is not part of the model.
+//! it uses the same quote rules and is not part of the model.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 
 /// What a single quote means in a family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,6 +49,47 @@ pub struct BlockRule {
     pub closer: &'static str,
     /// Whether an opener inside the comment needs its own closer.
     pub nested: bool,
+    /// Whether it may run to the end of the file: PHP's `?>`.
+    pub to_end: bool,
+}
+
+/// Whether `"""` (and `'''` where `'` quotes strings) spans lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Triple {
+    /// It does not.
+    None,
+    /// It does, and `\` escapes in it.
+    Escaped,
+    /// It does, and `\` is an ordinary character.
+    Raw,
+}
+
+/// Text whose closing delimiter depends on the opening one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RawStyle {
+    /// The family has none.
+    None,
+    /// `[==[ ]==]`, a comment after this marker: Lua, CMake.
+    Long(&'static str),
+    /// `{id|...|id}`: OCaml.
+    Pipe,
+    /// `R"id(...)id"`, `r"..."` in R: C++, R.
+    Paren,
+    /// `#"..."#`, `#"""..."""#`: Swift, Blood.
+    Hash,
+    /// Three or more quotes, closed by as many: C#.
+    Quotes,
+}
+
+/// An expression inside a string, as in `"${x ?: "y"}"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hole {
+    /// Its last character is the bracket that must balance.
+    pub opener: &'static str,
+    /// Whether single-quoted strings have it too.
+    pub single: bool,
+    /// Whether only strings written `$"..."` have it, where `{{` is text.
+    pub dollar: bool,
 }
 
 /// Comments and text that take whole lines.
@@ -59,8 +110,10 @@ pub enum Heredocs {
     None,
     /// `<<<TAG`.
     Php,
-    /// `<<~TAG`, `<<-TAG`, and `<<TAG` when the tag starts with a capital.
-    Shell,
+    /// `<<TAG`, `<<~TAG`, `<<-TAG`.
+    Ruby,
+    /// `<<TAG`, `<<~TAG`, `<< "TAG"`.
+    Perl,
 }
 
 /// Comment and quote rules of one family.
@@ -72,25 +125,34 @@ pub struct Rules {
     pub blocks: &'static [BlockRule],
     /// What a single quote means.
     pub single: QuoteMode,
-    /// Whether `"""` (and `'''` where `'` quotes strings) spans lines.
-    pub triple: bool,
+    /// Triple-quoted text.
+    pub triple: Triple,
     /// Quotes whose strings may span lines, and whether `\` escapes in them.
     pub spans: &'static [(char, bool)],
     /// Texts that look like a comment opener and are code.
     pub exceptions: &'static [&'static str],
     /// Markers of string text that runs to the end of the line.
     pub line_strings: &'static [&'static str],
-    /// Lua `--[==[ ]==]` comments and `[==[ ]==]` strings.
-    pub long_brackets: bool,
+    /// Raw text with a variable delimiter.
+    pub raw: RawStyle,
+    /// Expressions inside strings.
+    pub hole: Option<Hole>,
     /// `@"..."` strings, which span lines and have no backslash escapes.
     pub verbatim: bool,
-    /// Whether a string whose closing quote follows a backslash still closes
-    /// when no other quote does: SQL `'\'`.
+    /// Whether `\` may be an ordinary character before a closing `'`: SQL.
     pub raw_close: bool,
+    /// V's character literals in backquotes.
+    pub rune: bool,
     /// Prefix of a character literal without quotes: `$"`, `?"`, `\"`.
     pub char_prefix: Option<char>,
-    /// Elixir `~r/.../`.
+    /// Elixir `~r/.../`, which may span lines.
     pub sigils: bool,
+    /// Whether strings and `exceptions` are skipped inside a block comment:
+    /// OCaml, F#.
+    pub tokens_in_blocks: bool,
+    /// Whether a block comment opens only at the start of a line or after a
+    /// blank, so that `dist/*` opens none.
+    pub loose_blocks: bool,
     /// Comments that take whole lines.
     pub sections: Sections,
     /// Heredoc syntax.
@@ -103,19 +165,25 @@ pub struct Rules {
 /// Language families that share comment and quote rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
-    /// Java, C, C++: `//`, `/* */`, `'x'`.
+    /// Java: `//`, `/* */`, `'x'`, `"""`.
     CLike,
-    /// C#: as [`Self::CLike`] with `@"..."` strings.
+    /// C and C++: as [`Self::CLike`] with `R"(...)"` instead of `"""`.
+    Cpp,
+    /// C#: as [`Self::CLike`] with `@"..."` and `$"..."` strings.
     Csharp,
     /// D: `//`, `/* */`, nested `/+ +/`.
     Dlang,
-    /// V: `//`, nested `/* */`, `'...'` strings.
+    /// V: `//`, nested `/* */`, `'...'` strings, `` `x` `` characters.
     Vlang,
-    /// Kotlin, Scala, Swift: as [`Self::CLike`] with nested block comments.
+    /// Kotlin, Scala: as [`Self::CLike`] with nested block comments.
     CNested,
-    /// Groovy, protobuf, CSS, JSON: as [`Self::CLike`] with `'...'` strings.
+    /// Swift: `//`, nested `/* */`, `#"..."#`.
+    Swift,
+    /// Protobuf, CSS, JSON: as [`Self::CLike`] with `'...'` strings.
     CQuoted,
-    /// Dart: as [`Self::CQuoted`] with nested block comments.
+    /// Groovy: as [`Self::CQuoted`] with `"""`.
+    Groovy,
+    /// Dart: as [`Self::Groovy`] with nested block comments.
     Dart,
     /// Zig: `//`, and `\\` strings.
     Zig,
@@ -125,8 +193,15 @@ pub enum Family {
     Blood,
     /// PHP: `//`, `#` (but not `#[`), `/* */`, heredocs, `?> <?`.
     Php,
-    /// Shell, YAML, TOML, Crystal, GraphQL, plain text: `#`.
+    /// Shell, make, Dockerfiles, YAML, plain text and other configuration
+    /// files: `#`.
     Hash,
+    /// TOML, GraphQL, Starlark: `#`, and `"""` strings.
+    Toml,
+    /// PowerShell: `#`, `<# #>`.
+    Powershell,
+    /// CMake: `#`, `#[[ ]]` and `[[ ]]` at any level.
+    Cmake,
     /// Elixir: `#`.
     Elixir,
     /// R: `#`.
@@ -135,7 +210,7 @@ pub enum Family {
     Perl,
     /// Markdown and MDX: `#`, `<!-- -->`, `{/* */}`.
     Markdown,
-    /// Ruby: `#`, `=begin`/`=end`, heredocs.
+    /// Ruby and Crystal: `#`, `=begin`/`=end`, heredocs.
     Ruby,
     /// Erlang: `%`.
     Erlang,
@@ -145,15 +220,18 @@ pub enum Family {
     Lua,
     /// SQL: `--`, `# `, nested `/* */`.
     Sql,
-    /// Clojure and other Lisps: `;`, `#_`, `#| |#`.
+    /// Clojure, Common Lisp, Scheme: `;`, `#_`, `#| |#`.
     Lisp,
-    /// OCaml: `(* *)`, and `{| |}` strings.
+    /// Emacs Lisp: `;`.
+    Elisp,
+    /// OCaml: `(* *)`, and `{id| |id}` strings.
     Ocaml,
     /// F#: `//`, `(* *)`.
     Fsharp,
     /// HTML and XML: `<!-- -->`.
     Markup,
-    /// Any other file: `//`, `#`, `/* */`.
+    /// Any other file: `//`, `#`, and `/* */` and `<!-- -->` where the opener
+    /// follows a blank or starts the line.
     Fallback,
 }
 
@@ -162,6 +240,7 @@ const fn block(opener: &'static str, closer: &'static str, nested: bool) -> Bloc
         opener,
         closer,
         nested,
+        to_end: false,
     }
 }
 
@@ -173,8 +252,20 @@ const D_NESTED: BlockRule = block("/+", "+/", true);
 const MDX: BlockRule = block("{/*", "*/}", false);
 const HASKELL: BlockRule = block("{-", "-}", true);
 const LISP: BlockRule = block("#|", "|#", true);
-const OCAML_QUOTED: BlockRule = block("{|", "|}", false);
-const PHP_TEMPLATE: BlockRule = block("?>", "<?", false);
+const POWERSHELL: BlockRule = block("<#", "#>", false);
+const PHP_TEMPLATE: BlockRule = BlockRule {
+    to_end: true,
+    ..block("?>", "<?", false)
+};
+
+const fn hole(opener: &'static str, single: bool) -> Option<Hole> {
+    let dollar = false;
+    Some(Hole {
+        opener,
+        single,
+        dollar,
+    })
+}
 
 const fn plain(
     line_markers: &'static [&'static str],
@@ -185,15 +276,19 @@ const fn plain(
         line_markers,
         blocks,
         single,
-        triple: false,
+        triple: Triple::None,
         spans: &[],
         exceptions: &[],
         line_strings: &[],
-        long_brackets: false,
+        raw: RawStyle::None,
+        hole: None,
         verbatim: false,
         raw_close: false,
+        rune: false,
         char_prefix: None,
         sigils: false,
+        tokens_in_blocks: false,
+        loose_blocks: false,
         sections: Sections::None,
         heredocs: Heredocs::None,
         template: None,
@@ -206,11 +301,20 @@ pub const fn rules_of(family: Family) -> Rules {
     use QuoteMode::{Character, None as Plain, String as Quoted};
     match family {
         Family::CLike => Rules {
-            triple: true,
+            triple: Triple::Escaped,
+            ..plain(&["//"], &[SLASH], Character)
+        },
+        Family::Cpp => Rules {
+            raw: RawStyle::Paren,
             ..plain(&["//"], &[SLASH], Character)
         },
         Family::Csharp => Rules {
-            triple: true,
+            raw: RawStyle::Quotes,
+            hole: Some(Hole {
+                opener: "{",
+                single: false,
+                dollar: true,
+            }),
             verbatim: true,
             ..plain(&["//"], &[SLASH], Character)
         },
@@ -220,18 +324,30 @@ pub const fn rules_of(family: Family) -> Rules {
         },
         Family::Vlang => Rules {
             spans: &[('"', true)],
+            hole: hole("${", true),
+            rune: true,
             ..plain(&["//"], &[SLASH_NESTED], Quoted)
         },
         Family::CNested => Rules {
-            triple: true,
+            triple: Triple::Raw,
+            hole: hole("${", false),
             ..plain(&["//"], &[SLASH_NESTED], Character)
         },
-        Family::CQuoted => Rules {
-            triple: true,
+        Family::Swift => Rules {
+            triple: Triple::Escaped,
+            raw: RawStyle::Hash,
+            hole: hole("\\(", false),
+            ..plain(&["//"], &[SLASH_NESTED], Plain)
+        },
+        Family::CQuoted => plain(&["//"], &[SLASH], Quoted),
+        Family::Groovy => Rules {
+            triple: Triple::Escaped,
+            hole: hole("${", false),
             ..plain(&["//"], &[SLASH], Quoted)
         },
         Family::Dart => Rules {
-            triple: true,
+            triple: Triple::Escaped,
+            hole: hole("${", true),
             ..plain(&["//"], &[SLASH_NESTED], Quoted)
         },
         Family::Zig => Rules {
@@ -243,57 +359,66 @@ pub const fn rules_of(family: Family) -> Rules {
             ..plain(&["//"], &[], Character)
         },
         Family::Blood => Rules {
-            triple: true,
+            triple: Triple::Escaped,
+            raw: RawStyle::Hash,
+            hole: hole("${", false),
             ..plain(&["//"], &[], Character)
         },
         Family::Php => Rules {
             spans: &[('"', true), ('\'', true)],
             exceptions: &["#["],
+            hole: hole("{$", false),
             heredocs: Heredocs::Php,
             template: Some(PHP_TEMPLATE),
             ..plain(&["//", "#"], &[SLASH, PHP_TEMPLATE], Quoted)
         },
-        Family::Hash => Rules {
-            triple: true,
+        Family::Hash => plain(&["#"], &[], Quoted),
+        Family::Toml => Rules {
+            triple: Triple::Escaped,
             ..plain(&["#"], &[], Quoted)
         },
+        Family::Powershell => plain(&["#"], &[POWERSHELL], Quoted),
+        Family::Cmake => Rules {
+            raw: RawStyle::Long("#"),
+            ..plain(&["#"], &[], Plain)
+        },
         Family::Elixir => Rules {
-            triple: true,
+            triple: Triple::Escaped,
             spans: &[('"', true)],
+            hole: hole("#{", true),
             char_prefix: Some('?'),
             sigils: true,
             ..plain(&["#"], &[], Quoted)
         },
         Family::R => Rules {
             spans: &[('"', true), ('\'', true)],
+            raw: RawStyle::Paren,
             ..plain(&["#"], &[], Quoted)
         },
         Family::Perl => Rules {
             sections: Sections::Perl,
-            heredocs: Heredocs::Shell,
+            heredocs: Heredocs::Perl,
             ..plain(&["#"], &[], Quoted)
         },
-        Family::Markdown => Rules {
-            triple: true,
-            ..plain(&["#"], &[HTML, MDX], Quoted)
-        },
+        Family::Markdown => plain(&["#"], &[HTML, MDX], Quoted),
         Family::Ruby => Rules {
+            hole: hole("#{", false),
             sections: Sections::Ruby,
-            heredocs: Heredocs::Shell,
+            heredocs: Heredocs::Ruby,
             ..plain(&["#"], &[], Quoted)
         },
         Family::Erlang => Rules {
-            triple: true,
+            triple: Triple::Raw,
             spans: &[('"', true)],
             char_prefix: Some('$'),
             ..plain(&["%"], &[], Quoted)
         },
         Family::Haskell => Rules {
-            triple: true,
+            triple: Triple::Escaped,
             ..plain(&["--"], &[HASKELL], Character)
         },
         Family::Lua => Rules {
-            long_brackets: true,
+            raw: RawStyle::Long("--"),
             ..plain(&["--"], &[], Quoted)
         },
         Family::Sql => Rules {
@@ -306,96 +431,139 @@ pub const fn rules_of(family: Family) -> Rules {
             char_prefix: Some('\\'),
             ..plain(&[";", "#_"], &[LISP], Plain)
         },
+        Family::Elisp => Rules {
+            spans: &[('"', true)],
+            char_prefix: Some('?'),
+            ..plain(&[";"], &[], Plain)
+        },
         Family::Ocaml => Rules {
             spans: &[('"', true)],
-            ..plain(&[], &[ML, OCAML_QUOTED], Character)
+            raw: RawStyle::Pipe,
+            tokens_in_blocks: true,
+            ..plain(&[], &[ML], Character)
         },
         Family::Fsharp => Rules {
-            triple: true,
+            triple: Triple::Raw,
             spans: &[('"', true)],
             exceptions: &["(*)"],
             verbatim: true,
+            tokens_in_blocks: true,
             ..plain(&["//"], &[ML], Character)
         },
         Family::Markup => plain(&[], &[HTML], Plain),
         Family::Fallback => Rules {
-            triple: true,
-            ..plain(&["//", "#"], &[SLASH], Quoted)
+            triple: Triple::Escaped,
+            loose_blocks: true,
+            ..plain(&["//", "#"], &[SLASH, HTML], Quoted)
         },
     }
 }
 
-/// The family of a lower-case file extension. Files without an extension and
-/// unlisted extensions use [`Family::Fallback`].
-#[must_use]
-pub fn family_of(extension: Option<&str>) -> Family {
-    match extension.unwrap_or_default() {
-        "java" | "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Family::CLike,
+/// The family of a file known by name. `stem` is the lower-case name up to
+/// its first dot, not counting a leading one ([`name_stem`]).
+fn family_of_name(stem: &str) -> Option<Family> {
+    Some(match stem {
+        "makefile" | "gnumakefile" | "dockerfile" | "containerfile" | "justfile" | "caddyfile"
+        | "procfile" | "codeowners" | ".env" | ".envrc" | ".gitignore" | ".dockerignore" => {
+            Family::Hash
+        }
+        "cmakelists" => Family::Cmake,
+        "rakefile" | "gemfile" | "podfile" | "vagrantfile" | "fastfile" | "brewfile" => {
+            Family::Ruby
+        }
+        "jenkinsfile" => Family::Groovy,
+        _ => return None,
+    })
+}
+
+/// The family of a lower-case file extension.
+fn family_of_extension(extension: &str) -> Option<Family> {
+    Some(match extension {
+        "java" => Family::CLike,
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Family::Cpp,
         "cs" => Family::Csharp,
         "d" => Family::Dlang,
         "v" => Family::Vlang,
-        "kt" | "kts" | "scala" | "sc" | "swift" => Family::CNested,
-        "groovy" | "gradle" | "proto" | "css" | "scss" | "less" | "json" | "jsonc" | "json5" => {
-            Family::CQuoted
-        }
+        "kt" | "kts" | "scala" | "sc" => Family::CNested,
+        "swift" | "swiftinterface" => Family::Swift,
+        "proto" | "css" | "scss" | "less" | "json" | "jsonc" | "json5" => Family::CQuoted,
+        "groovy" | "gradle" => Family::Groovy,
         "dart" => Family::Dart,
         "zig" => Family::Zig,
         "gleam" => Family::Gleam,
         "blood" => Family::Blood,
         "php" => Family::Php,
-        "sh" | "bash" | "zsh" | "yaml" | "yml" | "toml" | "cr" | "graphql" | "gql" | "rst"
-        | "txt" => Family::Hash,
+        "sh" | "bash" | "zsh" | "ksh" | "fish" | "awk" | "yaml" | "yml" | "rst" | "txt" | "mk"
+        | "mak" | "make" | "dockerfile" | "containerfile" | "env" | "conf" | "cfg"
+        | "properties" | "just" => Family::Hash,
+        "toml" | "graphql" | "gql" | "bzl" | "bazel" | "star" => Family::Toml,
+        "ps1" | "psm1" | "psd1" => Family::Powershell,
+        "cmake" => Family::Cmake,
         "ex" | "exs" => Family::Elixir,
         "r" => Family::R,
         "pl" | "pm" => Family::Perl,
         "md" | "markdown" | "mdx" => Family::Markdown,
-        "rb" | "rake" => Family::Ruby,
+        "rb" | "rake" | "gemspec" | "ru" | "cr" => Family::Ruby,
         "erl" | "hrl" => Family::Erlang,
         "hs" | "elm" | "purs" => Family::Haskell,
         "lua" => Family::Lua,
         "sql" => Family::Sql,
-        "clj" | "cljs" | "cljc" | "edn" | "lisp" | "el" | "scm" | "rkt" => Family::Lisp,
+        "clj" | "cljs" | "cljc" | "edn" | "lisp" | "scm" | "rkt" => Family::Lisp,
+        "el" => Family::Elisp,
         "ml" | "mli" => Family::Ocaml,
         "fs" | "fsi" | "fsx" => Family::Fsharp,
         "html" | "htm" | "xml" | "svg" => Family::Markup,
-        _ => Family::Fallback,
-    }
+        _ => return None,
+    })
 }
 
-/// An open block comment. The model stores a long bracket as a
-/// [`BlockRule`] with its closer spelled out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The part of a file name that [`family_of`] looks up: up to the first dot,
+/// not counting a leading one, so that `Dockerfile.dev` and `.env.local` are
+/// known by name.
+#[must_use]
+pub fn name_stem(name: &str) -> &str {
+    let end = name
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '.')
+        .map_or(name.len(), |(at, _)| at);
+    &name[..end]
+}
+
+/// The family of a file, from its lower-case [`name_stem`] or else its
+/// lower-case extension. Any other file uses [`Family::Fallback`].
+#[must_use]
+pub fn family_of(stem: Option<&str>, extension: Option<&str>) -> Family {
+    stem.and_then(family_of_name)
+        .or_else(|| extension.and_then(family_of_extension))
+        .unwrap_or(Family::Fallback)
+}
+
+/// A heredoc's end marker, and whether blanks may precede it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tag {
+    name: String,
+    indented: bool,
+}
+
+/// An open block comment or raw text.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Block {
     Rule(BlockRule),
-    /// A Lua long bracket with this many `=`.
-    Long(usize),
+    /// Raw text with this closer.
+    Raw(String),
 }
 
 impl Block {
-    /// Length of the closing delimiter when `text` starts with it.
-    fn closes(self, text: &[char]) -> Option<usize> {
+    fn closer(&self) -> &str {
         match self {
-            Self::Rule(rule) => starts_with(text, rule.closer).then_some(rule.closer.len()),
-            Self::Long(level) => (text.len() >= level + 2
-                && text[0] == ']'
-                && text[level + 1] == ']'
-                && text[1..=level].iter().all(|c| *c == '='))
-            .then_some(level + 2),
-        }
-    }
-
-    /// Length of the opening delimiter when `text` starts a nested comment.
-    fn nests(self, text: &[char]) -> Option<usize> {
-        match self {
-            Self::Rule(rule) if rule.nested && starts_with(text, rule.opener) => {
-                Some(rule.opener.len())
-            }
-            _ => None,
+            Self::Rule(rule) => rule.closer,
+            Self::Raw(closer) => closer,
         }
     }
 }
 
-/// Scanner state. `skip` counts delimiter characters still to consume.
+/// Scanner state. `skip` counts characters still to consume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
     Code,
@@ -423,148 +591,309 @@ enum State {
     Section,
     Ended,
     /// In the bodies of the heredocs with these tags.
-    Heredoc(Vec<String>),
+    Heredoc(Vec<Tag>),
 }
 
-fn starts_with(text: &[char], prefix: &str) -> bool {
-    let mut rest = text.iter();
-    prefix.chars().all(|c| rest.next() == Some(&c))
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The first character of `text` and the rest.
+fn split_first(text: &str) -> Option<(char, &str)> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    Some((c, chars.as_str()))
+}
+
+/// The longest prefix of `text` whose characters satisfy `keep`.
+fn take_while(text: &str, keep: impl Fn(char) -> bool) -> &str {
+    &text[..text.find(|c| !keep(c)).unwrap_or(text.len())]
 }
 
 /// Characters up to and including the `quote` that closes a string on this
 /// line, honouring backslash escapes.
-fn string_close(quote: char, text: &[char]) -> Option<usize> {
-    let mut i = 0;
-    while i < text.len() {
-        // A backslash that ends the line escapes nothing.
-        if text[i] == '\\' && i + 1 < text.len() {
-            i += 2;
-            continue;
+fn string_close(quote: char, text: &str) -> Option<usize> {
+    let mut chars = text.chars();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        count += 1;
+        if c == '\\' && chars.next().is_some() {
+            count += 1;
+        } else if c == quote {
+            return Some(count);
         }
-        if text[i] == quote {
-            return Some(i + 1);
-        }
-        i += 1;
     }
     None
 }
 
 /// The same for a verbatim string, where a doubled quote is a quote.
-fn verbatim_close(text: &[char]) -> Option<usize> {
-    let mut i = 0;
-    while i < text.len() {
-        if text[i] == '"' {
-            if text.get(i + 1) != Some(&'"') {
-                return Some(i + 1);
+fn verbatim_close(text: &str) -> Option<usize> {
+    let mut chars = text.chars().peekable();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        count += 1;
+        if c == '"' {
+            if chars.next_if_eq(&'"').is_none() {
+                return Some(count);
             }
-            i += 1;
+            count += 1;
         }
-        i += 1;
     }
     None
 }
 
+/// The same for SQL, where some dialects escape with `\` and others do not. A
+/// quote after a `\` closes the string when the quotes left on the line pair
+/// up, as after `'\'` in `ESCAPE '\' AND x = 'y'`, but not in `'it\'s'`.
+fn sql_close(text: &str) -> Option<usize> {
+    let plain = text.chars().position(|c| c == '\'')? + 1;
+    let escaped = string_close('\'', text).unwrap_or(plain);
+    // Count the quotes only when the two readings differ.
+    let raw = escaped == plain || text.chars().skip(plain).filter(|c| *c == '\'').count() % 2 == 0;
+    Some(if raw { plain } else { escaped })
+}
+
 /// Closing distance of a character literal: one character, or an escape of at
 /// most ten characters after the backslash and its first character.
-fn char_close(text: &[char]) -> Option<usize> {
-    if text.len() >= 2 && text[0] == '\\' {
-        return text[2..]
-            .iter()
-            .take(10)
-            .position(|c| *c == '\'')
-            .map(|at| at + 3);
+fn char_close(quote: char, text: &str) -> Option<usize> {
+    let mut chars = text.chars();
+    let (first, second) = (chars.next()?, chars.next()?);
+    if first == '\\' {
+        return chars.take(10).position(|c| c == quote).map(|at| at + 3);
     }
-    (text.len() >= 2 && text[0] != '\'' && text[1] == '\'').then_some(2)
-}
-
-/// Length of the exception at the start of `text`.
-fn exception_len(rules: &Rules, text: &[char]) -> Option<usize> {
-    rules
-        .exceptions
-        .iter()
-        .find(|exception| starts_with(text, exception))
-        .map(|exception| exception.len())
-}
-
-fn has_marker(rules: &Rules, text: &[char]) -> bool {
-    exception_len(rules, text).is_none()
-        && rules
-            .line_markers
-            .iter()
-            .any(|marker| starts_with(text, marker))
-}
-
-/// Number of `=` before the second `[` of a Lua long bracket.
-fn bracket_level(text: &[char]) -> Option<usize> {
-    let level = text.iter().take_while(|c| **c == '=').count();
-    (text.get(level) == Some(&'[')).then_some(level)
-}
-
-/// The block comment that opens here, and the length of its opener.
-fn opens_block(rules: &Rules, text: &[char]) -> Option<(Block, usize)> {
-    if rules.long_brackets {
-        let opener = if starts_with(text, "--[") {
-            3
-        } else if starts_with(text, "[") {
-            1
-        } else {
-            return None;
-        };
-        let level = bracket_level(&text[opener..])?;
-        return Some((Block::Long(level), opener + level + 1));
-    }
-    if exception_len(rules, text).is_some() {
-        return None;
-    }
-    rules
-        .blocks
-        .iter()
-        .find(|rule| starts_with(text, rule.opener))
-        .map(|rule| (Block::Rule(*rule), rule.opener.len()))
-}
-
-fn opens_triple(rules: &Rules, text: &[char]) -> bool {
-    rules.triple
-        && (starts_with(text, "\"\"\"")
-            || (rules.single == QuoteMode::String && starts_with(text, "'''")))
-}
-
-/// Length of the prefix of a verbatim string, its quote included.
-fn verbatim_prefix(rules: &Rules, text: &[char]) -> Option<usize> {
-    if !rules.verbatim {
-        None
-    } else if starts_with(text, "@\"") {
-        Some(2)
-    } else if starts_with(text, "@$\"") {
-        Some(3)
-    } else {
-        None
-    }
+    (first != quote && second == quote).then_some(2)
 }
 
 /// Characters after the prefix `c` that belong to a character literal. Only
 /// those that could be misread matter.
-fn char_literal(rules: &Rules, c: char, rest: &[char]) -> Option<usize> {
+fn char_literal(rules: &Rules, c: char, rest: &str) -> Option<usize> {
     if rules.char_prefix != Some(c) {
         return None;
     }
-    match rest {
-        ['\\', _, ..] => Some(if c == '\\' { 1 } else { 2 }),
-        ['"' | '\'', ..] => Some(1),
+    match split_first(rest)? {
+        ('\\', more) if !more.is_empty() => Some(if c == '\\' { 1 } else { 2 }),
+        ('"' | '\'', _) => Some(1),
         _ => None,
     }
 }
 
-/// Characters of a sigil after its `~`: letters, then a delimited body.
-fn opens_sigil(rules: &Rules, c: char, rest: &[char]) -> Option<usize> {
-    if !rules.sigils || c != '~' {
+/// What an interpolated string is inside of.
+#[derive(Debug, Clone, Copy)]
+enum Frame {
+    /// A string, and whether it has holes.
+    Str(char, bool),
+    /// A hole, inside this many brackets of its own.
+    Hole(usize),
+}
+
+impl Hole {
+    fn brackets(self) -> (char, char) {
+        if self.opener.ends_with('(') {
+            ('(', ')')
+        } else {
+            ('{', '}')
+        }
+    }
+
+    /// Updates the frames, innermost last, for the character `c`, and returns
+    /// how many characters to skip after it.
+    fn step(self, rules: &Rules, frames: &mut Vec<Frame>, c: char, text: &str) -> usize {
+        let rest = &text[c.len_utf8()..];
+        let (open, close) = self.brackets();
+        match frames.last_mut() {
+            None => return 0,
+            Some(Frame::Str(quote, holes)) => {
+                if *holes && self.dollar && text.starts_with("{{") {
+                    return 1;
+                } else if *holes && text.starts_with(self.opener) {
+                    frames.push(Frame::Hole(0));
+                    return self.opener.len() - 1;
+                } else if c == '\\' {
+                    return 1;
+                } else if c == *quote {
+                    frames.pop();
+                }
+            }
+            Some(Frame::Hole(depth)) => {
+                if let Some(left) = char_literal(rules, c, rest) {
+                    return left;
+                } else if self.dollar && text.starts_with("$\"") {
+                    frames.push(Frame::Str('"', true));
+                    return 1;
+                } else if c == '"' {
+                    frames.push(Frame::Str('"', !self.dollar));
+                } else if c == '\'' {
+                    match rules.single {
+                        QuoteMode::String => frames.push(Frame::Str('\'', self.single)),
+                        QuoteMode::Character => return char_close('\'', rest).unwrap_or(0),
+                        QuoteMode::None => {}
+                    }
+                } else if c == close {
+                    match depth.checked_sub(1) {
+                        Some(outer) => *depth = outer,
+                        None => {
+                            frames.pop();
+                        }
+                    }
+                } else if c == open {
+                    *depth += 1;
+                }
+            }
+        }
+        0
+    }
+
+    /// Characters of `text` after which every frame has closed.
+    fn close(self, rules: &Rules, innermost: Frame, text: &str) -> Option<usize> {
+        let mut frames = vec![innermost];
+        let mut skip = 0;
+        for (count, (at, c)) in text.char_indices().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            skip = self.step(rules, &mut frames, c, &text[at..]);
+            if frames.is_empty() {
+                return Some(count + 1);
+            }
+        }
+        None
+    }
+}
+
+/// The hole that strings closed by `quote` have.
+fn hole_of(rules: &Rules, quote: char) -> Option<Hole> {
+    rules
+        .hole
+        .filter(|hole| !hole.dollar && (quote != '\'' || hole.single))
+}
+
+/// Closing distance of an ordinary string. When its holes do not close on the
+/// line it is read without them.
+fn quoted_close(rules: &Rules, hole: Option<Hole>, quote: char, text: &str) -> Option<usize> {
+    hole.and_then(|hole| hole.close(rules, Frame::Str(quote, true), text))
+        .or_else(|| string_close(quote, text))
+}
+
+/// Length of the hole at the start of `text`, when it closes on this line.
+fn hole_length(rules: &Rules, quote: char, text: &str) -> Option<usize> {
+    let hole = hole_of(rules, quote)?;
+    let body = text.strip_prefix(hole.opener)?;
+    Some(hole.opener.len() + hole.close(rules, Frame::Hole(0), body)?)
+}
+
+/// Distance to the closing quote when `c` opens a string on this line.
+fn opens_string(rules: &Rules, c: char, rest: &str) -> Option<usize> {
+    match c {
+        '"' => quoted_close(rules, hole_of(rules, '"'), '"', rest),
+        '\'' => match rules.single {
+            QuoteMode::String if rules.raw_close => sql_close(rest),
+            QuoteMode::String => quoted_close(rules, hole_of(rules, '\''), '\'', rest),
+            QuoteMode::Character => char_close('\'', rest),
+            QuoteMode::None => None,
+        },
+        '`' if rules.rune => char_close('`', rest),
+        '$' => {
+            let hole = rules.hole.filter(|hole| hole.dollar)?;
+            let body = rest.strip_prefix('"')?;
+            if body.starts_with("\"\"") {
+                return None;
+            }
+            quoted_close(rules, Some(hole), '"', body).map(|left| left + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Length of the exception at the start of `text`.
+fn exception_len(rules: &Rules, text: &str) -> Option<usize> {
+    rules
+        .exceptions
+        .iter()
+        .find(|exception| text.starts_with(**exception))
+        .map(|exception| exception.len())
+}
+
+fn has_marker(rules: &Rules, text: &str) -> bool {
+    exception_len(rules, text).is_none()
+        && rules
+            .line_markers
+            .iter()
+            .any(|marker| text.starts_with(marker))
+}
+
+/// The closer of a long bracket at the start of `text`, and the length of its
+/// opener.
+fn long_bracket(text: &str) -> Option<(String, usize)> {
+    let level = take_while(text.strip_prefix('[')?, |c| c == '=').len();
+    text[1 + level..]
+        .starts_with('[')
+        .then(|| (format!("]{}]", "=".repeat(level)), level + 2))
+}
+
+/// The closing delimiter of a raw text that opens at the start of `text`, and
+/// the length of its opener.
+fn opens_raw(style: RawStyle, text: &str) -> Option<(String, usize)> {
+    match style {
+        RawStyle::None => None,
+        RawStyle::Long(marker) => match text.strip_prefix(marker) {
+            Some(rest) => long_bracket(rest).map(|(closer, len)| (closer, marker.len() + len)),
+            None => long_bracket(text),
+        },
+        RawStyle::Pipe => {
+            let rest = text.strip_prefix('{')?;
+            let id = take_while(rest, |c| c.is_ascii_lowercase() || c == '_');
+            rest[id.len()..]
+                .starts_with('|')
+                .then(|| (format!("|{id}}}"), id.len() + 2))
+        }
+        RawStyle::Paren => {
+            let rest = text.strip_prefix(['R', 'r'])?.strip_prefix('"')?;
+            let id = take_while(rest, |c| is_name(c) || c == '-');
+            rest[id.len()..]
+                .starts_with('(')
+                .then(|| (format!("){id}\""), id.len() + 3))
+        }
+        RawStyle::Hash => {
+            let hashes = take_while(text, |c| c == '#');
+            let rest = &text[hashes.len()..];
+            let quotes = if rest.starts_with("\"\"\"") {
+                "\"\"\""
+            } else {
+                "\""
+            };
+            (!hashes.is_empty() && rest.starts_with(quotes))
+                .then(|| (format!("{quotes}{hashes}"), hashes.len() + quotes.len()))
+        }
+        RawStyle::Quotes => {
+            let quotes = take_while(text, |c| c == '"');
+            (quotes.len() >= 3).then(|| (quotes.to_owned(), quotes.len()))
+        }
+    }
+}
+
+/// The body of a verbatim string and the length of its prefix.
+fn verbatim_body<'t>(rules: &Rules, text: &'t str) -> Option<(usize, &'t str)> {
+    if !rules.verbatim {
         return None;
     }
-    let name = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
-    if name == 0 {
+    ["@\"", "@$\""]
+        .into_iter()
+        .find_map(|prefix| Some((prefix.len(), text.strip_prefix(prefix)?)))
+}
+
+/// The closer of a sigil, and the length of its name and opening delimiter,
+/// after its `~`.
+fn opens_sigil(rules: &Rules, c: char, rest: &str) -> Option<(char, usize)> {
+    let name = take_while(rest, |c| c.is_ascii_alphabetic()).len();
+    if !rules.sigils || c != '~' || name == 0 {
         return None;
     }
-    let closer = match rest.get(name)? {
+    let closer = match rest[name..].chars().next()? {
         '/' => '/',
         '|' => '|',
         '(' => ')',
@@ -573,20 +902,7 @@ fn opens_sigil(rules: &Rules, c: char, rest: &[char]) -> Option<usize> {
         '<' => '>',
         _ => return None,
     };
-    string_close(closer, &rest[name + 1..]).map(|len| name + 1 + len)
-}
-
-/// Distance to the closing quote when `c` opens a string on this line.
-fn opens_string(rules: &Rules, c: char, rest: &[char]) -> Option<usize> {
-    match (c, rules.single) {
-        ('"', _) => string_close('"', rest),
-        ('\'', QuoteMode::String) => string_close('\'', rest).or_else(|| {
-            let raw = rest.iter().position(|c| *c == '\'')?;
-            rules.raw_close.then_some(raw + 1)
-        }),
-        ('\'', QuoteMode::Character) => char_close(rest),
-        _ => None,
-    }
+    Some((closer, name + 1))
 }
 
 /// Tail of a delimiter of which `skip` characters remain.
@@ -606,119 +922,19 @@ fn str_next(left: usize) -> State {
     }
 }
 
-/// A character of code: the next state, and whether the character is kept.
-fn step_code(rules: &Rules, text: &[char]) -> (State, bool) {
-    let (c, rest) = (text[0], &text[1..]);
-    if let Some((open, len)) = opens_block(rules, text) {
-        let (depth, skip) = (0, len - 1);
-        return (State::Block { open, depth, skip }, false);
+/// Characters to skip after `c` in a block comment that holds tokens.
+fn block_token(rules: &Rules, text: &str) -> Option<usize> {
+    if !rules.tokens_in_blocks {
+        return None;
     }
-    let line_string = |marker: &&str| starts_with(text, marker);
-    if has_marker(rules, text) || rules.line_strings.iter().any(line_string) {
-        return (State::Line, false);
+    if let Some(len) = exception_len(rules, text) {
+        return Some(len - 1);
     }
-    if let Some(len) = verbatim_prefix(rules, text) {
-        return match verbatim_close(&text[len..]) {
-            Some(left) => (str_next(len - 1 + left), true),
-            None => (
-                State::Text {
-                    quote: '"',
-                    escapes: false,
-                    skip: len - 1,
-                },
-                false,
-            ),
-        };
+    match split_first(text)? {
+        ('"', rest) => string_close('"', rest),
+        ('\'', rest) => char_close('\'', rest),
+        _ => None,
     }
-    if opens_triple(rules, text) {
-        return (State::Triple { quote: c, skip: 2 }, false);
-    }
-    let literal = char_literal(rules, c, rest)
-        .or_else(|| opens_sigil(rules, c, rest))
-        .or_else(|| opens_string(rules, c, rest));
-    if let Some(left) = literal {
-        return (str_next(left), true);
-    }
-    match rules.spans.iter().find(|(quote, _)| *quote == c) {
-        Some(&(quote, escapes)) => (
-            State::Text {
-                quote,
-                escapes,
-                skip: 0,
-            },
-            false,
-        ),
-        None => (State::Code, true),
-    }
-}
-
-/// A character of a block comment.
-fn step_block(rules: &Rules, open: Block, depth: usize, text: &[char]) -> State {
-    let (depth, len) = if let Some(len) = exception_len(rules, text) {
-        (depth, len)
-    } else if let Some(len) = open.closes(text) {
-        if depth == 0 {
-            return tail(len - 1);
-        }
-        (depth - 1, len)
-    } else if let Some(len) = open.nests(text) {
-        (depth + 1, len)
-    } else {
-        (depth, 1)
-    };
-    let skip = len - 1;
-    State::Block { open, depth, skip }
-}
-
-/// One character: the next state, and whether the character is kept (`true`)
-/// or blanked. `text` starts at the character.
-fn step(rules: &Rules, state: State, text: &[char]) -> (State, bool) {
-    let c = text[0];
-    let next = match state {
-        State::Code => return step_code(rules, text),
-        State::Str(left) => return (str_next(left.saturating_sub(1)), true),
-        State::Closing(skip) => tail(skip.saturating_sub(1)),
-        State::Block { open, depth, skip } => match skip.checked_sub(1) {
-            Some(skip) => State::Block { open, depth, skip },
-            None => step_block(rules, open, depth, text),
-        },
-        State::Triple { quote, skip } => match skip.checked_sub(1) {
-            Some(skip) => State::Triple { quote, skip },
-            None if c == '\\' => State::Triple { quote, skip: 1 },
-            None if text.len() >= 3 && text[..3].iter().all(|c| *c == quote) => tail(2),
-            None => State::Triple { quote, skip: 0 },
-        },
-        State::Text {
-            quote,
-            escapes,
-            skip,
-        } => {
-            let skip = match skip.checked_sub(1) {
-                Some(skip) => skip,
-                None if escapes && c == '\\' => 1,
-                // A doubled quote is text: that is how SQL and verbatim
-                // strings write one, and elsewhere it is not valid code.
-                None if c == quote && text.get(1) == Some(&quote) => 1,
-                None if c == quote => return (State::Code, false),
-                None => 0,
-            };
-            State::Text {
-                quote,
-                escapes,
-                skip,
-            }
-        }
-        State::Line | State::Section | State::Ended | State::Heredoc(_) => state,
-    };
-    (next, false)
-}
-
-fn is_blank(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\r')
-}
-
-fn is_name(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// `word` starts the line and is not followed by a character that satisfies
@@ -765,93 +981,430 @@ fn ends_code(sections: Sections, line: &str) -> bool {
     }
 }
 
-/// The name at the start of a heredoc tag, after an optional quote.
-fn tag_name(text: &[char]) -> Option<String> {
-    let text = match text {
-        ['"' | '\'', rest @ ..] => rest,
-        _ => text,
-    };
-    let name: String = text.iter().copied().take_while(|c| is_name(*c)).collect();
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
+}
+
+/// The name at the start of `text`.
+fn bare_tag(text: &str) -> Option<&str> {
+    let name = take_while(text, is_name);
     name.starts_with(|c: char| !c.is_ascii_digit())
         .then_some(name)
 }
 
+/// A heredoc tag: a name, or any text in quotes.
+fn tag_name(text: &str) -> Option<&str> {
+    let (quote, rest) = split_first(text)?;
+    if !is_quote(quote) {
+        return bare_tag(text);
+    }
+    let (name, _) = rest.split_once(quote)?;
+    (!name.is_empty() && !name.ends_with(is_blank)).then_some(name)
+}
+
 /// The tag of a heredoc that starts at `text`.
-fn heredoc_tag(heredocs: Heredocs, text: &[char]) -> Option<String> {
-    match (heredocs, text) {
-        (Heredocs::Php, ['<', '<', '<', rest @ ..]) => {
-            let blanks = rest.iter().take_while(|c| is_blank(**c)).count();
-            tag_name(&rest[blanks..])
+fn heredoc_tag(heredocs: Heredocs, text: &str) -> Option<Tag> {
+    let (name, indented) = match heredocs {
+        Heredocs::None => return None,
+        Heredocs::Php => {
+            let rest = text.strip_prefix("<<<")?.trim_start_matches(is_blank);
+            (bare_tag(rest.strip_prefix(is_quote).unwrap_or(rest))?, true)
         }
-        (Heredocs::Shell, ['<', '<', '~' | '-', rest @ ..]) => tag_name(rest),
-        (Heredocs::Shell, ['<', '<', rest @ ..]) => {
-            tag_name(rest).filter(|name| name.starts_with(|c: char| c.is_ascii_uppercase()))
-        }
-        _ => None,
-    }
-}
-
-fn closes_heredoc(heredocs: Heredocs, tag: &str, line: &str) -> bool {
-    let line = line.trim_start_matches(is_blank);
-    match heredocs {
-        Heredocs::Php => starts_line(tag, is_name, line),
-        _ => line
-            .strip_prefix(tag)
-            .is_some_and(|rest| rest.chars().all(is_blank)),
-    }
-}
-
-/// The state after a line that is blank as a whole; `None` for a line that is
-/// read character by character.
-fn whole_line(rules: &Rules, state: &State, line: &str) -> Option<State> {
-    match state {
-        State::Ended => Some(State::Ended),
-        State::Section if closes_section(rules.sections, line) => Some(State::Code),
-        State::Section => Some(State::Section),
-        State::Heredoc(tags) => Some(match tags.split_first() {
-            Some((tag, more)) if !closes_heredoc(rules.heredocs, tag, line) => {
-                State::Heredoc([std::slice::from_ref(tag), more].concat())
+        Heredocs::Ruby => {
+            let rest = text.strip_prefix("<<")?;
+            match rest.strip_prefix(['~', '-']) {
+                Some(rest) => (tag_name(rest)?, true),
+                None => (tag_name(rest)?, false),
             }
-            Some((_, more)) if !more.is_empty() => State::Heredoc(more.to_vec()),
-            _ => State::Code,
-        }),
-        State::Code if opens_section(rules.sections, line) => Some(State::Section),
-        State::Code if ends_code(rules.sections, line) => Some(State::Ended),
-        _ => None,
+        }
+        Heredocs::Perl => {
+            let rest = text.strip_prefix("<<")?;
+            let indented = rest.starts_with('~');
+            let rest = rest.strip_prefix('~').unwrap_or(rest);
+            let quoted = rest.trim_start_matches(is_blank);
+            let tag = if quoted.starts_with(is_quote) {
+                quoted
+            } else {
+                rest
+            };
+            (tag_name(tag)?, indented)
+        }
+    };
+    let name = name.to_owned();
+    Some(Tag { name, indented })
+}
+
+/// The text that a line can close a heredoc with, by [`Tag::indented`].
+fn closing_name(heredocs: Heredocs, indented: bool, line: &str) -> &str {
+    let line = if indented {
+        line.trim_start_matches(is_blank)
+    } else {
+        line
+    };
+    match heredocs {
+        Heredocs::Php => take_while(line, is_name),
+        _ => line.trim_end_matches(is_blank),
     }
 }
 
-/// The state entering the next line, given the tags of the heredocs that
-/// start there. Kept strings and line comments end with their line.
-fn carry(state: State, tags: Vec<String>) -> State {
-    match state {
-        State::Block { open, depth, .. } => {
-            let skip = 0;
-            State::Block { open, depth, skip }
+/// Where a word occurs in the file: line numbers and byte columns in order.
+type Positions = Vec<(usize, usize)>;
+
+/// One file under its family's rules. What lies ahead of a character is looked
+/// up in an index of the whole file, built once per word.
+struct Scanner<'a> {
+    rules: Rules,
+    lines: &'a [&'a str],
+    words: RefCell<HashMap<String, Positions>>,
+    /// The last line that closes a heredoc of each name, not indented and
+    /// indented.
+    closing_lines: OnceCell<[HashMap<&'a str, usize>; 2]>,
+}
+
+/// A character of the file: its line, its byte column, and the line's text.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    line: usize,
+    at: usize,
+    text: &'a str,
+}
+
+impl<'a> Place<'a> {
+    /// The text from the character to the end of its line.
+    fn here(self) -> &'a str {
+        &self.text[self.at..]
+    }
+}
+
+impl<'a> Scanner<'a> {
+    fn new(rules: Rules, lines: &'a [&'a str]) -> Self {
+        Self {
+            rules,
+            lines,
+            words: RefCell::default(),
+            closing_lines: OnceCell::new(),
         }
-        State::Triple { quote, .. } => State::Triple { quote, skip: 0 },
-        State::Text { quote, escapes, .. } => State::Text {
+    }
+
+    /// How often `word` occurs from byte `at` of `line` on.
+    fn ahead(&self, word: &str, line: usize, at: usize) -> usize {
+        let mut words = self.words.borrow_mut();
+        if !words.contains_key(word) {
+            let step = word.chars().next().map_or(1, char::len_utf8);
+            let mut positions = Vec::new();
+            for (number, text) in self.lines.iter().enumerate() {
+                let mut from = 0;
+                // Occurrences may overlap.
+                while let Some(found) = text[from..].find(word) {
+                    positions.push((number, from + found));
+                    from += found + step;
+                }
+            }
+            words.insert(word.to_owned(), positions);
+        }
+        let positions = &words[word];
+        positions.len() - positions.partition_point(|place| *place < (line, at))
+    }
+
+    /// Whether a line after `line` closes the heredoc.
+    fn heredoc_closes(&self, tag: &Tag, line: usize) -> bool {
+        let heredocs = self.rules.heredocs;
+        let last = self.closing_lines.get_or_init(|| {
+            [false, true].map(|indented| {
+                self.lines
+                    .iter()
+                    .enumerate()
+                    .map(|(number, text)| (closing_name(heredocs, indented, text), number))
+                    .collect()
+            })
+        });
+        last[usize::from(tag.indented)]
+            .get(tag.name.as_str())
+            .is_some_and(|last| *last > line)
+    }
+
+    /// The state that awaits the heredocs with these tags after `line`. A tag
+    /// that no later line closes opens none: `1 <<BITS` is a shift.
+    fn awaits(&self, mut tags: Vec<Tag>, line: usize) -> State {
+        let open = tags.iter().position(|tag| self.heredoc_closes(tag, line));
+        match open {
+            Some(first) => State::Heredoc(tags.split_off(first)),
+            None => State::Code,
+        }
+    }
+
+    /// The block comment or raw text that opens here, and the length of its
+    /// opener. It opens only when its closer is ahead.
+    fn opens_block(&self, place: Place) -> Option<(Block, usize)> {
+        let (rules, text) = (&self.rules, place.here());
+        let terminated =
+            |closer: &str, len: usize| self.ahead(closer, place.line, place.at + len) > 0;
+        if let Some((closer, len)) = opens_raw(rules.raw, text)
+            && terminated(&closer, len)
+        {
+            return Some((Block::Raw(closer), len));
+        }
+        let glued = rules.loose_blocks && place.text[..place.at].ends_with(not_blank);
+        if glued || exception_len(rules, text).is_some() {
+            return None;
+        }
+        rules
+            .blocks
+            .iter()
+            .find(|rule| {
+                text.starts_with(rule.opener)
+                    && (rule.to_end || terminated(rule.closer, rule.opener.len()))
+            })
+            .map(|rule| (Block::Rule(*rule), rule.opener.len()))
+    }
+
+    fn opens_triple(&self, place: Place) -> bool {
+        let (rules, text) = (&self.rules, place.here());
+        rules.triple != Triple::None
+            && [("\"\"\"", true), ("'''", rules.single == QuoteMode::String)]
+                .into_iter()
+                .any(|(quotes, quoted)| {
+                    quoted
+                        && text.starts_with(quotes)
+                        && self.ahead(quotes, place.line, place.at + 3) > 0
+                })
+    }
+
+    /// A string that may go on after this line. It opens only when its closing
+    /// quote is ahead.
+    fn opens_text(&self, place: Place, c: char, rest: &str) -> Option<State> {
+        let rules = &self.rules;
+        let (quote, escapes, skip) = match opens_sigil(rules, c, rest) {
+            Some((closer, len)) => (closer, true, len),
+            None => {
+                let (quote, escapes) = rules.spans.iter().find(|(quote, _)| *quote == c)?;
+                (*quote, *escapes, 0)
+            }
+        };
+        let from = place.at + c.len_utf8() + skip;
+        (self.ahead(quote.encode_utf8(&mut [0; 4]), place.line, from) > 0).then_some(State::Text {
             quote,
             escapes,
-            skip: 0,
-        },
-        State::Section | State::Ended | State::Heredoc(_) => state,
-        State::Code | State::Str(_) | State::Line | State::Closing(_) if tags.is_empty() => {
-            State::Code
-        }
-        State::Code | State::Str(_) | State::Line | State::Closing(_) => State::Heredoc(tags),
+            skip,
+        })
     }
-}
 
-/// The state at the top of a file.
-fn start_state(rules: &Rules, lines: &[&str]) -> State {
-    match rules.template {
-        Some(rule) if lines.iter().any(|line| line.contains(rule.closer)) => State::Block {
-            open: Block::Rule(rule),
-            depth: 0,
-            skip: 0,
-        },
-        _ => State::Code,
+    /// A character of code: the next state, and whether the character is kept.
+    fn step_code(&self, place: Place, c: char) -> (State, bool) {
+        let (rules, text) = (&self.rules, place.here());
+        let rest = &text[c.len_utf8()..];
+        if let Some((open, len)) = self.opens_block(place) {
+            let (depth, skip) = (0, len - 1);
+            return (State::Block { open, depth, skip }, false);
+        }
+        if has_marker(rules, text) || rules.line_strings.iter().any(|m| text.starts_with(m)) {
+            return (State::Line, false);
+        }
+        if let Some((len, body)) = verbatim_body(rules, text) {
+            return if let Some(left) = verbatim_close(body) {
+                (str_next(len - 1 + left), true)
+            } else if self.ahead("\"", place.line, place.at + len) > 0 {
+                let (quote, escapes, skip) = ('"', false, len - 1);
+                let state = State::Text {
+                    quote,
+                    escapes,
+                    skip,
+                };
+                (state, false)
+            } else {
+                (State::Code, true)
+            };
+        }
+        if self.opens_triple(place) {
+            return (State::Triple { quote: c, skip: 2 }, false);
+        }
+        let literal = char_literal(rules, c, rest).or_else(|| opens_string(rules, c, rest));
+        if let Some(left) = literal {
+            return (str_next(left), true);
+        }
+        match self.opens_text(place, c, rest) {
+            Some(state) => (state, false),
+            None => (State::Code, true),
+        }
+    }
+
+    /// A character of a block comment. An opener inside it nests only while
+    /// enough closers are left to close every level.
+    fn step_block(&self, place: Place, open: Block, depth: usize) -> State {
+        let text = place.here();
+        let (depth, skip) = if let Some(skip) = block_token(&self.rules, text) {
+            (depth, skip)
+        } else if text.starts_with(open.closer()) {
+            let skip = open.closer().len() - 1;
+            match depth.checked_sub(1) {
+                None => return tail(skip),
+                Some(depth) => (depth, skip),
+            }
+        } else {
+            match &open {
+                Block::Rule(rule)
+                    if rule.nested
+                        && text.starts_with(rule.opener)
+                        && self.ahead(rule.closer, place.line, place.at + rule.opener.len())
+                            > depth + 1 =>
+                {
+                    (depth + 1, rule.opener.len() - 1)
+                }
+                _ => (depth, 0),
+            }
+        };
+        State::Block { open, depth, skip }
+    }
+
+    /// Characters to skip after `c` in triple-quoted text, or `None` when the
+    /// closing quotes start here. The last three quotes of a run close it.
+    fn step_triple(&self, quote: char, c: char, text: &str) -> Option<usize> {
+        if let Some(len) = hole_length(&self.rules, quote, text) {
+            return Some(len - 1);
+        }
+        if self.rules.triple == Triple::Escaped && c == '\\' {
+            return Some(1);
+        }
+        let run = text.chars().take(4).take_while(|c| *c == quote).count();
+        (run != 3).then_some(0)
+    }
+
+    /// The same for a string that spans lines. A doubled quote is text: that
+    /// is how SQL and verbatim strings write one, and elsewhere it is not
+    /// valid code.
+    fn step_text(&self, quote: char, escapes: bool, c: char, text: &str) -> Option<usize> {
+        if let Some(len) = hole_length(&self.rules, quote, text) {
+            return Some(len - 1);
+        }
+        if escapes && c == '\\' {
+            return Some(1);
+        }
+        if c != quote {
+            return Some(0);
+        }
+        (matches!(quote, '"' | '\'') && text[1..].starts_with(quote)).then_some(1)
+    }
+
+    /// One character: the next state, and whether the character is kept
+    /// (`true`) or blanked.
+    fn step(&self, state: State, place: Place, c: char) -> (State, bool) {
+        let next = match state {
+            State::Code => return self.step_code(place, c),
+            State::Str(left) => return (str_next(left.saturating_sub(1)), true),
+            State::Closing(skip) => tail(skip.saturating_sub(1)),
+            State::Block { open, depth, skip } => match skip.checked_sub(1) {
+                Some(skip) => State::Block { open, depth, skip },
+                None => self.step_block(place, open, depth),
+            },
+            State::Triple { quote, skip } => match skip.checked_sub(1) {
+                Some(skip) => State::Triple { quote, skip },
+                None => match self.step_triple(quote, c, place.here()) {
+                    Some(skip) => State::Triple { quote, skip },
+                    None => tail(2),
+                },
+            },
+            State::Text {
+                quote,
+                escapes,
+                skip,
+            } => {
+                let skip = match skip.checked_sub(1) {
+                    Some(skip) => Some(skip),
+                    None => self.step_text(quote, escapes, c, place.here()),
+                };
+                match skip {
+                    Some(skip) => State::Text {
+                        quote,
+                        escapes,
+                        skip,
+                    },
+                    None => State::Code,
+                }
+            }
+            State::Line | State::Section | State::Ended | State::Heredoc(_) => state,
+        };
+        (next, false)
+    }
+
+    /// The state after a line that is blank as a whole; the state itself for a
+    /// line that is read character by character.
+    fn whole_line(&self, state: State, number: usize, line: &str) -> Result<State, State> {
+        let sections = self.rules.sections;
+        match state {
+            State::Section if closes_section(sections, line) => Ok(State::Code),
+            State::Ended | State::Section => Ok(state),
+            State::Heredoc(mut tags) => {
+                let closes = tags.first().is_none_or(|tag| {
+                    closing_name(self.rules.heredocs, tag.indented, line) == tag.name
+                });
+                if closes {
+                    tags = tags.split_off(1.min(tags.len()));
+                    return Ok(self.awaits(tags, number));
+                }
+                Ok(State::Heredoc(tags))
+            }
+            State::Code if opens_section(sections, line) => Ok(State::Section),
+            State::Code if ends_code(sections, line) => Ok(State::Ended),
+            _ => Err(state),
+        }
+    }
+
+    /// The state entering the next line, given the tags of the heredocs that
+    /// start there. Kept strings and line comments end with their line.
+    fn carry(&self, state: State, tags: Vec<Tag>, number: usize) -> State {
+        let skip = 0;
+        match state {
+            State::Block { open, depth, .. } => State::Block { open, depth, skip },
+            State::Triple { quote, .. } => State::Triple { quote, skip },
+            State::Text { quote, escapes, .. } => State::Text {
+                quote,
+                escapes,
+                skip,
+            },
+            State::Section | State::Ended | State::Heredoc(_) => state,
+            State::Code | State::Str(_) | State::Line | State::Closing(_) => {
+                self.awaits(tags, number)
+            }
+        }
+    }
+
+    /// The state at the top of the file.
+    fn start_state(&self) -> State {
+        match self.rules.template {
+            Some(rule) if self.ahead(rule.closer, 0, 0) > 0 => State::Block {
+                open: Block::Rule(rule),
+                depth: 0,
+                skip: 0,
+            },
+            _ => State::Code,
+        }
+    }
+
+    fn scan_line(&self, state: State, number: usize, text: &'a str) -> (String, State) {
+        let mut state = match self.whole_line(state, number, text) {
+            Ok(next) => return (" ".repeat(text.chars().count()), next),
+            Err(state) => state,
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut tags = Vec::new();
+        // Blanks the rest of the line without changing how it is read.
+        let mut cut = false;
+        for (at, c) in text.char_indices() {
+            let place = Place {
+                line: number,
+                at,
+                text,
+            };
+            match state {
+                State::Code => tags.extend(heredoc_tag(self.rules.heredocs, place.here())),
+                State::Str(_) => cut |= has_marker(&self.rules, place.here()),
+                _ => {}
+            }
+            let (next, keep) = self.step(state, place, c);
+            state = next;
+            out.push(if keep && !cut { c } else { ' ' });
+        }
+        (out, self.carry(state, tags, number))
     }
 }
 
@@ -860,36 +1413,15 @@ fn start_state(rules: &Rules, lines: &[&str]) -> State {
 /// line, with every kept character in its original column.
 #[must_use]
 pub fn scan_text(family: Family, lines: &[&str]) -> Vec<String> {
-    let rules = rules_of(family);
-    let mut state = start_state(&rules, lines);
-    lines
-        .iter()
-        .map(|line| {
-            if let Some(next) = whole_line(&rules, &state, line) {
-                state = next;
-                return " ".repeat(line.chars().count());
-            }
-            let chars: Vec<char> = line.chars().collect();
-            let mut out = String::with_capacity(line.len());
-            let mut tags = Vec::new();
-            // Blanks the rest of the line without changing how it is read.
-            let mut cut = false;
-            for at in 0..chars.len() {
-                let text = &chars[at..];
-                match state {
-                    State::Code => tags.extend(heredoc_tag(rules.heredocs, text)),
-                    State::Str(_) => cut |= has_marker(&rules, text),
-                    _ => {}
-                }
-                let current = std::mem::replace(&mut state, State::Code);
-                let (next, keep) = step(&rules, current, text);
-                state = next;
-                out.push(if keep && !cut { chars[at] } else { ' ' });
-            }
-            state = carry(std::mem::replace(&mut state, State::Code), tags);
-            out
-        })
-        .collect()
+    let scanner = Scanner::new(rules_of(family), lines);
+    let mut state = scanner.start_state();
+    let mut scanned = Vec::with_capacity(lines.len());
+    for (number, line) in lines.iter().enumerate() {
+        let (out, next) = scanner.scan_line(state, number, line);
+        scanned.push(out);
+        state = next;
+    }
+    scanned
 }
 
 /// One string literal in scanned text, as byte offsets of its content.
@@ -906,18 +1438,16 @@ pub struct Span {
 /// The string literal that opens at byte `at` of `text`, if any. An
 /// unterminated string runs to the end of its line, so its text never counts
 /// as code; an apostrophe that is not a string or character literal opens
-/// nothing.
+/// nothing. An interpolated string is one literal, its expressions included.
 #[must_use]
 pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
-    let bytes = text.as_bytes();
-    let quote = *bytes.get(at)?;
-    let rules = rules_of(family);
-    let mode = rules.single;
-    if quote != b'"' && (quote != b'\'' || mode == QuoteMode::None) {
+    let quote = *text.as_bytes().get(at)?;
+    if !matches!(quote, b'"' | b'\'' | b'`') {
         return None;
     }
+    let rules = rules_of(family);
     // `?"`, `$"` and `\\"` are character literals.
-    let before = |back: usize| Some(char::from(*bytes.get(at.checked_sub(back)?)?));
+    let before = |back: usize| Some(char::from(text.as_bytes()[at.checked_sub(back)?]));
     if rules.char_prefix.is_some()
         && before(1) == rules.char_prefix
         && before(2) != rules.char_prefix
@@ -926,56 +1456,29 @@ pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
     }
     let content_start = at + 1;
     let line = text[content_start..].split('\n').next().unwrap_or_default();
-    let content_end = if quote == b'\'' && mode == QuoteMode::Character {
-        // The longest literal is 13 characters; do not collect the whole line.
-        let head: Vec<char> = line.chars().take(13).collect();
-        let close = char_close(&head)?;
-        content_start
-            + head[..close - 1]
-                .iter()
-                .map(|c| c.len_utf8())
-                .sum::<usize>()
-    } else if quote == b'"'
-        && rules.verbatim
-        && (before(1) == Some('@') || (before(1) == Some('$') && before(2) == Some('@')))
-    {
-        let chars: Vec<char> = line.chars().collect();
-        verbatim_close(&chars).map_or(content_start + line.len(), |close| {
-            content_start
-                + chars[..close - 1]
-                    .iter()
-                    .map(|c| c.len_utf8())
-                    .sum::<usize>()
-        })
+    let verbatim = before(1) == Some('@') || (before(1) == Some('$') && before(2) == Some('@'));
+    let close = if quote == b'"' && rules.verbatim && verbatim {
+        verbatim_close(line)
+    } else if quote == b'"' && before(1) == Some('$') {
+        let hole = rules.hole.filter(|hole| hole.dollar);
+        quoted_close(&rules, hole.or(hole_of(&rules, '"')), '"', line)
     } else {
-        let raw = || line.find('\'').filter(|_| rules.raw_close);
-        content_start
-            + quoted_len(line, quote)
-                .or_else(|| if quote == b'\'' { raw() } else { None })
-                .unwrap_or(line.len())
+        opens_string(&rules, char::from(quote), line)
     };
+    let is_string = quote == b'"' || (quote == b'\'' && rules.single == QuoteMode::String);
+    if close.is_none() && !is_string {
+        return None;
+    }
+    let content_end = close.map_or(text[content_start..].len().min(line.len()), |close| {
+        line.char_indices()
+            .nth(close - 1)
+            .map_or(line.len(), |(at, _)| at)
+    });
     Some(Span {
         content_start,
-        content_end,
+        content_end: content_start + content_end,
         quote,
     })
-}
-
-/// Byte offset of the closing `quote` in `line` ([`string_close`] on bytes).
-fn quoted_len(line: &str, quote: u8) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == quote {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Every string literal in already scanned `text`.
@@ -998,14 +1501,17 @@ pub fn string_spans(family: Family, text: &str) -> Vec<Span> {
 mod tests {
     use super::*;
 
+    fn contents(family: Family, text: &str) -> Vec<&str> {
+        string_spans(family, text)
+            .iter()
+            .map(|span| &text[span.content_start..span.content_end])
+            .collect()
+    }
+
     #[test]
     fn spans_cover_strings_and_stop_at_the_line_end() {
         let text = "a(\"x\") 'y' \"open é\nlabel";
-        let contents: Vec<&str> = string_spans(Family::CLike, text)
-            .iter()
-            .map(|span| &text[span.content_start..span.content_end])
-            .collect();
-        assert_eq!(contents, ["x", "y", "open é"]);
+        assert_eq!(contents(Family::CLike, text), ["x", "y", "open é"]);
     }
 
     #[test]
@@ -1014,5 +1520,39 @@ mod tests {
         assert!(string_spans(Family::Lisp, "'label 'other").is_empty());
         assert_eq!(string_spans(Family::Erlang, "'label'").len(), 1);
         assert_eq!(string_spans(Family::CLike, "'\\u{1F600}' é").len(), 1);
+        assert_eq!(contents(Family::Vlang, "`\"` x `\\``"), ["\"", "\\`"]);
+        assert!(string_spans(Family::CLike, "`x`").is_empty());
+    }
+
+    #[test]
+    fn an_interpolated_string_is_one_span() {
+        for (family, text) in [
+            (Family::CNested, "\"é ${a ?: \"*/*\"}\" x"),
+            (Family::Swift, "\"\\(a ?? \"*/*\")\" x"),
+            (Family::Csharp, "\"{a ?? \"*/*\"}\" x"),
+            (Family::Dart, "'${a ?? '*/*'}' x"),
+        ] {
+            let text = if family == Family::Csharp {
+                format!("${text}")
+            } else {
+                text.to_owned()
+            };
+            let spans = string_spans(family, &text);
+            assert_eq!(spans.len(), 1, "{text}");
+            assert_eq!(&text[spans[0].content_end + 1..], " x");
+        }
+    }
+
+    #[test]
+    fn files_are_known_by_the_start_of_their_name() {
+        for (name, stem) in [
+            ("Dockerfile.dev", "Dockerfile"),
+            (".env.local", ".env"),
+            ("Makefile", "Makefile"),
+            ("a.b.c", "a"),
+            ("", ""),
+        ] {
+            assert_eq!(name_stem(name), stem);
+        }
     }
 }

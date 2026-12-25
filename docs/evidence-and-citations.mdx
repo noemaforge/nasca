@@ -319,7 +319,8 @@ Other languages have their own rules:
 - **JavaScript and TypeScript** strip `//` and `/* ... */` outside string,
   template and regex literals.
 - **Every other file** uses the comment markers of its language family, chosen
-  from the file extension:
+  from the file name (`Makefile`, `Dockerfile`, `CMakeLists.txt`, `.env`) or
+  the extension:
 
   | Files | Line comment | Block comment |
   | --- | --- | --- |
@@ -330,7 +331,9 @@ Other languages have their own rules:
   | PHP | `//`, `#` (`#[` opens an attribute, not a comment) | `/* */` |
   | Ruby | `#` | `=begin` ... `=end`, each at the start of a line |
   | Perl | `#` | POD: `=pod`, `=head1` or another `=word` at the start of a line, to `=cut` |
-  | Elixir, shell, YAML, TOML, R, Crystal, GraphQL, plain text | `#` | none |
+  | Elixir, shell, make, Dockerfile, `.env`, `.conf`, YAML, TOML, R, Crystal, GraphQL, Starlark, plain text | `#` | none |
+  | PowerShell | `#` | `<# #>` |
+  | CMake | `#` | `#[[ ]]`, `#[=[ ]=]` and higher levels |
   | Markdown, MDX | `#` | `<!-- -->`, `{/* */}` |
   | Erlang | `%` | none |
   | Haskell, Elm, PureScript | `--` | `{- -}`, nested |
@@ -339,7 +342,8 @@ Other languages have their own rules:
   | Clojure and other Lisps | `;`, `#_` | `#\| \|#`, nested |
   | OCaml, F# | `//` (F# only) | `(* *)`, nested |
   | HTML, XML, SVG | none | `<!-- -->` |
-  | Anything else | `//`, `#` | `/* */` |
+  | Emacs Lisp | `;` | none |
+  | Anything else | `//`, `#` | `/* */`, `<!-- -->`, where the opener starts the line or follows a blank |
 
   Languages that are not listed, such as Ada, Fortran, MATLAB and Nim, use
   the last row, so their own comment markers are not recognised. In Ruby and
@@ -352,28 +356,43 @@ Other languages have their own rules:
 
   | Language | Strings that span lines |
   | --- | --- |
-  | Gleam, V, Clojure and other Lisps, Erlang, Elixir | `"` |
-  | OCaml, F#, D | `"`; also OCaml `{\| \|}`, F# `@"`, D `` ` `` |
-  | PHP, R | `"`, `'`; also PHP heredocs |
+  | Gleam, V, Clojure and other Lisps, Erlang, Elixir | `"`; also Elixir sigils (`~s( )`) |
+  | OCaml, F#, D | `"`; also OCaml `{\| \|}` and `{id\| \|id}`, F# `@"`, D `` ` `` |
+  | PHP, R | `"`, `'`; also PHP heredocs, R `r"( )"` |
   | SQL | `'` |
-  | C# | `@"` |
+  | C# | `@"`; `"""` and longer |
+  | C, C++ | `R"( )"`, `R"id( )id"` |
+  | Swift, Blood | `#" "#`, `#""" """#` and more `#` |
   | Ruby, Perl | heredocs |
-  | Lua | `[[ ]]`, `[=[ ]=]` and higher levels |
+  | Lua, CMake | `[[ ]]`, `[=[ ]=]` and higher levels |
   | Zig | `\\` lines |
-  | Java, C#, Kotlin, Scala, Swift, Dart, Groovy, Blood, Elixir, Erlang, Haskell, F#, TOML and unlisted languages | `"""` |
+  | Java, Kotlin, Scala, Swift, Dart, Groovy, Blood, Elixir, Erlang, Haskell, F#, TOML, GraphQL, Starlark and unlisted languages | `"""` |
 
-  Everywhere else a quoted string ends with its line, so a stray apostrophe or
-  quote never affects the lines below it. These rules are proved in
-  `formal/NascaProofs/Lexical.lean`. The following are not recognised, and
-  their text is read as code:
+  Every other quoted string ends with its line. A block comment, a string that
+  spans lines or a heredoc opens only when its end occurs later in the file.
+  Otherwise the opener is read as code, so a stray quote, a glob such as
+  `dist/*` or a shift such as `1 <<BITS` with no end below it hides nothing.
+  When such text does have an end below it, the lines between them are read as
+  a comment or a string, and a correct citation there can be refused.
+
+  An expression inside a string, as in `"${x ?: "y"}/*"`, belongs to the string
+  in Kotlin, Scala, Swift, C# (`$"`), Dart, Groovy, V, Blood, Elixir, Ruby and
+  PHP (`{$`), when it ends on the same line.
+
+  These rules are proved in `formal/NascaProofs/Lexical.lean`. The following
+  are not recognised, and their text is read as code:
 
   - code disabled by the preprocessor (`#if 0`), and a `//` comment continued
     by a backslash;
   - a form that `#_` or `(comment ...)` discards, beyond the line with `#_`;
   - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, Crystal,
-    Haskell and Blood, Ruby and Perl quote operators (`%q()`, `q{}`), shell
-    heredocs, YAML block text, C++ raw strings, D `q{}` strings and OCaml
-    `{id| |id}` strings.
+    Haskell and Blood, Ruby and Perl quote operators (`%q()`, `q{}`), shell and
+    PowerShell heredocs, YAML block text and D `q{}` strings.
+
+  Regular expression literals, Ruby and Perl quote operators, SQL `$$ $$`
+  strings, and Dart and D raw strings that end in a backslash (`r'C:\'`) are not
+  recognised either, so a quote or a comment marker in one can be read as the
+  start of a string or a comment.
 
 Most consequences are over-stripping (fail-closed), for example:
 

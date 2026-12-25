@@ -219,3 +219,296 @@ fn a_quote_that_never_closes_hides_nothing_where_strings_end_with_their_line() {
     assert!(label_anchors("node.clj", "(f 'x)\n(def label 1)\n", 2));
     assert!(label_anchors("node.gleam", "x ' y\nlabel\n", 2));
 }
+
+/// Asserts, for each `(file, source)`, that the last line (`label`) is code.
+fn assert_last_line_is_code(cases: &[(&str, &str)]) {
+    for (file, source) in cases {
+        let source = format!("{source}\nlabel = 1\n*/ \"\"\" ''' \"\n");
+        let line = u32::try_from(source.lines().count()).expect("short source") - 1;
+        assert!(label_anchors(file, &source, line), "{file}: {source}");
+    }
+}
+
+/// Asserts, for each `(file, source)`, that no line with `label` is evidence
+/// and that a line after the source is.
+fn assert_text_is_hidden_and_ends(cases: &[(&str, &str)]) {
+    for (file, source) in cases {
+        for (at, _) in source
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("label"))
+        {
+            let line = u32::try_from(at + 1).expect("short source");
+            assert!(
+                !label_anchors(file, source, line),
+                "{file}:{line}: {source}"
+            );
+        }
+        let after = format!("{source}\nlabel = 1\n");
+        let last = u32::try_from(after.lines().count()).expect("short source");
+        assert!(label_anchors(file, &after, last), "{file}: {after}");
+    }
+}
+
+#[test]
+fn a_quote_inside_an_interpolation_does_not_end_the_string() {
+    assert_last_line_is_code(&[
+        ("Node.kt", r#"val url = "${base ?: "x"}/*""#),
+        ("Node.kt", r#"val accept = "${types["a"]}/*, */*""#),
+        ("Node.kt", r#"val s = "${if (a) "${b ?: "}"}" else "{"}/*""#),
+        ("Node.swift", r#"let url = "\(base ?? "x")/*""#),
+        ("Node.swift", r##"let url = #"a"b/*"#"##),
+        (
+            "Node.scala",
+            r#"val url = s"${conf.getOrElse("x", "y")}/*""#,
+        ),
+        ("Node.cs", r#"var url = $"{map["x"]}/*";"#),
+        ("Node.cs", r#"var url = $"{{{map["x"]}/*";"#),
+        ("node.dart", r"final url = '${base ?? 'x'}/*';"),
+        ("Node.groovy", r#"def url = "${base ?: "x"}/*""#),
+        ("build.gradle", r#"include "${dir ?: "x"}/*""#),
+        (
+            "node.ex",
+            r#""Hi #{if user, do: user.name, else: "who are you?"}""#,
+        ),
+        ("node.rb", r##"x = "#{map["a"]} <<EOF""##),
+    ]);
+}
+
+#[test]
+fn a_glob_in_a_file_with_hash_comments_opens_no_comment() {
+    for file in [
+        "Makefile",
+        "GNUmakefile",
+        "rules.mk",
+        "Dockerfile",
+        "Dockerfile.dev",
+        "api.dockerfile",
+        ".env",
+        ".env.local",
+        "Caddyfile",
+        "nginx.conf",
+        "deploy.ps1",
+        "CMakeLists.txt",
+        "build.cmake",
+        "justfile",
+        ".gitignore",
+        "node.unknown",
+    ] {
+        assert_last_line_is_code(&[
+            (file, "cp dist/* out/"),
+            (file, "RUN rm -rf /var/lib/apt/lists/*"),
+            (file, "reverse_proxy /api/* localhost"),
+        ]);
+        assert!(!label_anchors(file, "# label", 1), "{file}");
+    }
+    assert_text_is_hidden_and_ends(&[
+        ("node.unknown", "/* a\nlabel */"),
+        ("node.unknown", "  /*\n label\n */"),
+        ("deploy.ps1", "<# a\nlabel #>"),
+        ("CMakeLists.txt", "#[[ a\nlabel ]]"),
+        ("CMakeLists.txt", "set(x [=[ a\nlabel ]] ]=])"),
+    ]);
+}
+
+#[test]
+fn a_shift_or_a_quoted_marker_that_nothing_closes_is_not_a_heredoc() {
+    assert_last_line_is_code(&[
+        ("node.rb", "MASK = (1<<BITS)"),
+        ("node.rb", "out<<\"Header\""),
+        ("node.rb", "list <<ITEM"),
+        ("node.pl", "my $mask = (1<<BITS);"),
+        ("node.pl", "s/<<WHITES>>/$whites/;"),
+        ("Node.php", "<?php $x = 1 <<<TAG;"),
+    ]);
+}
+
+#[test]
+fn a_heredoc_tag_may_be_lower_case_or_any_quoted_text() {
+    assert_text_is_hidden_and_ends(&[
+        ("node.rb", "x = <<~'END SQL'\n  label\n  END SQL"),
+        ("node.rb", "x = <<\"END-OF-TEXT\"\nlabel\nEND-OF-TEXT"),
+        ("node.rb", "x = <<eos\nlabel\neos"),
+        ("node.rb", "x = <<-'sql'\nlabel\n  sql"),
+        ("node.pl", "$x = <<'EOF!HEAD';\nlabel\nEOF!HEAD"),
+        ("node.pl", "$x = <<\"eof\";\nlabel\neof"),
+        ("node.pl", "print << \"EOF\";\nlabel\nEOF"),
+    ]);
+}
+
+#[test]
+fn a_character_that_is_a_quote_opens_no_string() {
+    assert_last_line_is_code(&[
+        ("node.ex", "c = ?\""),
+        ("node.ex", "c = ?\\\""),
+        ("node.v", "c := `\"`"),
+        ("node.v", "c := `'`"),
+        ("node.el", "(setq c ?\\\")"),
+        ("node.ml", "let c = '\"'"),
+        ("Node.java", "char c = '\"';"),
+        ("node.clj", "(def c \\\")"),
+        ("node.erl", "C = $\","),
+    ]);
+}
+
+#[test]
+fn a_backslash_may_end_a_sql_string() {
+    assert_last_line_is_code(&[
+        (
+            "node.sql",
+            r"SELECT a WHERE a LIKE '%\%' ESCAPE '\' AND kind = 'x'",
+        ),
+        ("node.sql", r"INSERT INTO t VALUES ('C:\temp\')"),
+        ("node.sql", r"INSERT INTO t VALUES ('C:\temp\', 'x')"),
+        ("node.sql", r"SELECT 'it\'s'"),
+        ("node.sql", "SELECT 'it''s'"),
+    ]);
+}
+
+#[test]
+fn an_opener_that_nothing_closes_hides_nothing() {
+    for (file, opener) in [
+        ("Node.java", "x = a /* b"),
+        ("Node.java", "x = \"\"\""),
+        ("Node.hs", "x = {- b"),
+        ("node.lua", "x = [[ b"),
+        ("node.lua", "--[==[ b ]=]"),
+        ("page.html", "<!-- b"),
+        ("node.clj", "(def x \"b"),
+        ("node.kt", "/* a /* b */ x"),
+        ("node.cpp", "x = R\"(b"),
+        ("node.d", "x = `b"),
+        ("Node.cs", "x = @\"b"),
+    ] {
+        let source = format!("{opener}\nlabel = 1\n");
+        assert!(label_anchors(file, &source, 2), "{file}: {source}");
+    }
+}
+
+/// Ordinary code of each language with the constructs that have been misread,
+/// followed by a comment and a text that hold the field, and then the field.
+#[test]
+fn realistic_files_keep_code_and_hide_comments_and_text() {
+    for (file, code, hidden) in [
+        (
+            "Node.java",
+            "@Path(\"/api/*\")\nclass Node { char q = '\"', a = '\\''; int m = 1 << 3;\n  Pattern p = Pattern.compile(\"/\\\\*\\\"\"); // it's",
+            "/* the\n String label; */\nString s = \"\"\"\n  label \\\"\"\" label\n  \"\"\";",
+        ),
+        (
+            "node.cpp",
+            "char q = '\"'; auto g = \"src/*\"; int n = 1'000'000; std::cout << \"a\" << BITS;",
+            "/* int label; */\nauto s = R\"x(\n label )\" label\n)x\";",
+        ),
+        (
+            "Node.cs",
+            "char q = '\"'; var g = $\"{m[\"a\"]}/*\"; var p = @\"C:\\dir\\\";",
+            "/* label\n label */\nvar s = @\"a\nlabel \"\"b\"\"\nlabel\";\nvar r = \"\"\"\"\nlabel \"\"\" label\n\"\"\"\";",
+        ),
+        (
+            "Node.kt",
+            "val q = '\"'; val g = \"${m[\"a\"] ?: \"/*\"}/*\"; val m = 1 shl 3 // it's",
+            "/* a /* b */\n label */\nval s = \"\"\"\nC:\\label\\ ${a ?: \"\"\"b\"\"\"}\nlabel \"\"\"",
+        ),
+        (
+            "Node.swift",
+            "let g = \"\\(m[\"a\"] ?? \"/*\")/*\"; let r = #\"a\"b/*\"# // it's",
+            "/* a /* b */\n label */\nlet s = \"\"\"\nlabel\n\"\"\"\nlet t = #\"\"\"\nlabel \"\"\"\n\"\"\"#",
+        ),
+        (
+            "Node.scala",
+            "val q = '\"'; val s = 'sym; val g = s\"${m.get(\"a\")}/*\"",
+            "/* a /* b */\n label */\nval s = \"\"\"\nlabel\n\"\"\"",
+        ),
+        (
+            "node.dart",
+            "final g = '${m['a']}/*'; final r = RegExp(r'^\\w+/\\*$'); // it's",
+            "/* a /* b */\n label */\nfinal s = '''\nlabel\n''';",
+        ),
+        (
+            "Node.php",
+            "$q = '\"'; $g = \"{$m[\"a\"]}/*\"; $n = 1 << BITS; # it's",
+            "/* label\n label */\n$s = <<<EOT\nlabel's\nEOT;\n$t = 'a\nlabel';",
+        ),
+        (
+            "node.rb",
+            "g = \"#{m[\"a\"]}/*\"; n = 1 <<BITS; r = %r{/\\*}; c = ?a # it's",
+            "=begin\nlabel\n=end\ns = <<~sql\n  label\nsql",
+        ),
+        (
+            "node.pl",
+            "my $n = 1 <<BITS; $g = \"$m{a}/*\"; s/<<TAG>>/x/; # it's",
+            "\n=pod\n\nlabel\n\n=cut\n\n$s = << \"EOF\";\nlabel\nEOF",
+        ),
+        (
+            "node.ex",
+            "q = ?\"; g = \"#{m[\"a\"]}/*\"; r = ~r/\"[^\"]*/ # it's",
+            "# label\n@doc \"\"\"\nlabel\n\"\"\"\ns = \"a\nlabel\"",
+        ),
+        (
+            "node.erl",
+            "Q = $\", G = \"/api/*\", A = 'it\\'s', % it's",
+            "% label\nS = \"a\nlabel\",",
+        ),
+        (
+            "Node.hs",
+            "q = '\"'; g = \"/api/*\"; f' x' = x' -- it's",
+            "{- a {- b -}\n label -}",
+        ),
+        (
+            "node.lua",
+            "g = \"/api/*\"; x = t[k[1]] -- it's",
+            "--[==[ ]]\nlabel ]==]\ns = [[\nlabel\n]]",
+        ),
+        (
+            "node.sql",
+            "SELECT 'C:\\', a LIKE '\\%' ESCAPE '\\' -- it's",
+            "/* a /* b */\n label */\nSELECT 'a\nlabel it''s';",
+        ),
+        (
+            "node.clj",
+            "(def q \\\") (def s 'a) (def r #\"/\\*\") ; it's",
+            "#| a #| b |#\n label |#\n(def s \"a\nlabel\")",
+        ),
+        (
+            "node.ml",
+            "let q = '\"' let f x' = x' let g = \"/api/*\" type 'a t = 'a list",
+            "(* a (* b *) \"*)\"\n label *)\nlet s = {id|\nlabel |} label\n|id}",
+        ),
+        (
+            "node.fs",
+            "let q = '\"' in let m = (*) in let g = \"/api/*\" // it's",
+            "(* a (* b *)\n label *)\nlet s = \"\"\"\nlabel\n\"\"\"",
+        ),
+        (
+            "node.v",
+            "q := `\"`; g := '${m['a']}/*' // it's",
+            "/* a /* b */\n label */\ns := \"a\nlabel\"",
+        ),
+        (
+            "node.blood",
+            "let q = '\"'; let g = \"${m.get(\"a\")}/*\"; // it's",
+            "// label\nlet s = \"\"\"\nlabel\n\"\"\"",
+        ),
+        (
+            "node.gleam",
+            "let g = \"/api/*\" // it's",
+            "// label\nlet s = \"a\nlabel\"",
+        ),
+        ("node.yaml", "path: /api/*\nname: it's 5\" wide", "# label"),
+        (
+            "node.toml",
+            "path = '/api/*' # it's",
+            "# label\ns = \"\"\"\nlabel\n\"\"\"",
+        ),
+        (
+            "page.md",
+            "it's 5\" wide, src/*, `\"\"\"`",
+            "<!-- a\nlabel -->",
+        ),
+    ] {
+        assert_last_line_is_code(&[(file, code)]);
+        let source = format!("{code}\n{hidden}");
+        assert_text_is_hidden_and_ends(&[(file, &source)]);
+    }
+}
