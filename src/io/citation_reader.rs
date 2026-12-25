@@ -767,7 +767,15 @@ fn declared_route_matches(text: &str, method: &str, path: &str, language: Anchor
         .iter()
         .map(|span| literal_span(text, span.content_start, span.content_end))
         .collect();
-    let tokens = route_anchor::tokenize(text, &literals, path, method_labels);
+    // Elsewhere `@name` is a variable (Ruby, Perl) or an attribute read (Elixir).
+    let annotations = matches!(
+        language,
+        AnchorLanguage::Python
+            | AnchorLanguage::Other(
+                Family::CLike | Family::CNested | Family::CQuoted | Family::Dart | Family::Blood
+            )
+    );
+    let tokens = route_anchor::tokenize(text, &literals, path, method_labels, annotations);
     route_anchor::anchor_matches(labelled_only, method, 1, &tokens)
 }
 
@@ -4953,7 +4961,6 @@ fn fastapi_call_args(text: &str, open: usize, close: usize) -> Vec<(usize, usize
 /// The range of the decorator's `path` argument: the first positional
 /// argument, or `path=...`.
 fn fastapi_path_argument(text: &str, open: usize, close: usize) -> Option<(usize, usize)> {
-    let mut positional: Option<(usize, usize)> = None;
     for (start, end) in fastapi_call_args(text, open, close) {
         let trimmed_start = skip_py_ws(text, start);
         let trimmed_end = trim_end_ws(text, trimmed_start, end);
@@ -4966,11 +4973,12 @@ fn fastapi_path_argument(text: &str, open: usize, close: usize) -> Option<(usize
             let value_start = skip_py_ws(text, eq + 1);
             return Some((value_start, trimmed_end));
         }
-        if positional.is_none() && !arg.contains('=') {
-            positional = Some((trimmed_start, trimmed_end));
+        // A label after an argument without one cannot name the path.
+        if arg.starts_with(['"', '\'']) || !arg.contains('=') {
+            return Some((trimmed_start, trimmed_end));
         }
     }
-    positional
+    None
 }
 
 fn trim_end_ws(text: &str, start: usize, mut end: usize) -> usize {

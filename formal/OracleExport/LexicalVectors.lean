@@ -5,7 +5,8 @@
 * `scanText` on every family x representative texts: apostrophes and quotes
   in comments, each comment style, block comments (nested, unclosed, closed
   mid-line), triple-quoted text, character literals, escapes, globs in
-  strings, and markers inside strings.
+  strings, markers inside strings, whole-line sections, long brackets,
+  strings that span lines, heredocs, and text outside PHP tags.
 -/
 import NascaProofs.Lexical
 import OracleExport.Gen
@@ -15,17 +16,28 @@ namespace Nasca.Oracle.LexicalVectors
 open Lean Nasca.Lexical Nasca.Oracle
 
 def allFamilies : List Family := [
-  .cLike, .cNested, .cQuoted, .slashLine, .php, .hash, .ruby, .erlang,
+  .cLike, .csharp, .dlang, .vlang, .cNested, .cQuoted, .dart, .zig, .gleam,
+  .blood, .php, .hash, .elixir, .r, .perl, .markdown, .ruby, .erlang,
   .haskell, .lua, .sql, .lisp, .ocaml, .fsharp, .markup, .fallback
 ]
 
 def familyName : Family → String
   | .cLike => "cLike"
+  | .csharp => "csharp"
+  | .dlang => "dlang"
+  | .vlang => "vlang"
   | .cNested => "cNested"
   | .cQuoted => "cQuoted"
-  | .slashLine => "slashLine"
+  | .dart => "dart"
+  | .zig => "zig"
+  | .gleam => "gleam"
+  | .blood => "blood"
   | .php => "php"
   | .hash => "hash"
+  | .elixir => "elixir"
+  | .r => "r"
+  | .perl => "perl"
+  | .markdown => "markdown"
   | .ruby => "ruby"
   | .erlang => "erlang"
   | .haskell => "haskell"
@@ -73,6 +85,55 @@ def textSamples : List (List String) := [
   ["\"open // label", "b"],
   ["s = \"a \\\" // b\" label"],
   ["s = \"tail\\", "label"],
+  ["@result=begin", "label"],
+  ["x=beginning", "label = \"=end\""],
+  ["=beginning", "label"],
+  ["=begin x", "label", "=endx", "label", "=end x", "b"],
+  [" =begin", "label"],
+  ["b", "=begin", "label"],
+  ["=pod", "label", "=cut", "b"],
+  ["=head1 NAME", "", "label", "=cut2", "b"],
+  ["b", "=cut x", "label", "=cuts", "label"],
+  ["x =pod", "=1", "b"],
+  ["b", "__END__", "label"],
+  ["b", "__DATA__", "label"],
+  ["__END__x", "b"],
+  [" __END__", "b"],
+  ["--[==[ ]] ]=]", "label", "]==] b"],
+  ["s = [==[ ]]", "label", "]==] .. b"],
+  ["s = [[label]] .. t[k[1]] .. b", "--[=label"],
+  ["/+ one /+ two +/ label +/ b", "/* /+ */ b"],
+  ["#_ label", "b"],
+  ["# label", "b"],
+  ["{/* label */} b"],
+  ["fold (*) label", "(* (*) label *) b"],
+  ["#[Column] public string $label; # label", "# [label]"],
+  ["(defn node \"Returns the", "  label", "  of a node\" [x] x)"],
+  ["s = \"see https://x", "label // # -- ; % \" + b", "c"],
+  ["s = 'one", "label -- it''s", "' b"],
+  ["s = \"a \\\" b\\", "\\\" label\\", "\" + b"],
+  ["`label", "label` b"],
+  ["@\"C:\\\" + b // label", "@\"a \"\"b\"\"", "label \\\" + b"],
+  ["$@\"a", "label", "\" b"],
+  ["x = 'C:\\' || b", "label"],
+  ["it's", "label", "it's"],
+  ["type 'a t = 'b", "label"],
+  ["'(a b)", "label"],
+  ["\"it's // \" /* label", "label */ b"],
+  ["c = ?\" b", "label"],
+  ["c = $\" b \\\" d", "label"],
+  ["~r/\"#/ b", "label"],
+  ["~s(\"a) b ~w", "label"],
+  ["\\\\ label \"", "b \"open"],
+  ["{|label", "label \"|} b"],
+  ["x = <<~SQL, <<-'TWO' + b # <<THREE", "  label", "  SQL", "label", "TWO", "b"],
+  ["a <<TAG", "label", " TAG x", "TAG", "b"],
+  ["a << b", "a <<b", "class << self", "b"],
+  ["$x = <<<HTML", "label's", "  HTML . b;", "b"],
+  ["$x = <<<'T'", "label", "T;", "b"],
+  ["s = \"<<~SQL <<<SQL\"", "b"],
+  ["<p>it's label</p>", "<?php $b; ?> label", "<?= $b ?>"],
+  ["<?php", "// b", "$b = '?>';"],
   ["é = \"ü\" // ñ label", "ok"]
 ]
 

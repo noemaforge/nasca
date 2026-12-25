@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `register-route` accepts ordinary route declarations from frameworks without
   an adapter (issue #185): Spring, Rails, Phoenix, Sinatra, Erlang, Zig,
   ASP.NET, Ktor, Laravel and Blood, and Flask's `methods=[...]`. One declaration
-  must name both the path, as a whole string literal, and the method. Files in
+  must name both the path, as a whole string literal, and the method. A client
+  call such as `client.get("/nodes")` is refused. Files in
   languages without a dedicated lexer no longer accept Rust- or Python-style
   shapes such as `.route("/x", get(h))`. Django, Next.js and Gleam routes are
   still refused, and `docs/adapters.mdx` now lists what is accepted. The rule is
@@ -50,7 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (issue #184). Each file extension now selects its language's comment markers
   and quote rules, so an apostrophe in a comment no longer makes every later
   citation in a Java, Kotlin, Zig, Gleam, Blood or Erlang file fail, and
-  `/* */`, `%`, `--` and `;` comments no longer pass as code evidence.
+  `/* */`, `%`, `--` and `;` comments no longer pass as code evidence. Neither
+  do Ruby `=begin`, Perl POD, levelled Lua comments and D `/+ +/` comments, nor
+  text in a string that spans lines, in the languages where strings may do so.
+  A PHP attribute (`#[Column]`) is code, not a comment.
   `AnchorLanguage` gains an `Other(Family)` variant. The rules are modelled
   and proved in `formal/NascaProofs/Lexical.lean`.
 

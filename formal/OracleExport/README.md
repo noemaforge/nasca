@@ -126,11 +126,13 @@ T2.7 decoder must map:
   extension, none, with and without cited extensions), and `firstSymbolHit` (markdown-only,
   prose-before-source, ineligible-only and multi-hit scans).
 - **Lexical**: `familyOf` (every listed extension plus unlisted ones and
-  none) and `scanText` (16 families x 32 texts covering each comment style,
-  nesting, unclosed comments, triple quotes, escapes and globs).
-- **RouteAnchor**: `anchorMatches` (28 declarations and near misses, and every
-  token sequence of length two or less as call arguments, after a method, and as
-  later arguments; each under both rules).
+  none) and `scanText` (26 families x 81 texts covering each comment style,
+  nesting, unclosed comments, triple quotes, escapes, globs, whole-line
+  sections, strings that span lines, heredocs and PHP tags).
+- **RouteAnchor**: `anchorMatches` (62 declarations and near misses, and every
+  token sequence of length two or less as call arguments, after a method, as
+  later arguments, before a call, and after the path of a call on a value; each
+  under both rules).
 - **Bundle**: `gaps`, `orphans`, `sourceMap`, `operationPointers` (every pairing
   of 9 element lists and 11 entry lists).
 - **ProbeReplay**: `planProblems` (every plan of up to two of 10 steps against 4

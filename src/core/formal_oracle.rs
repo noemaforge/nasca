@@ -948,10 +948,15 @@ mod tests {
             "labelPath" => Token::Label(Label::Path),
             "labelMethod" => Token::Label(Label::Method),
             "labelOther" => Token::Label(Label::Other),
-            "opener" => Token::Opener,
+            "opener" => Token::Opener { brace: false },
+            "openerBrace" => Token::Opener { brace: true },
             "closer" => Token::Closer,
             "comma" => Token::Comma,
             "join" => Token::Join,
+            "scope" => Token::Scope,
+            "decorator" => Token::Decorator,
+            "block" => Token::Block,
+            "keyword" => Token::Keyword,
             "symbol" => Token::Symbol,
             other => panic!("unknown token {other}"),
         }
@@ -2682,13 +2687,23 @@ mod tests {
         (functions.len(), total_cases)
     }
 
-    const FAMILIES: [(&str, Family); 16] = [
+    const FAMILIES: [(&str, Family); 26] = [
         ("cLike", Family::CLike),
+        ("csharp", Family::Csharp),
+        ("dlang", Family::Dlang),
+        ("vlang", Family::Vlang),
         ("cNested", Family::CNested),
         ("cQuoted", Family::CQuoted),
-        ("slashLine", Family::SlashLine),
+        ("dart", Family::Dart),
+        ("zig", Family::Zig),
+        ("gleam", Family::Gleam),
+        ("blood", Family::Blood),
         ("php", Family::Php),
         ("hash", Family::Hash),
+        ("elixir", Family::Elixir),
+        ("r", Family::R),
+        ("perl", Family::Perl),
+        ("markdown", Family::Markdown),
         ("ruby", Family::Ruby),
         ("erlang", Family::Erlang),
         ("haskell", Family::Haskell),
@@ -2852,13 +2867,13 @@ mod tests {
     #[test]
     fn replays_lexical_oracle_vectors() {
         let (functions, cases) = replay_model("Lexical", LEXICAL_JSON);
-        assert_eq!((functions, cases), (2, 593));
+        assert_eq!((functions, cases), (2, 2187));
     }
 
     #[test]
     fn replays_route_anchor_oracle_vectors() {
         let (functions, cases) = replay_model("RouteAnchor", ROUTE_ANCHOR_JSON);
-        assert_eq!((functions, cases), (1, 854));
+        assert_eq!((functions, cases), (1, 3554));
     }
 
     #[test]
@@ -2874,7 +2889,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_76_function_entries_and_6720_cases() {
+    fn oracle_files_contain_all_76_function_entries_and_11014_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2886,8 +2901,8 @@ mod tests {
             ("PortGate", PORT_GATE_JSON, 10, 413),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
-            ("Lexical", LEXICAL_JSON, 2, 593),
-            ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 854),
+            ("Lexical", LEXICAL_JSON, 2, 2187),
+            ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 3554),
             ("Bundle", BUNDLE_JSON, 4, 594),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 557),
         ];
@@ -2904,6 +2919,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 76);
-        assert_eq!(total_cases, 6720);
+        assert_eq!(total_cases, 11014);
     }
 }

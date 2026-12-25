@@ -81,7 +81,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(257 in total), including all supporting lemmas, and
+(292 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -217,14 +217,17 @@ refusal.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `quote_never_crosses_line` | Issue #184, refused citations: no ordinary string or line comment is still open on the next line, whatever the line contains. |
-| `lines_independent` | In a family with no block comment or triple-quoted text, every line is scanned on its own. |
-| `marker_blanks_rest` / `line_comment_blank` | From a line-comment marker to the end of the line everything is blank, even when the marker is inside an ordinary string. |
-| `block_step_blank` / `triple_step_blank` | Block comments and triple-quoted text emit only blanks. |
+| `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 14 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. |
+| `carried_string_origin` / `kept_string_ends_with_line` / `apostrophe_spans_only_in` | In every family, only a quote that the language lets span lines is carried to the next line, and a string kept as code never is. An apostrophe spans lines only in PHP, R and SQL. |
+| `carried_string_blank` / `carried_string_ignores_rules` / `carried_string_ends_at_quote` | Text in a string that spans lines is blank, a comment marker in it is text, and only its own quote ends it. |
+| `lines_independent` / `zig_is_line_local` / `gleam_and_blood_are_not_line_local` | In a family with no construct that reaches the next line (Zig), every line is scanned on its own. Gleam and Blood are not such families: their strings span lines. |
+| `marker_blanks_rest` / `line_comment_blank` / `cut_blank` | From a line-comment marker to the end of the line everything is blank, even when the marker is inside a kept string. |
+| `block_step_blank` / `triple_step_blank` / `whole_line_blank` | Block comments, triple-quoted text, Ruby and Perl sections and heredoc bodies emit only blanks. |
+| `section_opens_at_line_start` | `=begin` and Perl POD open only at the start of a line, so `@result=begin` hides nothing. |
 | `scanFrom_only_blanks` / `scanLine_length` / `scanLines_length` | Scanning invents nothing: every character is the original or a blank, in its original line and column. |
-| `apostrophe_in_comment_is_harmless` / `commented_field_is_blank` / `glob_in_string_is_not_a_comment` | The cases reported in issue #184, and a route glob (`"/api/*"`) that must not open a comment. |
+| `apostrophe_in_comment_is_harmless` / `commented_field_is_blank` / `commented_block_is_blank` / `glob_in_string_is_not_a_comment` / `lookalikes_are_code` / `text_in_carried_string_is_blank` / `stray_quote_is_harmless` | The reported cases: each comment form is blank, and a route glob (`"/api/*"`), `x=begin`, a PHP attribute and F# `(*)` open no comment. |
 | `family_extensions_unique` / `no_extension_is_fallback` | Every extension has one family; unlisted and missing extensions use the fallback rules. |
-| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_local`, `step_local`, `scanFrom_local`, `carry_local`, `slashLine_is_line_local`) | State-shape lemmas used above; all are audited. |
+| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_ne_text`, `tail_ne_text`, `step_text_origin`, `scanFrom_text_origin`, `wholeLine_inline`, `strNext_local`, `step_local`, `scanFrom_local`, `tagsFrom_nil`, `carry_local`, `scanLine_local`, `strNext_inline`, `tail_inline`, `step_inline`, `scanFrom_inline`) | State-shape lemmas used above; all are audited. |
 
 ### `RouteAnchor.lean` (`src/core/route_anchor.rs`)
 
@@ -232,9 +235,12 @@ refusal.
 | --- | --- |
 | `anchor_needs_path` / `anchor_needs_method` | An anchored span contains the path as a whole string literal and a name or literal that spells the method. |
 | `other_method_head_never_matches` | A group headed by one method never anchors another: `post("/nodes", [get])` is not `GET /nodes`. |
-| `declarations_do_not_mix` / `handler_name_is_not_a_method` / `concatenated_path_is_refused` / `no_method_is_refused` | Near misses that must stay refused. |
-| `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` | The declarations of issue #185 that are accepted. |
-| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `anchorFrom_spec`) | Used above; all are audited. |
+| `bound_call_needs_declaration` | A call on a value, such as `client.get("/nodes")`, anchors only with a decorator, a further argument, or a block of its own. |
+| `first_literal_is_the_path` / `closed_slot_never_matches` | A path label counts only when no argument without a label precedes it: `post("/login", path = "/nodes")` is not `/nodes`. |
+| `spent_value_names_nothing` | A method value that is more than a plain name or literal, such as `!get`, names no method. |
+| `declarations_do_not_mix` / `handler_name_is_not_a_method` / `concatenated_path_is_refused` / `no_method_is_refused` / `client_calls_are_refused` / `label_after_positional_is_refused` / `computed_method_is_refused` | Near misses that must stay refused. |
+| `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` / `block_forms` | The declarations of issue #185 that are accepted. |
+| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `after_head`, `anchorFrom_spec`) | Used above; all are audited. |
 
 ### `Bundle.lean` (`src/core/bundle.rs`)
 

@@ -16,7 +16,7 @@ fn anchors(file: &str, text: &str, method: &str, path: &str) -> bool {
 }
 
 /// The issue's table: each row declares `GET /nodes`.
-const DECLARATIONS: [(&str, &str); 12] = [
+const DECLARATIONS: [(&str, &str); 13] = [
     ("flask.py", "@app.get(\"/nodes\")"),
     (
         "flask.py",
@@ -41,6 +41,10 @@ const DECLARATIONS: [(&str, &str); 12] = [
         "Route::get(\"/nodes\", [NodeController::class, \"index\"]);",
     ),
     ("node.blood", "@http.get(path: \"/nodes\")"),
+    (
+        "Node.php",
+        "#[Route(\"/nodes\", methods: [\"GET\"])]\npublic function list() {}",
+    ),
 ];
 
 #[test]
@@ -70,6 +74,29 @@ fn more_spellings_anchor() {
             "match('/nodes', to: 'nodes#index', via: [:get, :post])",
         ),
         ("app.rb", "get '/nodes' do"),
+        ("routes.rb", "get '/nodes', to: 'nodes#index'"),
+        ("routes.rb", "get \"/nodes\" => \"nodes#index\""),
+        ("routes.rb", "match('/nodes', to: 'nodes#index', via: :get)"),
+        ("routes.rb", "get \"/nodes\", \\\n  to: \"nodes#index\""),
+        ("Node.java", "@GetMapping(path = \"/nodes\", name = \"x\")"),
+        (
+            "Node.java",
+            "@Mapping(value = \"/nodes\", method = {HttpMethod.GET})",
+        ),
+        ("Node.php", "#[Get(\"/nodes\")]"),
+        ("Node.php", "#[Http\\Get(\"/nodes\")]"),
+        // A receiver, with a sign that the call declares a route.
+        ("Routes.kt", "app.get(\"/nodes\") { listNodes() }"),
+        ("app.rb", "app.get \"/nodes\" do |request|"),
+        ("app.rb", "app.get(\"/nodes\", to: list)"),
+        ("web.php", "$router->get('/nodes', 'NodeController@index');"),
+        ("main.ml", "Dream.get \"/nodes\" (fun _ -> list ())"),
+        ("Node.java", "@Micronaut.Get(\"/nodes\")"),
+        ("server.dart", "@Route.get('/nodes')\nResponse list() {}"),
+        (
+            "Routes.kt",
+            "if (enabled) {\n  app.get(\"/nodes\") { list() }\n}",
+        ),
     ] {
         assert!(anchors(file, text, "GET", "/nodes"), "{file}: {text}");
     }
@@ -101,6 +128,49 @@ fn spans_that_do_not_declare_the_route_are_refused() {
         // Python takes `methods=[...]`, not any call that names a method.
         ("client.py", "client.open(\"/nodes\", method=\"GET\")"),
         ("client.py", "requests.get(\"/nodes\")"),
+        // A client call.
+        ("Node.java", "NodeList n = client.get(\"/nodes\");"),
+        ("Node.java", "Object n = cache.get(\"/nodes\");"),
+        ("Node.java", "client.get(\"/nodes\");"),
+        ("Node.java", "client.<Node>get(\"/nodes\");"),
+        ("Node.java", "return client.get(\"/nodes\").body();"),
+        ("Node.java", "var request = new HttpGet(\"/nodes\");"),
+        ("app.rb", "response = HTTP.get(\"/nodes\")"),
+        ("app.rb", "response = get \"/nodes\""),
+        ("app.rb", "HTTP.get \"/nodes\""),
+        ("app.rb", "HTTP&.get(\"/nodes\")"),
+        ("app.rb", "@client.get(\"/nodes\")"),
+        ("web.php", "$client->get(\"/nodes\");"),
+        ("client.erl", "httpc:get(\"/nodes\")."),
+        ("client.ex", "conn |> get(\"/nodes\")"),
+        ("client.clj", "(http/get \"/nodes\")"),
+        ("Client.kt", "all(listOf(client.get(\"/nodes\")))"),
+        ("Client.kt", "this@Sync.client.get(\"/nodes\")"),
+        ("client.swift", "if client.get(\"/nodes\") {"),
+        ("client.lua", "while cache.get(\"/nodes\") do"),
+        // A path label after an argument without one.
+        (
+            "app.rb",
+            "client.post(\"/x\", get(\"/login\", path = \"/nodes\"))",
+        ),
+        ("Routes.kt", "get(\"/login\", path = \"/nodes\")"),
+        ("app.py", "@app.get(\"/login\", path=\"/nodes\")"),
+        // A method that is computed.
+        ("Routes.kt", "route(\"/nodes\", method: !get)"),
+        ("Routes.kt", "route(\"/nodes\", method: post || get)"),
+        (
+            "Routes.kt",
+            "route(\"/nodes\", method = if (x) post else get)",
+        ),
+        ("app.py", "@app.route(\"/nodes\", methods=not 'GET')"),
+        (
+            "app.py",
+            "@app.route(\"/nodes\", methods=[\"GET\"] if x else [\"POST\"])",
+        ),
+        ("app.rb", "match(\"/nodes\", via: [:get, :post] - [:get])"),
+        // A path that goes on after a line continuation.
+        ("app.rb", "get \"/nodes\" \\\n  \"/deep\""),
+        ("app.rb", "get \"/nodes\" \\"),
     ] {
         assert!(!anchors(file, text, "GET", "/nodes"), "{file}: {text}");
     }

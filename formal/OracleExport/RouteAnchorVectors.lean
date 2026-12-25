@@ -4,7 +4,8 @@
 `anchorMatches` on token spans for every shape in issue #185, on near misses
 (another method, a handler named after a method, a concatenated path, nested
 groups, two declarations), and on every token sequence of length two or
-less as a method call's arguments, after a method, and as later arguments. Both rules (all forms, and the
+less as a method call's arguments, after a method, as later arguments, before a
+method call, and after the path of a call on a value. Both rules (all forms, and the
 labelled form used for Python) are evaluated.
 -/
 import NascaProofs.RouteAnchor
@@ -25,16 +26,23 @@ def tokenJson : Token → Json
   | .label .path => toJson "labelPath"
   | .label .method => toJson "labelMethod"
   | .label .other => toJson "labelOther"
-  | .opener => toJson "opener"
+  | .opener false => toJson "opener"
+  | .opener true => toJson "openerBrace"
   | .closer => toJson "closer"
   | .comma => toJson "comma"
   | .join => toJson "join"
+  | .scope => toJson "scope"
+  | .decorator => toJson "decorator"
+  | .block => toJson "block"
+  | .keyword => toJson "keyword"
   | .symbol => toJson "symbol"
 
 def path : Token := .literal 1 none
 def get : Token := .word (some 1)
 def post : Token := .word (some 2)
 def name : Token := .word none
+def opener : Token := .opener false
+def brace : Token := .opener true
 
 def spans : List (List Token) := [
   [],
@@ -42,35 +50,74 @@ def spans : List (List Token) := [
   [get, .label .path, path],
   [get, path, .join, name],
   [get, .literal 2 none, post, path],
-  [name, .join, get, .opener, path, .comma, name, .closer],
-  [.symbol, name, .join, get, .opener, .label .path, path, .closer],
-  [get, .opener, .label .other, .literal 2 none, .comma, .label .path, path, .closer],
-  [get, .opener, .literal 2 none, .comma, path, .closer],
-  [post, .opener, path, .comma, get, .closer],
-  [post, .opener, path, .comma, .opener, get, .closer, .closer],
-  [name, .opener, path, .comma, get, .closer],
-  [name, .opener, path, .comma, name, .join, get, .closer],
-  [name, .opener, path, .comma, .opener, get, .closer, .closer],
-  [name, .opener, path, .comma, .opener, post, .comma, get, .closer, .closer],
-  [name, .opener, path, .comma, .opener, name, .join, get, .closer, .closer],
-  [.opener, path, .comma, name, .comma, .opener, get, .closer, .closer],
-  [name, .opener, path, .comma, .label .method, name, .join, get, .closer],
-  [name, .opener, .label .method, name, .join, get, .comma, .label .path, path, .closer],
-  [name, .opener, path, .comma, .label .method, .opener, name, .join, post, .comma, name,
-    .join, get, .closer, .closer],
-  [name, .opener, path, .comma, .label .method, .opener, .literal 3 (some 1), .closer, .closer],
-  [name, .opener, path, .comma, .label .method, .literal 3 (some 1), .closer],
-  [name, .opener, path, .comma, .label .other, .literal 3 (some 1), .closer],
-  [name, .opener, path, .comma, .label .method, get, .join, name, .closer],
-  [name, .opener, path, .comma, name, .opener, .label .method, get, .closer, .closer],
-  [name, .opener, name, .opener, path, .closer, .comma, .label .method, get, .closer],
-  [name, .opener, path, .closer, name, .opener, .label .method, get, .closer],
-  [name, .opener, path, .comma, .label .method, get]
+  [name, .scope, get, opener, path, .comma, name, .closer],
+  [.decorator, name, .scope, get, opener, .label .path, path, .closer],
+  [get, opener, .label .other, .literal 2 none, .comma, .label .path, path, .closer],
+  [get, opener, .literal 2 none, .comma, path, .closer],
+  [post, opener, path, .comma, get, .closer],
+  [post, opener, path, .comma, opener, get, .closer, .closer],
+  [name, opener, path, .comma, get, .closer],
+  [name, opener, path, .comma, name, .scope, get, .closer],
+  [name, opener, path, .comma, opener, get, .closer, .closer],
+  [name, opener, path, .comma, opener, post, .comma, get, .closer, .closer],
+  [name, opener, path, .comma, opener, name, .scope, get, .closer, .closer],
+  [opener, path, .comma, name, .comma, opener, get, .closer, .closer],
+  [name, opener, path, .comma, .label .method, name, .scope, get, .closer],
+  [name, opener, .label .method, name, .scope, get, .comma, .label .path, path, .closer],
+  [name, opener, path, .comma, .label .method, opener, name, .scope, post, .comma, name,
+    .scope, get, .closer, .closer],
+  [name, opener, path, .comma, .label .method, opener, .literal 3 (some 1), .closer, .closer],
+  [name, opener, path, .comma, .label .method, .literal 3 (some 1), .closer],
+  [name, opener, path, .comma, .label .other, .literal 3 (some 1), .closer],
+  [name, opener, path, .comma, .label .method, get, .join, name, .closer],
+  [name, opener, path, .comma, name, opener, .label .method, get, .closer, .closer],
+  [name, opener, name, opener, path, .closer, .comma, .label .method, get, .closer],
+  [name, opener, path, .closer, name, opener, .label .method, get, .closer],
+  [name, opener, path, .comma, .label .method, get],
+  -- Calls on a value, and the signs that they declare a route.
+  [name, .scope, get, path],
+  [name, .scope, get, path, .comma],
+  [name, .scope, get, path, .comma, name],
+  [name, .scope, get, path, brace],
+  [name, .scope, get, path, opener],
+  [.keyword, name, .scope, get, path, brace],
+  [.keyword, name, .scope, get, path, opener],
+  [name, .scope, get, opener, path, .comma, .closer],
+  [name, .scope, get, opener, path, .closer, .scope, name, opener, name, .closer],
+  [name, .scope, get, opener, path, .closer, .closer, brace],
+  [.keyword, name, .scope, get, opener, path, .closer, brace],
+  [.keyword, name, brace, name, .scope, get, opener, path, .closer, brace],
+  [.keyword, name, .block, name, .scope, get, opener, path, .closer, .block],
+  [.decorator, opener, name, .scope, get, opener, path, .closer, .closer],
+  [.decorator, opener, name, .closer, name, .scope, get, opener, path, .closer],
+  [.decorator, name, name, .scope, get, opener, path, .closer],
+  [opener, name, .scope, get, opener, path, .closer, .closer],
+  [.label .other, get, opener, path, .closer],
+  [.label .other, get, opener, path, .comma, name, .closer],
+  [.join, get, path],
+  [.keyword, get, opener, path, .closer],
+  [name, .scope, get, opener, .label .other, name, .comma, .label .path, path, .closer],
+  -- A label after an argument without one.
+  [get, opener, .label .other, name, .comma, name, .comma, .label .path, path, .closer],
+  [get, opener, .label .other, name, .label .path, path, .closer],
+  [get, opener, .label .path, .literal 2 none, .comma, .label .path, path, .closer],
+  -- Method values that are more than a name.
+  [name, opener, path, .comma, .label .method, .symbol, get, .closer],
+  [name, opener, path, .comma, .label .method, post, .join, .join, get, .closer],
+  [name, opener, path, .comma, .label .method, .scope, get, .closer],
+  [name, opener, path, .comma, .label .method, name, .literal 3 (some 1), .closer],
+  [name, opener, path, .comma, .label .method, name, .scope, .literal 3 (some 1), .closer],
+  [name, opener, path, .comma, .label .method, opener, get, .closer, .comma, name, .closer],
+  [name, opener, path, .comma, .label .method, opener, get, .closer, .symbol, opener, get,
+    .closer, .closer],
+  [name, opener, path, .comma, .label .method, opener, get, .comma, opener, post, .closer,
+    .closer, .keyword, name, .closer],
+  [name, opener, path, .comma, opener, get, .closer, .scope, name, .closer]
 ]
 
 def alphabet : List Token := [
-  get, post, name, path, .literal 2 (some 1), .label .path, .label .method, .opener, .closer,
-  .comma, .join
+  get, post, name, path, .literal 2 (some 1), .label .path, .label .method, .label .other, opener,
+  brace, .closer, .comma, .join, .scope, .decorator, .block, .keyword, .symbol
 ]
 
 def short : List (List Token) :=
@@ -78,13 +125,15 @@ def short : List (List Token) :=
 
 def wrapped : List (List Token) :=
   short.flatMap fun body =>
-    [[get, .opener] ++ body ++ [.closer], [get] ++ body,
-      [name, .opener, path, .comma] ++ body ++ [.closer]]
+    [[get, opener] ++ body ++ [.closer], [get] ++ body,
+      [name, opener, path, .comma] ++ body ++ [.closer],
+      body ++ [get, opener, path, .closer],
+      [name, .scope, get, opener, path] ++ body]
 
 def vectors : Vectors := {
   model := "RouteAnchor"
   leanFile := "formal/NascaProofs/RouteAnchor.lean"
-  notes := ["Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, closer, comma, join, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."]
+  notes := ["Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."]
   fns := [
     { lean := "anchorMatches", rust := "anchor_matches",
       cases := [false, true].flatMap fun labelledOnly =>

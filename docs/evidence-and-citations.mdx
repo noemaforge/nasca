@@ -323,26 +323,57 @@ Other languages have their own rules:
 
   | Files | Line comment | Block comment |
   | --- | --- | --- |
-  | Java, C, C++, C#, Dart, Groovy, protobuf, CSS, JSON | `//` | `/* */` |
-  | Kotlin, Scala, Swift | `//` | `/* */`, nested |
+  | Java, C, C++, C#, Groovy, protobuf, CSS, JSON | `//` | `/* */` |
+  | Kotlin, Scala, Swift, Dart, V | `//` | `/* */`, nested |
+  | D | `//` | `/* */`; `/+ +/`, nested |
   | Zig, Gleam, Blood | `//` | none |
-  | PHP | `//`, `#` | `/* */` |
-  | Ruby | `#` | `=begin` ... `=end` |
-  | Elixir, shell, YAML, TOML, Perl, R, GraphQL, Markdown | `#` | none |
+  | PHP | `//`, `#` (`#[` opens an attribute, not a comment) | `/* */` |
+  | Ruby | `#` | `=begin` ... `=end`, each at the start of a line |
+  | Perl | `#` | POD: `=pod`, `=head1` or another `=word` at the start of a line, to `=cut` |
+  | Elixir, shell, YAML, TOML, R, Crystal, GraphQL, plain text | `#` | none |
+  | Markdown, MDX | `#` | `<!-- -->`, `{/* */}` |
   | Erlang | `%` | none |
   | Haskell, Elm, PureScript | `--` | `{- -}`, nested |
-  | Lua | `--` | `--[[ ]]` |
-  | SQL | `--` | `/* */` |
-  | Clojure and other Lisps | `;` | `#\| \|#`, nested |
+  | Lua | `--` | `--[[ ]]`, `--[=[ ]=]` and higher levels |
+  | SQL | `--`, `#` followed by a space | `/* */`, nested |
+  | Clojure and other Lisps | `;`, `#_` | `#\| \|#`, nested |
   | OCaml, F# | `//` (F# only) | `(* *)`, nested |
   | HTML, XML, SVG | none | `<!-- -->` |
   | Anything else | `//`, `#` | `/* */` |
 
-  A line-comment marker cuts the line even inside a string, as in Rust. An
-  ordinary quoted string ends with its line, so an apostrophe or quote in a
-  comment never affects the lines below it. Text inside a string that spans
-  lines without triple quotes is therefore read as code. These rules are
-  proved in `formal/NascaProofs/Lexical.lean`.
+  Languages that are not listed, such as Ada, Fortran, MATLAB and Nim, use
+  the last row, so their own comment markers are not recognised. In Ruby and
+  Perl, everything after `__END__` (or Perl's `__DATA__`) is data. In a PHP file
+  that contains `?>`, text outside the PHP tags is not code.
+
+  A line-comment marker cuts the line even inside a string, as in Rust. Text in
+  a string that spans lines is never evidence, comment markers included. These
+  strings may span lines:
+
+  | Language | Strings that span lines |
+  | --- | --- |
+  | Gleam, V, Clojure and other Lisps, Erlang, Elixir | `"` |
+  | OCaml, F#, D | `"`; also OCaml `{\| \|}`, F# `@"`, D `` ` `` |
+  | PHP, R | `"`, `'`; also PHP heredocs |
+  | SQL | `'` |
+  | C# | `@"` |
+  | Ruby, Perl | heredocs |
+  | Lua | `[[ ]]`, `[=[ ]=]` and higher levels |
+  | Zig | `\\` lines |
+  | Java, C#, Kotlin, Scala, Swift, Dart, Groovy, Blood, Elixir, Erlang, Haskell, F#, TOML and unlisted languages | `"""` |
+
+  Everywhere else a quoted string ends with its line, so a stray apostrophe or
+  quote never affects the lines below it. These rules are proved in
+  `formal/NascaProofs/Lexical.lean`. The following are not recognised, and
+  their text is read as code:
+
+  - code disabled by the preprocessor (`#if 0`), and a `//` comment continued
+    by a backslash;
+  - a form that `#_` or `(comment ...)` discards, beyond the line with `#_`;
+  - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, Crystal,
+    Haskell and Blood, Ruby and Perl quote operators (`%q()`, `q{}`), shell
+    heredocs, YAML block text, C++ raw strings, D `q{}` strings and OCaml
+    `{id| |id}` strings.
 
 Most consequences are over-stripping (fail-closed), for example:
 
