@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is left out. The `nasca_spec_repo` MCP prompt ends with the same view when the
   workspace has verified operations, and takes a `budget` argument. The rules are
   modelled and proved in `formal/NascaProofs/Context.lean`.
+- The operation list of an exported bundle includes operations that a path item has
+  beside its `$ref` (issue #147).
 
 - Probe replay for ports (issue #142). `nasca port check-plan` rejects a probe plan
   that uses an operation, parameter, status or body missing from the port's

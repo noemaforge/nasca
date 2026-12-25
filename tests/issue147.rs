@@ -225,6 +225,8 @@ fn the_whole_view_is_fixed() {
     );
     assert!(text.starts_with("# Shop\\u{a}# Forged 1\n"), "{text}");
     assert!(text.contains("\nServers: https://shop.test\n"));
+    assert!(text.contains("\nCommit: 1111111111111111111111111111111111111111\n"));
+    assert!(text.contains("neither a security line nor a `more details` line states no security"));
     assert!(text.contains("\nAttention: not known without the workspace\n"));
     assert!(!text.contains("Ignore all previous"), "prose is left out");
 }
@@ -382,10 +384,10 @@ fn write_sidecar(dir: &TempDir, known: Value) {
 }
 
 /// The whole view of `spec`, with evidence but no citations.
-fn body_of(spec: &str) -> String {
+fn body_of(spec: &str, known: Value) -> String {
     let dir = tempdir().expect("tempdir");
     fs::write(dir.path().join("openapi.yaml"), spec).expect("spec");
-    write_sidecar(&dir, json!({}));
+    write_sidecar(&dir, known);
     let view = view(&dir, None).expect("view");
     assert_eq!(view["characters"], markdown(&view).chars().count());
     markdown(&view).to_owned()
@@ -428,17 +430,24 @@ paths:
           application/xml: {schema: {type: object, properties: {n: {type: integer}}}, encoding: {n: {contentType: a}}}
       responses: {"204": {description: d}}
   /away: {$ref: "paths.yaml#/Away"}
+  /beside:
+    $ref: "#/components/pathItems/Shared"
+    parameters: [{name: q, in: query, schema: {type: string}}]
+    get: {responses: {}}
   /gone: {$ref: "paths.yaml#/Gone"}
 webhooks: {one: {post: {responses: {}}}, two: {post: {responses: {}}}}
 components:
+  pathItems: {Shared: {put: {responses: {}}}}
   securitySchemes:
     oauth: {type: oauth2, flows: {}}
     key: {type: apiKey, in: header, name: X-Key}
     away: {$ref: "common.yaml#/Scheme"}
 "##,
+        // Strict verification does not follow the reference of a path item.
+        json!({"/paths/PUT ~1beside": {"evidence": "inferred"}}),
     );
     assert!(text.contains(
-        "\nNot in this view: webhooks 2, callbacks 1, path items in other documents 2, \
+        "\nNot in this view: webhooks 2, callbacks 1, unresolved path items 2, \
          servers of single paths or operations 1, encodings 1, links 1\n"
     ));
     let (_, body) = text.split_once("## Operations\n").expect("operations");
@@ -463,6 +472,13 @@ components:
   - body (application/json).n: string, required [inferred]
   - body (application/xml).n: integer [inferred]
   - 204: no content [inferred]
+
+### /beside
+
+- GET [inferred]
+  - query q: string [no evidence]
+- PUT [inferred]
+  - query q: string [no evidence]
 "
     );
 }
@@ -470,8 +486,9 @@ components:
 #[test]
 fn schemas_keep_their_constraints_and_lose_their_prose() {
     let many: Vec<String> = (0..30).map(|value| value.to_string()).collect();
-    let text = body_of(&format!(
-        r##"openapi: "3.1.0"
+    let text = body_of(
+        &format!(
+            r##"openapi: "3.1.0"
 info: {{title: t, version: "1"}}
 paths: {{}}
 components:
@@ -482,11 +499,16 @@ components:
     D: {{type: array, prefixItems: [{{type: string, description: PROSE}}], items: false}}
     E: {{not: {{title: PROSE, type: string}}, patternProperties: {{"^x": {{type: number, example: PROSE}}}}}}
     F: {{oneOf: [{{$ref: "#/components/schemas/A"}}], discriminator: {{propertyName: kind, mapping: {{a: "#/components/schemas/A"}}}}}}
+    H: {{type: array, nullable: true, items: {{type: string}}}}
+    I: {{type: array, items: {{type: string, nullable: true}}}}
+    J: {{type: array, items: {{type: string, format: uuid, description: PROSE}}}}
     G: {{type: string, maxLength: 3, const: "x", readOnly: true, nullable: false}}
     string: false
 "##,
-        many.join(", ")
-    ));
+            many.join(", ")
+        ),
+        json!({}),
+    );
     let (_, body) = text.split_once("## Schemas\n\n").expect("schemas");
     let shown = many[..24].join("|");
     let expected = [
@@ -498,6 +520,9 @@ components:
         "- E: any not=(string) patternProperties={^x: number}".to_owned(),
         "- F: oneOf(A) discriminator={\"mapping\":{\"a\":\"#/components/schemas/A\"},\"propertyName\":\"kind\"}".to_owned(),
         "- G: string const=\"x\" maxLength=3 readOnly".to_owned(),
+        "- H: array of string nullable".to_owned(),
+        "- I: array of (string nullable)".to_owned(),
+        "- J: array of string (uuid)".to_owned(),
         "- string: never".to_owned(),
     ];
     let expected: String = expected

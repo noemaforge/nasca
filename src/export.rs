@@ -449,6 +449,23 @@ pub(crate) struct ContractOperation<'a> {
     pub(crate) path_parameters: Option<&'a Value>,
 }
 
+/// A path item and the items that its `$ref` leads to in this document, in that
+/// order. OpenAPI 3.1 lets an item have members beside its `$ref`.
+pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<&'a Value> {
+    let mut layers = vec![item];
+    let mut last = item;
+    while let Some(next) = last
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| contract.pointer(reference.strip_prefix('#')?))
+        && !layers.iter().any(|layer| std::ptr::eq(*layer, next))
+    {
+        layers.push(next);
+        last = next;
+    }
+    layers
+}
+
 /// Every operation, including the static fallback extension.
 pub(crate) fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
     let mut operations = Vec::new();
@@ -458,16 +475,17 @@ pub(crate) fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>
         .into_iter()
         .flatten()
     {
-        let item = resolve_local_ref(contract, item, 0);
+        let layers = path_item_layers(contract, item);
+        let member = |key: &str| layers.iter().find_map(|layer| layer.get(key));
         for method in HTTP_METHODS {
-            if let Some(body) = item.get(method) {
+            if let Some(body) = member(method) {
                 let method = method.to_ascii_uppercase();
                 operations.push(ContractOperation {
                     pointer: route_pointer(&method, path),
                     method,
                     path: path.clone(),
                     body,
-                    path_parameters: item.get("parameters"),
+                    path_parameters: member("parameters"),
                 });
             }
         }

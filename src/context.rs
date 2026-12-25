@@ -21,7 +21,9 @@ use crate::core::context::{
     Block, Contract, Group, Line, citations, costs, markers, plan, smallest,
 };
 use crate::core::fingerprint::resolve_local_ref;
-use crate::export::{Bundle, ExportError, ExportSource, SourceMapEntry, contract_operations};
+use crate::export::{
+    Bundle, ExportError, ExportSource, SourceMapEntry, contract_operations, path_item_layers,
+};
 use crate::io::pointer::{append_token, schema_pointer, unescape_token};
 use crate::io::store::{TaskKind, TaskStatus};
 use crate::signing::printable;
@@ -480,7 +482,7 @@ impl Writer<'_> {
                 .and_then(Value::as_object)
                 .into_iter()
                 .flat_map(serde_json::Map::values)
-                .map(|item| resolve_local_ref(self.document, item, 0))
+                .map(|item| path_item_layers(self.document, item))
         };
         let operations = contract_operations(self.document);
         let mut encodings = 0;
@@ -509,12 +511,15 @@ impl Writer<'_> {
                     .sum(),
             ),
             (
-                "path items in other documents",
-                paths().filter(|item| unresolved(item).is_some()).count(),
+                "unresolved path items",
+                paths()
+                    .filter(|layers| layers.last().is_some_and(|item| unresolved(item).is_some()))
+                    .count(),
             ),
             (
                 "servers of single paths or operations",
                 paths()
+                    .flatten()
                     .chain(operations.iter().map(|operation| operation.body))
                     .map(|value| size(value.get("servers")))
                     .sum(),
@@ -895,6 +900,40 @@ fn content_text(object: &Value, listed: bool) -> Option<String> {
     (!media.is_empty()).then(|| media.join("; "))
 }
 
+/// [`type_text`] inside another type: in parentheses when it has more than a type
+/// name and a format, so that it is clear what the rest belongs to.
+fn nested_type_text(schema: &Value, listed: bool) -> String {
+    let text = type_text(schema, listed);
+    let plain = schema.as_object().is_none_or(|members| {
+        let parts = ["$ref", "type", "items", "properties"];
+        members.keys().all(|key| {
+            parts.contains(&key.as_str())
+                || key == "format"
+                || is_prose(key)
+                || (key == "required" && !text.contains(" requires "))
+        }) && !(members.contains_key("$ref")
+            && members.keys().any(|key| parts[1..].contains(&key.as_str())))
+    });
+    if plain { text } else { format!("({text})") }
+}
+
+/// Members of a schema that are free text, or say nothing about its values.
+fn is_prose(key: &str) -> bool {
+    key.starts_with("x-")
+        || matches!(
+            key,
+            "summary"
+                | "description"
+                | "title"
+                | "example"
+                | "examples"
+                | "externalDocs"
+                | "$comment"
+                | "$schema"
+                | "$id"
+        )
+}
+
 /// A schema on one line. With `listed`, its properties have lines of their own
 /// and are not repeated here.
 fn type_text(schema: &Value, listed: bool) -> String {
@@ -919,7 +958,7 @@ fn type_text(schema: &Value, listed: bool) -> String {
         if kind.is_empty() {
             kind.push_str("array");
         }
-        let _ = write!(kind, " of {}", type_text(items, listed));
+        let _ = write!(kind, " of {}", nested_type_text(items, listed));
     }
     let properties = members.get("properties").and_then(Value::as_object);
     if let Some(properties) = properties {
@@ -948,7 +987,7 @@ fn type_text(schema: &Value, listed: bool) -> String {
             kind,
             "{}with values {}",
             if kind.is_empty() { "" } else { " " },
-            type_text(&members["additionalProperties"], false)
+            nested_type_text(&members["additionalProperties"], false)
         );
     }
     if !kind.is_empty() {
@@ -984,10 +1023,7 @@ fn type_text(schema: &Value, listed: bool) -> String {
                     let _ = write!(text, " requires {}", names.join(" and "));
                 }
             }
-            // Prose.
-            "summary" | "description" | "title" | "example" | "examples" | "externalDocs"
-            | "$comment" | "$schema" | "$id" => {}
-            _ if key.starts_with("x-") => {}
+            _ if is_prose(key) => {}
             "additionalProperties" if value.is_object() => {}
             // Schemas, which can hold prose of their own.
             "not"
