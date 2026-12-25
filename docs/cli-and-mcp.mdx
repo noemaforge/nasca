@@ -499,12 +499,16 @@ only reported:
 | `1` | `nasca.lock` cannot be used, or `--locked` was given and there is none. |
 
 The highest of `5`, `4` and `3` wins, and every difference is listed. A lock
-failure takes precedence over the command's own exit code. With `--json` the
+failure takes precedence over the command's own exit code, also when the command
+fails with an error. With `--json` the
 report has a `lock` member. When SARIF goes to stdout, a failure is printed to
 stderr; lock failures have no SARIF results.
 
 - **Use `--locked` in CI.** Without it, deleting `nasca.lock` turns the check off.
-- `sha256` is the hash of the file. `content_sha256` leaves out the sidecar's
+- A path in the lockfile is as you gave it. If it is a link, the check follows the
+  link, so pointing it at another file is drift.
+- `sha256` is the hash of the file's bytes, line endings included. If Git converts
+  line endings on checkout, add `openapi.yaml -text` to `.gitattributes`. `content_sha256` leaves out the sidecar's
   `provenance` (time, commit and Nasca version), which changes each time the
   contract is assembled. So assembling an unchanged contract is not drift, and an
   edit to `provenance` alone is not noticed. It is the SHA-256 of the remaining
@@ -550,7 +554,8 @@ only for `accepted`:
 
 A key id is `ed25519:` and the first 16 digits of the SHA-256 of the public key.
 Nasca computes it, so the key file does not state it. A key listed twice is an
-error.
+error, and so is a key file inside the bundle: keys that arrive with a bundle say
+nothing about it.
 
 **Rotation.** Add the new key to `nasca-keys.toml`, sign with it, and remove the
 old key when no bundle signed with it is in use.
@@ -567,7 +572,9 @@ that the signer did not make, is refused.
 
 - A stolen signing key, or an attacker who can change the consumer's trusted keys.
 - An older bundle, or one for another repository, by the same signer: it is
-  genuine. Compare the printed repository and commit with what you expect.
+  genuine. Compare the printed commit with what you expect. Bundles exported from
+  a workspace also record the repository name; port briefs and `--spec` exports do
+  not.
 - The time between checking and use. Check the copy that you use.
 - Whether the contract is right. The signature says who exported it.
 

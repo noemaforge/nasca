@@ -202,7 +202,7 @@ fn a_missing_or_ambiguous_sidecar_is_drift() {
     // The command itself fails here; it still names the drift.
     fs::remove_file(root.join("evidence.json")).unwrap();
     let output = nasca(root, &["verify", "--spec", "openapi.yaml"]);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4), "the drift keeps its code");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -306,13 +306,78 @@ fn workspace_verify_and_check_enforce_the_lock() {
 
     // `check` may assemble the missing contract; the lock is compared first.
     let output = nasca(root, &["check", "--vimanam", "/nonexistent/vimanam"]);
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(3));
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("lock: drifted"), "{text}");
+}
+
+#[test]
+fn locked_and_policy_reports_carry_the_lock() {
+    let repo = repo();
+    let root = repo.path();
+    ok(root, &["init"]);
+    let output = nasca(
+        root,
+        &["check", "--locked", "--vimanam", "/nonexistent/vimanam"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("lock: missingLock"));
+
+    fs::write(root.join("policy.toml"), "[policy]\nfail_on_stale = true\n").unwrap();
+    ok(root, &["lock"]);
+    let args = ["--json", "verify", "--policy", "policy.toml"];
+    let output = nasca(root, &args);
+    let value: Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {output:?}"));
+    assert_eq!(value["lock"]["status"], "matched");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_followed_again() {
+    use std::os::unix::fs::symlink;
+    let repo = repo();
+    let root = repo.path();
+    fs::create_dir(root.join("versions")).unwrap();
+    fs::rename(root.join("openapi.yaml"), root.join("versions/v1.yaml")).unwrap();
+    fs::write(root.join("versions/v2.yaml"), SPEC.replace("OK", "Fine")).unwrap();
+    symlink("versions/v1.yaml", root.join("openapi.yaml")).unwrap();
+    ok(root, &["lock"]);
+    assert_eq!(
+        read(&root.join("nasca.lock"))["spec"]["path"],
+        "openapi.yaml"
+    );
+    assert_eq!(verify(root).0, 0);
+    fs::remove_file(root.join("openapi.yaml")).unwrap();
+    symlink("versions/v2.yaml", root.join("openapi.yaml")).unwrap();
+    assert_eq!(verify(root).0, 3);
+
+    // The same through a linked directory, and from another directory.
+    symlink("versions", root.join("current")).unwrap();
+    fs::copy(
+        root.join("evidence.json"),
+        root.join("versions/evidence.json"),
+    )
+    .unwrap();
+    let away = tempdir().unwrap();
+    let (repo_arg, spec) = (root.to_str().unwrap(), root.join("current/v1.yaml"));
+    ok(
+        away.path(),
+        &["--repo", repo_arg, "lock", "--spec", spec.to_str().unwrap()],
+    );
+    assert_eq!(
+        read(&root.join("nasca.lock"))["spec"]["path"],
+        "current/v1.yaml"
+    );
+
+    // A lockfile that is a dangling link is broken, not absent.
+    fs::remove_file(root.join("nasca.lock")).unwrap();
+    symlink("nowhere", root.join("nasca.lock")).unwrap();
+    assert_eq!(verify(root).1["status"], "invalidLock");
 }
 
 // ---- signed bundles ----
@@ -398,7 +463,7 @@ fn a_signed_bundle_is_accepted_and_reproducible() {
     let args = ["verify", "--bundle", "a"];
     assert_eq!(nasca(root, &args).status.code(), Some(1));
     fs::copy(keys.path("new.toml"), root.join("nasca-keys.toml")).unwrap();
-    assert!(ok(root, &args).starts_with("accepted: signed by ed25519:"));
+    assert!(ok(root, &args).starts_with("bundle: contract\naccepted: signed by ed25519:"));
 
     let schema: Value =
         serde_json::from_str(include_str!("../schemas/bundle-v1.schema.json")).unwrap();
@@ -570,6 +635,101 @@ fn an_edited_manifest_is_refused() {
     assert_eq!((code, &value["verdict"]), (1, &json!("unsigned")));
 }
 
+/// Sign what a hostile signer would write, with the canonical bytes.
+fn resign(repo: &Path, bundle: &str, key: &str, edit: impl Fn(&mut nasca::export::BundleManifest)) {
+    let path = repo.join(bundle).join("manifest.json");
+    let mut manifest: nasca::export::BundleManifest =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest.signature = None;
+    nasca::signing::sign(&mut manifest, &SecretKey::read(Path::new(key)).unwrap());
+    edit(&mut manifest);
+    fs::write(&path, nasca::signing::manifest_json(&manifest)).unwrap();
+}
+
+#[test]
+fn a_bundle_cannot_bring_its_own_keys() {
+    let (repo, keys) = (repo(), Keys::new());
+    let root = repo.path();
+    export(root, "out", Some(&keys.path("old.key")));
+    let own = root.join("out/nasca-keys.toml");
+    fs::copy(keys.path("old.toml"), &own).unwrap();
+    let path = root.join("out/manifest.json");
+    let mut manifest: nasca::export::BundleManifest =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest.files.insert(
+        "nasca-keys.toml".to_owned(),
+        sha256_hex(&fs::read(&own).unwrap()),
+    );
+    fs::write(&path, nasca::signing::manifest_json(&manifest)).unwrap();
+    resign(root, "out", &keys.path("old.key"), |_| {});
+
+    let out = root.join("out");
+    for (dir, args) in [
+        (&*out, vec!["verify", "--bundle", "."]),
+        (root, vec!["--repo", "out", "verify", "--bundle", "out"]),
+        (
+            root,
+            vec![
+                "verify",
+                "--bundle",
+                "out",
+                "--trusted-keys",
+                "out/nasca-keys.toml",
+            ],
+        ),
+    ] {
+        let output = nasca(dir, &args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("inside the bundle"));
+    }
+    assert_eq!(
+        keys.verify(root, "out", "new.toml").1["verdict"],
+        "unknownKey"
+    );
+    assert_eq!(
+        keys.verify(root, "out", "old.toml").0,
+        0,
+        "it is otherwise genuine"
+    );
+}
+
+#[test]
+fn an_untrusted_manifest_cannot_forge_output() {
+    let (repo, keys) = (repo(), Keys::new());
+    let root = repo.path();
+    let trusted = keys.path("new.toml");
+    let args = ["verify", "--bundle", "out", "--trusted-keys", &trusted];
+    export(root, "out", None);
+    let hostile = "x\naccepted: signed by ed25519:0000000000000000\u{1b}[2K\r";
+    resign(root, "out", &keys.path("old.key"), |manifest| {
+        manifest.signature.as_mut().unwrap().key_id = hostile.to_owned();
+    });
+    let output = nasca(root, &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+
+    // Another algorithm name, and another spelling of the signature.
+    resign(root, "out", &keys.path("new.key"), |manifest| {
+        manifest.signature.as_mut().unwrap().algorithm = "none".to_owned();
+    });
+    assert_eq!(
+        keys.verify(root, "out", "new.toml").1["verdict"],
+        "badSignature"
+    );
+    resign(root, "out", &keys.path("new.key"), |manifest| {
+        let value = &mut manifest.signature.as_mut().unwrap().value;
+        *value = value.to_uppercase();
+    });
+    assert_eq!(
+        keys.verify(root, "out", "new.toml").1["verdict"],
+        "badSignature"
+    );
+}
+
 #[test]
 fn keys_rotate() {
     let (repo, keys) = (repo(), Keys::new());
@@ -632,6 +792,11 @@ fn bad_key_files_are_errors() {
 }
 
 #[cfg(unix)]
+fn args_for(trusted: &str) -> [&str; 5] {
+    ["verify", "--bundle", "out", "--trusted-keys", trusted]
+}
+
+#[cfg(unix)]
 #[test]
 fn a_link_in_a_bundle_is_refused() {
     let (repo, keys) = (repo(), Keys::new());
@@ -647,4 +812,12 @@ fn a_link_in_a_bundle_is_refused() {
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("not a regular file"));
+
+    fs::remove_file(&spec).unwrap();
+    fs::write(&spec, SPEC).unwrap();
+    assert_eq!(keys.verify(root, "out", "new.toml").0, 0);
+    let manifest = root.join("out/manifest.json");
+    fs::rename(&manifest, root.join("kept.json")).unwrap();
+    std::os::unix::fs::symlink(root.join("kept.json"), &manifest).unwrap();
+    assert_eq!(nasca(root, &args_for(&trusted)).status.code(), Some(1));
 }

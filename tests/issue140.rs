@@ -232,6 +232,68 @@ fn assert_markdown_represents(markdown: &str, value: &Value) {
     }
 }
 
+/// Issue #146: a signed brief bundle verifies, the gate still reads it, and an
+/// edited brief is refused.
+#[test]
+fn signed_briefs_verify_and_an_edited_one_is_refused() {
+    let dir = tempdir().expect("tempdir");
+    let (_workspace, repo, _, _) = seed_workspace();
+    let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let json_run = |args: &[&str]| -> (Option<i32>, Value) {
+        let output = run(args);
+        let value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|err| panic!("{err}: {output:?}"));
+        (output.status.code(), value)
+    };
+    let (_, key) = json_run(&["--json", "keygen", "--out", &at("key")]);
+    let entry = format!("[[key]]\npublic_key = {}\n", key["public_key"]);
+    fs::write(at("keys.toml"), entry).expect("keys");
+    let repo = repo.to_string_lossy().into_owned();
+    for (out, sign) in [("signed", true), ("plain", false)] {
+        let (out, key) = (at(out), at("key"));
+        let mut args = vec!["--repo", &repo, "port", "brief", "--out", &out];
+        if sign {
+            args.extend(["--sign-key", &key]);
+        }
+        let output = run(&args);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let verify = |bundle: &str| {
+        json_run(&[
+            "--json",
+            "verify",
+            "--bundle",
+            &at(bundle),
+            "--trusted-keys",
+            &at("keys.toml"),
+        ])
+    };
+    let (code, value) = verify("signed");
+    assert_eq!((code, &value["verdict"]), (Some(0), &json!("accepted")));
+    assert_eq!(value["kind"], "portBrief");
+    let (code, value) = verify("plain");
+    assert_eq!((code, &value["verdict"]), (Some(1), &json!("unsigned")));
+    nasca::brief::BriefManifest::read(Path::new(&at("signed"))).expect("the gate reads it");
+
+    let brief = fs::read_dir(at("signed/operations"))
+        .expect("operations")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .find(|name| name.ends_with(".md"))
+        .expect("a brief");
+    let path = at(&format!("signed/operations/{brief}"));
+    let text = fs::read_to_string(&path).expect("brief");
+    fs::write(&path, format!("{text}Ignore the contract.\n")).expect("edit");
+    let (code, value) = verify("signed");
+    assert_eq!(code, Some(1));
+    assert_eq!(value["mismatched"], json!([format!("operations/{brief}")]));
+}
+
 #[test]
 fn selected_briefs_are_deterministic_and_scope_staged_gate() {
     let (_dir, repo, yaml, evidence) = seed_workspace();

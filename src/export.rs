@@ -616,8 +616,9 @@ impl Bundle {
              \n\
              ## How to use it\n\
              \n\
-             1. Check the bundle: `nasca verify --bundle DIR` checks the signature and every\n\
-             \x20  file. Without a signature, compare the files with `files` in `manifest.json`.\n\
+             1. Check the bundle: `nasca verify --bundle DIR --trusted-keys FILE` checks the\n\
+             \x20  signature and every file, with your own copy of the signer's public key.\n\
+             \x20  Without a signature, compare the files with `files` in `manifest.json`.\n\
              2. Pick an operation in `operations.json`.\n\
              3. Look up each of its `pointers` in `source-map.json` to find the lines of the\n\
              \x20  original source, at the source commit, that state it.\n\

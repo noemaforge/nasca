@@ -149,11 +149,29 @@ impl fmt::Display for SigningError {
             Self::Key { path, message } => ("key file", path, message),
             Self::Bundle { path, message } => ("bundle", path, message),
         };
-        write!(f, "{what} {}: {message}", path.display())
+        write!(
+            f,
+            "{what} {}: {message}",
+            printable(&path.display().to_string())
+        )
     }
 }
 
 impl std::error::Error for SigningError {}
+
+/// Text from a bundle or lockfile with control and direction characters
+/// escaped, so that it cannot rewrite the lines around it.
+pub(crate) fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                c.escape_unicode().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
 
 /// A signing key. Its file holds the 32-byte seed in hexadecimal.
 pub struct SecretKey(SigningKey);
@@ -224,6 +242,12 @@ impl SecretKey {
 /// The id of a key: the start of the SHA-256 of its public key.
 fn key_id(key: &VerifyingKey) -> String {
     format!("{ALGORITHM}:{}", &sha256_hex(key.as_bytes())[..16])
+}
+
+fn is_key_id(text: &str) -> bool {
+    text.strip_prefix(ALGORITHM)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .is_some_and(|digits| from_hex::<8>(digits).is_some())
 }
 
 #[derive(Deserialize)]
@@ -300,13 +324,14 @@ impl BundleReport {
     #[must_use]
     pub fn render(&self) -> String {
         let key = self.key_id.as_deref().unwrap_or("");
-        let mut out = match self.verdict {
+        let mut out = format!("bundle: {}\n", self.kind);
+        out.push_str(&match self.verdict {
             "accepted" => format!("accepted: signed by {key}\n"),
             "unsigned" => "refused: the manifest is not signed\n".to_owned(),
             "unknownKey" => format!("refused: {key} is not a trusted key\n"),
             "badSignature" => format!("refused: the signature of {key} does not verify\n"),
             _ => format!("refused: the files are not the ones {key} signed\n"),
-        };
+        });
         for (label, files) in [
             ("changed or missing", &self.mismatched),
             ("extra", &self.extra),
@@ -317,7 +342,7 @@ impl BundleReport {
         }
         for (label, value) in [("repository", &self.repo), ("commit", &self.commit)] {
             if let Some(value) = value {
-                out.push_str(&format!("{label}: {value}\n"));
+                out.push_str(&format!("{label}: {}\n", printable(value)));
             }
         }
         out
@@ -328,10 +353,24 @@ impl BundleReport {
 ///
 /// # Errors
 ///
-/// [`SigningError`] when the keys or the manifest cannot be read. A bundle that
-/// is not trusted is a report, not an error.
+/// [`SigningError`] when the keys or the manifest cannot be read, or the keys
+/// are part of the bundle. A bundle that is not trusted is a report, not an
+/// error.
 pub fn verify_bundle(dir: &Path, trusted_keys: &Path) -> Result<BundleReport, SigningError> {
     let trusted = read_trusted(trusted_keys)?;
+    // Keys that arrive with a bundle say nothing about it.
+    let resolve = |path: &Path| {
+        fs::canonicalize(path).map_err(|err| SigningError::Bundle {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })
+    };
+    if resolve(trusted_keys)?.starts_with(resolve(dir)?) {
+        return Err(SigningError::Key {
+            path: trusted_keys.to_path_buf(),
+            message: "it is inside the bundle; use your own copy of the trusted keys".to_owned(),
+        });
+    }
     let path = dir.join(MANIFEST_FILENAME);
     let error = |message: String| SigningError::Bundle {
         path: path.clone(),
@@ -361,7 +400,7 @@ fn verify<M: SignedManifest>(
 ) -> Result<BundleReport, SigningError> {
     let error = |message: String| SigningError::Bundle {
         path: path.to_path_buf(),
-        message,
+        message: printable(&message),
     };
     let mut manifest: M = serde_json::from_str(text).map_err(|err| error(err.to_string()))?;
     // The signature covers what was parsed, so the file must hold nothing else:
@@ -370,6 +409,11 @@ fn verify<M: SignedManifest>(
         return Err(error(
             "not in the form Nasca writes; it was edited, or written by a newer version".to_owned(),
         ));
+    }
+    if let Some(signature) = manifest.signature_mut()
+        && !is_key_id(&signature.key_id)
+    {
+        return Err(error(format!("{:?} is not a key id", signature.key_id)));
     }
     let body = Body {
         files: manifest.files_mut().clone(),
@@ -469,7 +513,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Exactly `N` bytes of lowercase hexadecimal, so a value has one spelling.
-fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.as_bytes();
     if digits.len() != 2 * N
         || !digits

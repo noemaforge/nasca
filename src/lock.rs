@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +19,7 @@ use crate::core::lock::{
 };
 use crate::io::sha256::sha256_hex;
 use crate::io::strict_json;
+use crate::signing::{from_hex, printable};
 use crate::standalone::load_sidecar;
 
 /// Name of the lockfile, at the repository root.
@@ -90,6 +91,11 @@ impl LockFile {
         for path in [&lock.spec.path, &lock.evidence.path] {
             if !is_repository_path(path) {
                 return Err(format!("{path:?} is not a path inside the repository"));
+            }
+        }
+        for digest in [&lock.spec.sha256, &lock.evidence.content_sha256] {
+            if from_hex::<32>(digest).is_none() {
+                return Err(format!("{digest:?} is not a SHA-256"));
             }
         }
         Ok(lock)
@@ -283,7 +289,7 @@ pub fn check(repo: &Path, required: bool) -> Option<LockReport> {
                 LockState::Present(lock)
             }
             Err(message) => {
-                problem = Some(message);
+                problem = Some(printable(&message));
                 LockState::Invalid
             }
         },
@@ -416,27 +422,36 @@ fn read_evidence(path: &Path) -> Result<(String, Option<String>), String> {
 fn is_repository_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':'])
+        && printable(path) == path
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// The path of an existing file from the repository root.
+/// The path of an existing file from the repository root, as given. A link in
+/// it stays in the lockfile, so the check follows the link again.
 fn repository_path(repo: &Path, path: &Path) -> Result<String, String> {
     let resolve = |path: &Path| fs::canonicalize(path).map_err(|err| err.to_string());
+    let outside = || "the file is outside the repository".to_owned();
     let root = resolve(repo)?;
-    let resolved = resolve(path)?;
-    let relative = resolved
-        .strip_prefix(&root)
-        .map_err(|_| "the file is outside the repository".to_owned())?;
+    if !resolve(path)?.starts_with(&root) {
+        return Err(outside());
+    }
+    let full = std::path::absolute(path).map_err(|err| err.to_string())?;
+    let above = full
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| resolve(ancestor).is_ok_and(|resolved| resolved == root))
+        .ok_or_else(outside)?;
+    let relative = full.strip_prefix(above).map_err(|_| outside())?;
     let mut parts = Vec::new();
     for component in relative.components() {
-        match component {
-            Component::Normal(part) => {
-                parts.push(part.to_str().ok_or("the path is not valid UTF-8")?);
-            }
-            _ => return Err("the path is not a plain file path".to_owned()),
-        }
+        parts.push(
+            component
+                .as_os_str()
+                .to_str()
+                .ok_or("the path is not valid UTF-8")?,
+        );
     }
     let relative = parts.join("/");
     if is_repository_path(&relative) {

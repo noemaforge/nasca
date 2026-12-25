@@ -653,7 +653,7 @@ pub struct VerifyArgs {
     #[arg(
         long = "bundle",
         value_name = "DIR",
-        conflicts_with_all = ["policy", "spec", "locked", "sarif"]
+        conflicts_with_all = ["policy", "baseline", "spec", "evidence", "strict", "locked", "sarif"]
     )]
     pub bundle: Option<PathBuf>,
 
@@ -2527,7 +2527,6 @@ fn read_fragment_input(file: &Path) -> Result<String, CliError> {
     Ok(payload)
 }
 
-/// Write pretty JSON plus a newline to stdout.
 fn signing_cli_error(err: crate::signing::SigningError) -> CliError {
     CliError::new(err.code(), err.to_string())
 }
@@ -2559,6 +2558,7 @@ fn with_lock(
         Err(mut err) => {
             if lock.exit_code != 0 {
                 err.message = format!("{}\n{}", err.message, lock.render().trim_end());
+                err.exit_code = lock.combined_exit(err.exit_code);
             }
             Err(err)
         }
@@ -2721,6 +2721,7 @@ fn run_check_command(
     Ok(0)
 }
 
+/// Write pretty JSON plus a newline to stdout.
 fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
     let rendered = serde_json::to_string_pretty(value)?;
     write_stdout(&format!("{rendered}\n"))
