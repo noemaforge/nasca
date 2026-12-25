@@ -155,6 +155,26 @@ fn markdown_says_whether_citations_were_checked() {
     assert!(run(&["--port-source", source.to_str().unwrap()]).contains("0 stale citation(s)"));
 }
 
+/// A brief manifest for `GET /nodes/{id}` of the original.
+fn write_brief(out: &Path) {
+    let original = fs::read(fixture("axum").join("openapi.yaml")).expect("original spec");
+    let manifest = json!({
+        "brief_version": 1,
+        "fingerprint_version": 1,
+        "nasca_version": "test",
+        "commit": "fixture",
+        "spec_sha256": nasca::io::sha256::sha256_hex(&original),
+        "operations": [{
+            "method": "GET",
+            "path": "/nodes/{id}",
+            "operation_id": "getNode",
+            "slug": "get-node",
+            "pointer": "/paths/GET ~1nodes~1{id}"
+        }]
+    });
+    fs::write(out.join("manifest.json"), manifest.to_string()).expect("manifest");
+}
+
 #[test]
 fn a_brief_scope_limits_the_evidence_that_is_required() {
     let mut evidence = read_json(&fixture("fastapi").join("evidence.json"));
@@ -172,26 +192,136 @@ fn a_brief_scope_limits_the_evidence_that_is_required() {
     assert_eq!(output.status.code(), Some(PORT_EXIT_EVIDENCE_MISSING));
 
     let briefs = tempdir().expect("tempdir");
-    let out = briefs.path().join("briefs");
-    fs::create_dir(&out).expect("briefs dir");
-    let original = fs::read(fixture("axum").join("openapi.yaml")).expect("original spec");
-    let manifest = json!({
-        "brief_version": 1,
-        "fingerprint_version": 1,
-        "nasca_version": "test",
-        "commit": "fixture",
-        "spec_sha256": nasca::io::sha256::sha256_hex(&original),
-        "operations": [{
-            "method": "GET",
-            "path": "/nodes/{id}",
-            "operation_id": "getNode",
-            "slug": "get-node",
-            "pointer": "/paths/GET ~1nodes~1{id}"
-        }]
-    });
-    fs::write(out.join("manifest.json"), manifest.to_string()).expect("manifest");
+    let out = briefs.path();
+    write_brief(out);
     let (output, report) = gate(port.path(), &["--briefs", out.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0), "{report}");
+}
+
+/// The FastAPI sidecar with every citation replaced.
+fn cited_as(citation: &Value) -> Value {
+    let mut evidence = read_json(&fixture("fastapi").join("evidence.json"));
+    for entry in evidence["elements"].as_object_mut().unwrap().values_mut() {
+        entry["citation"] = citation.clone();
+    }
+    evidence
+}
+
+#[test]
+fn malformed_citations_fail_with_or_without_the_port_source() {
+    let source = fixture("fastapi");
+    let source = source.to_str().unwrap();
+    for citation in [
+        json!({"file": "", "start_line": 0, "end_line": 0}),
+        json!({"file": "/etc/hosts", "start_line": 1, "end_line": 1}),
+        json!({"file": "main.py", "start_line": 1, "end_line": 900}),
+        json!({"file": "main.py", "start_line": 5, "end_line": 4}),
+        json!({"file": "main.py", "start_line": 1}),
+        json!("main.py:1"),
+    ] {
+        let port = port_with(&cited_as(&citation));
+        for flags in [&[][..], &["--port-source", source][..]] {
+            let (output, report) = gate(port.path(), flags);
+            assert_eq!(
+                output.status.code(),
+                Some(PORT_EXIT_EVIDENCE_MISSING),
+                "{citation} {flags:?}: {report}"
+            );
+            assert!(report["port_gate"]["evidence_uncovered"].as_u64().unwrap() > 0);
+            let detail = report["changes"][0]["detail"].as_str().unwrap();
+            assert!(detail.contains("citation"), "{detail}");
+        }
+        let (relaxed, report) = gate(port.path(), &["--skip-evidence"]);
+        assert_eq!(relaxed.status.code(), Some(0), "{report}");
+    }
+}
+
+#[test]
+fn a_malformed_document_fails_with_or_without_the_port_source() {
+    let source = fixture("fastapi");
+    let source = source.to_str().unwrap();
+    let whole = read_json(&fixture("fastapi").join("evidence.json"));
+    let mut cases = Vec::new();
+    for field in ["$schema", "format_version", "openapi"] {
+        let mut evidence = whole.clone();
+        evidence.as_object_mut().unwrap().remove(field);
+        cases.push(evidence);
+    }
+    for (field, value) in [
+        ("format_version", json!("2.0")),
+        ("extra", json!(1)),
+        ("provenance", json!({"commit": "nope"})),
+    ] {
+        let mut evidence = whole.clone();
+        evidence[field] = value;
+        cases.push(evidence);
+    }
+    // An entry that is not about a contract element.
+    let mut evidence = whole.clone();
+    evidence["elements"]["not-a-pointer"] = json!({"evidence": "cited"});
+    cases.push(evidence);
+    for evidence in cases {
+        let port = port_with(&evidence);
+        for flags in [&[][..], &["--port-source", source][..]] {
+            let (output, report) = gate(port.path(), flags);
+            assert_eq!(
+                output.status.code(),
+                Some(PORT_EXIT_EVIDENCE_MISSING),
+                "{flags:?}: {report}"
+            );
+            assert_eq!(report["port_gate"]["evidence_malformed"], 1);
+            assert_eq!(report["port_gate"]["evidence_uncovered"], 0);
+            assert_eq!(count_kind(&report, "evidence_malformed"), 1, "{report}");
+        }
+        let (relaxed, report) = gate(port.path(), &["--skip-evidence"]);
+        assert_eq!(relaxed.status.code(), Some(0), "{report}");
+    }
+}
+
+#[test]
+fn a_brief_scope_ignores_malformed_entries_outside_it() {
+    let briefs = tempdir().expect("tempdir");
+    let briefs = briefs.path();
+    write_brief(briefs);
+    let flags = ["--briefs", briefs.to_str().unwrap()];
+    let bad = json!({"file": "", "start_line": 0, "end_line": 0});
+    for (pointer, code) in [
+        ("/paths/POST ~1nodes", 0),
+        ("/paths/GET ~1nodes~1{id}", PORT_EXIT_EVIDENCE_MISSING),
+    ] {
+        let mut evidence = read_json(&fixture("fastapi").join("evidence.json"));
+        evidence["elements"][pointer]["citation"] = bad.clone();
+        let port = port_with(&evidence);
+        let (output, report) = gate(port.path(), &flags);
+        assert_eq!(output.status.code(), Some(code), "{pointer}: {report}");
+        let (output, _) = gate(port.path(), &[]);
+        assert_eq!(output.status.code(), Some(PORT_EXIT_EVIDENCE_MISSING));
+    }
+}
+
+#[test]
+fn an_identical_sidecar_is_a_warning() {
+    let identical = |report: &Value| {
+        report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|warning| warning.as_str().unwrap().contains("are identical"))
+    };
+    // A copied sidecar verifies against the source that it was made for.
+    let port = tempdir().expect("tempdir");
+    for (side, file) in [("fastapi", "openapi.yaml"), ("axum", "evidence.json")] {
+        fs::copy(fixture(side).join(file), port.path().join(file)).expect("copy");
+    }
+    let original = fixture("axum");
+    let flags = ["--port-source", original.to_str().unwrap()];
+    let (output, report) = gate(port.path(), &flags);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+    assert!(identical(&report), "{report}");
+
+    let (output, report) = gate(&fixture("fastapi"), &[]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!identical(&report), "{report}");
 }
 
 #[test]

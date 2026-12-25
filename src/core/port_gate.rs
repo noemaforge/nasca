@@ -299,6 +299,10 @@ pub struct PortEvidence<T> {
     /// Elements whose citation failed against the port's source, or `None`
     /// when no source was given and citations were not checked.
     pub stale: Option<Vec<T>>,
+    /// Structural problems of the sidecar that are not about a required
+    /// element: a missing or wrong document field, or another malformed entry
+    /// in scope. A malformed entry for a required element does not cover it.
+    pub malformed: Vec<T>,
 }
 
 /// Contract elements the sidecar does not support, in contract order.
@@ -314,7 +318,8 @@ pub fn uncovered<T: Ord + Clone>(evidence: &PortEvidence<T>) -> Vec<T> {
 }
 
 /// Whether the port's evidence fails to support its contract: no sidecar, an
-/// unsupported element, or a checked citation that no longer verifies.
+/// unsupported element, a checked citation that no longer verifies, or a
+/// structural problem.
 #[must_use]
 pub fn evidence_gap<T: Ord + Clone>(evidence: &PortEvidence<T>) -> bool {
     !evidence.present
@@ -323,6 +328,7 @@ pub fn evidence_gap<T: Ord + Clone>(evidence: &PortEvidence<T>) -> bool {
             .stale
             .as_ref()
             .is_some_and(|stale| !stale.is_empty())
+        || !evidence.malformed.is_empty()
 }
 
 /// The port gate over the original's evidence presence and the port's

@@ -758,6 +758,7 @@ fingerprint diff (`engine: "nasca"`) in both git and plain-files modes.
 | Any structural fingerprint delta (added / missing / changed) | **fail** (`PORT-DRIFT` / `PORT-ADDED` / `PORT-MISSING`) | `--allow-added` permits added, `--allow-missing` permits missing; changed always fails |
 | Missing `evidence.json` on either side | **fail** (`EVIDENCE-MISSING`) | `--skip-evidence` downgrades to a loud warning |
 | Port contract element with no admissible, cited entry in the port's `evidence.json` | **fail** (`EVIDENCE-MISSING`, kind `evidence_uncovered`) | `--skip-evidence` |
+| Malformed `evidence.json` on the port's side: a wrong or missing document field, or an invalid entry that is not about a required element (one that is makes the element `evidence_uncovered`) | **fail** (`EVIDENCE-MISSING`, kind `evidence_malformed`) | `--skip-evidence` |
 | Port citation that no longer verifies; checked only with `--port-source` | **fail** (`EVIDENCE-MISSING`, kind `evidence_stale`) | `--skip-evidence` |
 | Fingerprint version skew between sides | **fail** (`FINGERPRINT-SKEW`) | `--accept-fingerprint-skew FROM:TO` warns + best-effort |
 | Prose delta (`summary`, `description`, `example`/`examples`, `externalDocs`, `tags`, `title`, `$schema`, `$id`, `$comment`) | ignored | - |
@@ -808,7 +809,7 @@ fingerprint-level records (each with a `grade`: `PORT-DRIFT`, `PORT-ADDED`,
 MCP paging over `changes` mirrors the same shape. The report also carries
 `profile: "port"` and `port_gate { passed, exit_code, added, missing, changed,
 allowed_added, allowed_missing, evidence_missing, evidence_uncovered,
-evidence_stale?, skip_evidence,
+evidence_stale?, evidence_malformed, skip_evidence,
 fingerprint_skew, accepted_skew?, from_fingerprint?, to_fingerprint?,
 failure_class?, briefs?, scope_operations?, out_of_scope_operations }`.
 

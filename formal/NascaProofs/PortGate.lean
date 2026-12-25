@@ -154,6 +154,10 @@ structure PortEvidence where
   /-- Elements whose citation failed against the port's source, or `none`
   when no source was given and citations were not checked. -/
   stale : Option (List Nat)
+  /-- Structural problems of the sidecar that are not about a required
+  element: a missing or wrong document field, or another malformed entry in
+  scope. A malformed entry for a required element does not cover it. -/
+  malformed : List Nat
   deriving DecidableEq, Repr
 
 /-- Contract elements the sidecar does not support. -/
@@ -166,7 +170,8 @@ def staleElements (evidence : PortEvidence) : List Nat :=
 
 /-- Whether the port's evidence fails to support its contract. -/
 def evidenceGap (evidence : PortEvidence) : Bool :=
-  !evidence.present || !(uncovered evidence).isEmpty || !(staleElements evidence).isEmpty
+  !evidence.present || !(uncovered evidence).isEmpty ||
+    !(staleElements evidence).isEmpty || !evidence.malformed.isEmpty
 
 /-- The port gate over the original's evidence presence and the port's
 evidence content. -/
@@ -352,12 +357,12 @@ theorem skew_fails_by_default (flags : Flags) (doc : Fingerprint)
 /-! ## The port's evidence must support its contract (issue #186) -/
 
 /-- There is no gap exactly when the sidecar exists, supports every required
-element, and no checked citation is stale. -/
+element, no checked citation is stale, and the sidecar is well formed. -/
 theorem evidenceGap_eq_false_iff (evidence : PortEvidence) :
     evidenceGap evidence = false ↔
       evidence.present = true ∧
         (∀ element ∈ evidence.required, element ∈ evidence.covered) ∧
-        staleElements evidence = [] := by
+        staleElements evidence = [] ∧ evidence.malformed = [] := by
   simp [evidenceGap, uncovered, List.filter_eq_nil_iff, and_assoc]
 
 /-- With no relaxation flags the gate passes exactly when both sidecars exist,
@@ -390,9 +395,9 @@ theorem evidence_gap_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
 evidence cannot pass on an `evidence.json` that supports nothing. -/
 theorem empty_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
     (originalPresent present : Bool) (element : Nat) (rest : List Nat)
-    (stale : Option (List Nat)) (hskip : flags.skipEvidence = false) :
+    (stale : Option (List Nat)) (malformed : List Nat) (hskip : flags.skipEvidence = false) :
     portGatePass flags fromDoc toDoc originalPresent
-      ⟨present, element :: rest, [], stale⟩ = false := by
+      ⟨present, element :: rest, [], stale, malformed⟩ = false := by
   apply evidence_gap_fails _ _ _ _ _ hskip
   simp [evidenceGap, uncovered]
 
@@ -400,11 +405,20 @@ theorem empty_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
 citation fails the gate even if every element has an entry. -/
 theorem stale_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
     (originalPresent present : Bool) (required covered : List Nat) (element : Nat)
-    (rest : List Nat) (hskip : flags.skipEvidence = false) :
+    (rest malformed : List Nat) (hskip : flags.skipEvidence = false) :
     portGatePass flags fromDoc toDoc originalPresent
-      ⟨present, required, covered, some (element :: rest)⟩ = false := by
+      ⟨present, required, covered, some (element :: rest), malformed⟩ = false := by
   apply evidence_gap_fails _ _ _ _ _ hskip
   simp [evidenceGap, staleElements]
+
+/-- A sidecar with a structural problem fails the gate whether or not the
+port's source was given. -/
+theorem malformed_evidence_fails (flags : Flags) (fromDoc toDoc : Fingerprint)
+    (originalPresent : Bool) (evidence : PortEvidence)
+    (hskip : flags.skipEvidence = false) (hbad : evidence.malformed ≠ []) :
+    portGatePass flags fromDoc toDoc originalPresent evidence = false := by
+  apply evidence_gap_fails _ _ _ _ _ hskip
+  simp [evidenceGap, hbad]
 
 /-- Checking the port's source can only make the gate stricter. -/
 theorem source_check_only_tightens (flags : Flags) (fromDoc toDoc : Fingerprint)

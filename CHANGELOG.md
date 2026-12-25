@@ -43,11 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The port gate now checks that the port's `evidence.json` supports its
   contract, not only that the file exists (issue #186). An element in scope with
   no admissible, cited entry is an `EVIDENCE-MISSING` record and fails with exit
-  4, so `{}` and an empty sidecar no longer pass. The new `--port-source DIR`
+  4, so `{}` and an empty sidecar no longer pass. Neither does a malformed one,
+  such as a citation without a file. The new `--port-source DIR`
   (Action input `port-source`) also verifies the port's citations against its
   source, which catches a sidecar copied from the original; without it the
-  report says that citations were not checked. `port_gate` gains
-  `evidence_uncovered` and `evidence_stale`. **A port that adds an endpoint
+  report says that citations were not checked. Two identical sidecars are
+  reported as a warning. `port_gate` gains `evidence_uncovered`,
+  `evidence_malformed` and `evidence_stale`. **A port that adds an endpoint
   without evidence now exits 4 instead of 3**, by the existing class priority;
   both records are still reported.
 - Files in languages without a dedicated lexer are no longer read as Python

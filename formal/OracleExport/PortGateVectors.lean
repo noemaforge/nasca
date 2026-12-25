@@ -184,14 +184,16 @@ def portEvidenceJson (evidence : PortEvidence) : Json :=
     ("covered", toJson evidence.covered),
     ("stale", match evidence.stale with
       | none => Json.null
-      | some elements => toJson elements)
+      | some elements => toJson elements),
+    ("malformed", toJson evidence.malformed)
   ]
 
 def portEvidenceSamples : List PortEvidence :=
   [false, true].flatMap fun present =>
     [([], []), ([1, 2, 3], []), ([1, 2, 3], [2]), ([1, 2, 3], [3, 2, 1, 9]), ([], [4])].flatMap
       fun (required, covered) =>
-        [none, some [], some [2]].map fun stale => ⟨present, required, covered, stale⟩
+        [none, some [], some [2]].flatMap fun stale =>
+          [[], [7]].map fun malformed => ⟨present, required, covered, stale, malformed⟩
 
 def vectors : Vectors := {
   model := "PortGate"

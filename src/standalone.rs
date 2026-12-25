@@ -361,7 +361,7 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
         missing_evidence: Vec::new(),
         orphan_evidence: Vec::new(),
         observed_resets: Vec::new(),
-        evidence_errors: parsed.errors.clone(),
+        evidence_errors: parsed.all_errors(),
         exit_code: 0,
     };
 
@@ -594,10 +594,41 @@ struct ParsedEvidence {
     /// failed structural validation (so coverage does not report them as
     /// missing on top of their validation error).
     present: BTreeSet<String>,
+    /// Problems of the document itself.
     errors: Vec<String>,
+    /// Problems of each malformed entry.
+    malformed: BTreeMap<String, Vec<String>>,
     /// A root-level problem means nothing else in the document can be
     /// trusted; element-level problems are reported and the rest kept.
     fatal: bool,
+}
+
+impl ParsedEvidence {
+    fn all_errors(&self) -> Vec<String> {
+        self.errors
+            .iter()
+            .chain(self.malformed.values().flatten())
+            .cloned()
+            .collect()
+    }
+}
+
+/// The structural problems of a sidecar, which need no source to find.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SidecarProblems {
+    /// Problems of the document itself.
+    pub(crate) document: Vec<String>,
+    /// Problems of each malformed entry, by its key.
+    pub(crate) entries: BTreeMap<String, Vec<String>>,
+}
+
+/// Check a sidecar against the rules of the published schema.
+pub(crate) fn sidecar_problems(value: &serde_json::Value) -> SidecarProblems {
+    let parsed = validate_evidence(value);
+    SidecarProblems {
+        document: parsed.errors,
+        entries: parsed.malformed,
+    }
 }
 
 fn parse_evidence(bytes: &[u8], path: &Path) -> Result<ParsedEvidence, StandaloneError> {
@@ -624,13 +655,14 @@ pub(crate) fn load_sidecar(
     path: &Path,
 ) -> Result<Result<Sidecar, Vec<String>>, StandaloneError> {
     let parsed = parse_evidence(bytes, path)?;
-    Ok(if parsed.errors.is_empty() {
+    let errors = parsed.all_errors();
+    Ok(if errors.is_empty() {
         Ok(Sidecar {
             provenance: parsed.provenance,
             elements: parsed.elements,
         })
     } else {
-        Err(parsed.errors)
+        Err(errors)
     })
 }
 
@@ -640,6 +672,7 @@ fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
         elements: BTreeMap::new(),
         present: BTreeSet::new(),
         errors: Vec::new(),
+        malformed: BTreeMap::new(),
         fatal: false,
     };
     let Some(root) = value.as_object() else {
@@ -724,7 +757,9 @@ fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
                     Ok(element) => {
                         parsed.elements.insert(pointer.clone(), element);
                     }
-                    Err(errors) => parsed.errors.extend(errors),
+                    Err(errors) => {
+                        parsed.malformed.insert(pointer.clone(), errors);
+                    }
                 }
             }
         }
@@ -1926,26 +1961,21 @@ x-static-fallback:
         let parsed = validate_evidence(&value);
         assert!(!parsed.fatal);
         assert!(parsed.elements.is_empty());
+        let errors = parsed.all_errors();
         assert!(
-            parsed.errors.iter().any(|error| error.contains("cap")),
+            errors.iter().any(|error| error.contains("cap")),
             "{:?}",
-            parsed.errors
+            errors
         );
         assert!(
-            parsed
-                .errors
-                .iter()
-                .any(|error| error.contains("not a canonical")),
+            errors.iter().any(|error| error.contains("not a canonical")),
             "{:?}",
-            parsed.errors
+            errors
         );
         assert!(
-            parsed
-                .errors
-                .iter()
-                .any(|error| error.contains("observed:0")),
+            errors.iter().any(|error| error.contains("observed:0")),
             "{:?}",
-            parsed.errors
+            errors
         );
     }
 

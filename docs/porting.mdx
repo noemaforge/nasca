@@ -145,6 +145,7 @@ That unscoped check compares all three operations and passes with zero flags.
 | --- | --- |
 | `evidence.json` exists on both sides | always |
 | Every structural element of the port's contract in scope has an entry with an admissible grade and a citation | always |
+| `evidence.json` is well formed: its required fields, grades, file paths and line ranges are valid | always |
 | Each of those citations still verifies in the port's source | only with `--port-source DIR` (plain-files mode) |
 
 A failed check is an `EVIDENCE-MISSING` record and exit `4`. An empty
@@ -161,8 +162,13 @@ nasca changes --profile port \
 Without `--port-source`, the report says `citations not checked against source`,
 and `port_gate.evidence_stale` is absent from the JSON.
 
+If the two `evidence.json` files are identical, the report has a warning. It does
+not change the exit code. A copied sidecar also passes when `--port-source` names
+the original's source, so check that the option names the port's.
+
 The gate does not check the entries in the original's sidecar, evidence for
 summaries and descriptions, or how the running port behaves. Under `--briefs` it
+ignores malformed entries for elements outside the scope, and
 also skips security scheme declarations, which belong to no single operation.
 The integration tests mutate the FastAPI side to remove a field, add an
 endpoint, and change the UUID format; each fails with its corresponding
@@ -237,7 +243,7 @@ is machine-stable:
 | `1` | Runtime or I/O error; no conformance verdict was completed. |
 | `2` | CLI usage or argument-validation error (clap and pre-run port-gate argument checks; `--json` combined with `--sarif -` is an `invalid_arguments` error that exits `1`, not `2`). |
 | `3` | Structural drift: a changed delta, or an added/missing delta not explicitly allowed. |
-| `4` | Missing `evidence.json`, or port elements it does not support, without `--skip-evidence`. |
+| `4` | Missing `evidence.json`, a malformed one, or port elements it does not support, without `--skip-evidence`. |
 | `5` | Fingerprint version skew without a matching acceptance pair. |
 
 When several failure classes occur together, priority is **skew (`5`) > missing

@@ -75,7 +75,7 @@ use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_t
 use crate::io::sha256::sha256_hex;
 use crate::io::store::backup_workspace_read_only;
 use crate::io::vimanam::{VimanamOptions, detect_diff, diff_json};
-use crate::standalone::{StandaloneOptions, contract_evidence};
+use crate::standalone::{SidecarProblems, StandaloneOptions, contract_evidence, sidecar_problems};
 
 /// Default newer revision for `nasca changes` (`HEAD`).
 pub const DEFAULT_TO_REF: &str = "HEAD";
@@ -866,6 +866,10 @@ pub struct PortGateSummary {
     /// source was given and citations were not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_stale: Option<usize>,
+    /// Structural problems of the port's sidecar that are not about a
+    /// required element.
+    #[serde(default)]
+    pub evidence_malformed: usize,
     /// Whether `--skip-evidence` was set.
     pub skip_evidence: bool,
     /// Whether fingerprint versions differed between sides.
@@ -1030,22 +1034,19 @@ impl ChangeReport {
                 gate.missing,
                 gate.changed
             );
-            match gate.evidence_stale {
-                Some(stale) => {
-                    let _ = writeln!(
-                        out,
-                        "\n**Port evidence:** {} unsupported element(s) · {stale} stale citation(s)",
-                        gate.evidence_uncovered
-                    );
-                }
-                None => {
-                    let _ = writeln!(
-                        out,
-                        "\n**Port evidence:** {} unsupported element(s) · citations not checked against source",
-                        gate.evidence_uncovered
-                    );
-                }
-            }
+            let citations = gate.evidence_stale.map_or_else(
+                || "citations not checked against source".to_owned(),
+                |stale| format!("{stale} stale citation(s)"),
+            );
+            let malformed = match gate.evidence_malformed {
+                0 => String::new(),
+                count => format!(" · {count} structural problem(s)"),
+            };
+            let _ = writeln!(
+                out,
+                "\n**Port evidence:** {} unsupported element(s) · {citations}{malformed}",
+                gate.evidence_uncovered
+            );
         }
         for warning in &self.warnings {
             let _ = writeln!(out, "\n> warning: {warning}");
@@ -1329,14 +1330,23 @@ fn run_plain(options: &ChangesOptions) -> Result<ChangeReport, ChangesError> {
 #[allow(clippy::too_many_arguments)]
 fn compare_loaded(
     options: &ChangesOptions,
-    from_side: LoadedSide,
-    to_side: LoadedSide,
+    mut from_side: LoadedSide,
+    mut to_side: LoadedSide,
     from_info: RevisionInfo,
     to_info: RevisionInfo,
     mode: ReportMode,
     spec_path: Option<String>,
     warnings: Vec<String>,
 ) -> Result<ChangeReport, ChangesError> {
+    // The port gate reports the port's malformed entries itself.
+    let port = options.profile == ChangeProfile::Port;
+    let unreadable = [
+        from_side.evidence_unreadable.take(),
+        to_side.evidence_unreadable.take().filter(|_| !port),
+    ];
+    if let Some(err) = unreadable.into_iter().flatten().next() {
+        return Err(err);
+    }
     match options.profile {
         ChangeProfile::Standard => build_standard_report(
             options, from_side, to_side, from_info, to_info, mode, spec_path, warnings,
@@ -1633,7 +1643,7 @@ fn build_port_report(
     .flatten()
     .collect::<Vec<_>>();
     let sidecar_missing = !missing_sides.is_empty();
-    let (port_evidence, stale_details) =
+    let (port_evidence, evidence_details) =
         load_port_evidence(options, &to_side, evidence_scope.as_ref())?;
     // A missing sidecar is one record, not one per element.
     let uncovered_elements = if port_evidence.present {
@@ -1671,10 +1681,23 @@ fn build_port_report(
         }
     }
 
+    if let (Some(original), Some(port)) = (
+        &from_side.info.evidence_sha256,
+        &to_side.info.evidence_sha256,
+    ) && original == port
+    {
+        warnings.push(format!(
+            "{} and {} are identical; a port's evidence should cite the port's own source, so check \
+             that it was not copied and that --port-source does not name the original",
+            from_side.evidence_path_label, to_side.evidence_path_label
+        ));
+    }
+
     let stale_count = port_evidence.stale.as_ref().map(Vec::len);
-    if !uncovered_elements.is_empty() || stale_count.is_some_and(|count| count > 0) {
+    let malformed_count = port_evidence.malformed.len();
+    if port_evidence.present && evidence_gap(&port_evidence) {
         let problem = format!(
-            "{} does not support the port's contract: {} element(s) without evidence, {} stale citation(s)",
+            "{} does not support the port's contract: {} element(s) without evidence, {} stale citation(s), {malformed_count} structural problem(s)",
             to_side.evidence_path_label,
             uncovered_elements.len(),
             stale_count.unwrap_or(0)
@@ -1685,22 +1708,32 @@ fn build_port_report(
             format!("port gate fails: {problem} (pass --skip-evidence to downgrade to a warning)")
         });
     }
-    let gaps = uncovered_elements
-        .iter()
-        .map(|pointer| {
-            (
-                "evidence_uncovered",
-                pointer,
-                "the port's evidence.json has no admissible, cited entry for this element"
-                    .to_owned(),
-            )
-        })
-        .chain(
-            stale_details
-                .iter()
-                .map(|(pointer, detail)| ("evidence_stale", pointer, detail.clone())),
-        );
-    for (kind, pointer, detail) in gaps {
+    let gaps = [
+        (
+            "evidence_uncovered",
+            uncovered_elements.as_slice(),
+            "the port's evidence.json has no admissible, cited entry for this element",
+        ),
+        (
+            "evidence_stale",
+            port_evidence.stale.as_deref().unwrap_or_default(),
+            "the citation does not verify against the port's source",
+        ),
+        (
+            "evidence_malformed",
+            port_evidence.malformed.as_slice(),
+            "the port's evidence.json is malformed",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(kind, pointers, reason)| {
+        pointers.iter().map(move |pointer| (kind, pointer, reason))
+    });
+    for (kind, pointer, reason) in gaps {
+        let detail = evidence_details
+            .get(pointer)
+            .cloned()
+            .unwrap_or_else(|| reason.to_owned());
         let mut change = Change::new(kind, Severity::Review, pointer.clone())
             .with_grade(PortGrade::EvidenceMissing)
             .with_detail(detail);
@@ -1776,6 +1809,7 @@ fn build_port_report(
         evidence_missing,
         evidence_uncovered: uncovered_elements.len(),
         evidence_stale: stale_count,
+        evidence_malformed: malformed_count,
         skip_evidence: flags.skip_evidence,
         fingerprint_skew,
         accepted_skew,
@@ -1839,8 +1873,11 @@ fn in_evidence_scope(scope: Option<&BTreeSet<String>>, pointer: &str) -> bool {
     scope.contains(root)
 }
 
+/// Record name for problems of the sidecar document itself.
+const EVIDENCE_DOCUMENT: &str = "/evidence";
+
 /// What the port's sidecar says about its contract, plus the reason for each
-/// stale citation when `--port-source` was given.
+/// malformed entry and, when `--port-source` was given, stale citation.
 fn load_port_evidence(
     options: &ChangesOptions,
     port: &LoadedSide,
@@ -1850,24 +1887,53 @@ fn load_port_evidence(
         source: port.evidence_path_label.clone(),
         message: err.to_string(),
     })?;
+    let problems = &port.evidence_problems;
     let mut contract = contract_evidence(&spec, |pointer| {
         port.evidence
             .get(pointer)
+            .filter(|_| !problems.entries.contains_key(pointer))
             .map(|element| (element.evidence.as_str(), element.citation.is_some()))
     });
     contract
         .required
         .retain(|pointer| in_evidence_scope(scope, pointer));
+    let required: BTreeSet<&String> = contract.required.iter().collect();
+    let mut details = BTreeMap::new();
+    let mut malformed = Vec::new();
+    if !problems.document.is_empty() {
+        malformed.push(EVIDENCE_DOCUMENT.to_owned());
+        details.insert(
+            EVIDENCE_DOCUMENT.to_owned(),
+            format!("invalid evidence.json: {}", problems.document.join("; ")),
+        );
+    }
+    for (pointer, errors) in &problems.entries {
+        if !in_evidence_scope(scope, pointer) {
+            continue;
+        }
+        // A required element with a malformed entry is reported as uncovered.
+        if !required.contains(pointer) {
+            malformed.push(pointer.clone());
+        }
+        details.insert(
+            pointer.clone(),
+            format!("invalid evidence.json entry: {}", errors.join("; ")),
+        );
+    }
     let mut evidence = PortEvidence {
         present: port.evidence_present,
         required: contract.required,
         covered: contract.covered,
         stale: None,
+        malformed,
     };
-    let mut details = BTreeMap::new();
-    if let (Some(source), Some(spec_b), true) =
-        (&options.port_source, &options.spec_b, port.evidence_present)
-    {
+    // Source checks of a sidecar with document problems may not have run.
+    if let (Some(source), Some(spec_b), true, true) = (
+        &options.port_source,
+        &options.spec_b,
+        port.evidence_present,
+        problems.document.is_empty(),
+    ) {
         let report = crate::standalone::run(&StandaloneOptions {
             spec: spec_b.clone(),
             evidence: PathBuf::from(&port.evidence_path_label),
@@ -1879,6 +1945,7 @@ fn load_port_evidence(
             message: err.to_string(),
         })?;
         let covered: BTreeSet<&String> = evidence.covered.iter().collect();
+        let mut stale_pointers = BTreeSet::new();
         for stale in report.stale {
             // Unsupported elements are already reported as uncovered, and
             // prose is outside the gate.
@@ -1887,19 +1954,11 @@ fn load_port_evidence(
                     || stale.reason.clone(),
                     |detail| format!("{}: {detail}", stale.reason),
                 );
-                details.insert(stale.pointer, detail);
+                details.insert(stale.pointer.clone(), detail);
+                stale_pointers.insert(stale.pointer);
             }
         }
-        if !report.evidence_errors.is_empty() {
-            details.insert(
-                "/evidence".to_owned(),
-                format!(
-                    "invalid evidence.json: {}",
-                    report.evidence_errors.join("; ")
-                ),
-            );
-        }
-        evidence.stale = Some(details.keys().cloned().collect());
+        evidence.stale = Some(stale_pointers.into_iter().collect());
     }
     Ok((evidence, details))
 }
@@ -2158,6 +2217,11 @@ impl Drop for TempDir {
 struct LoadedSide {
     spec: Value,
     evidence: BTreeMap<String, EvidenceElement>,
+    /// Structural problems of the sidecar.
+    evidence_problems: SidecarProblems,
+    /// Why some entries could not be read, if any. Only the port profile
+    /// goes on without them, and only on the port's side.
+    evidence_unreadable: Option<ChangesError>,
     evidence_present: bool,
     evidence_path_label: String,
     fingerprint: Option<FingerprintDocument>,
@@ -2194,7 +2258,7 @@ fn load_plain_side(
         Path::to_path_buf,
     );
     let evidence_label = evidence_path.to_string_lossy().into_owned();
-    let (evidence, evidence_present, evidence_sha256) = match fs::read(&evidence_path) {
+    let (sidecar, evidence_present, evidence_sha256) = match fs::read(&evidence_path) {
         Ok(bytes) => (
             parse_evidence(&bytes, &evidence_label)?,
             true,
@@ -2205,7 +2269,7 @@ fn load_plain_side(
                 "{} does not exist; changes will have no evidence on this side",
                 evidence_path.display()
             ));
-            (BTreeMap::new(), false, None)
+            (LoadedEvidence::default(), false, None)
         }
         Err(err) => {
             return Err(ChangesError::FileIo {
@@ -2246,12 +2310,14 @@ fn load_plain_side(
             paths: view.paths,
             operations: view.operations.len(),
             schemas: view.schemas.len(),
-            evidence_elements: evidence.len(),
+            evidence_elements: sidecar.elements.len(),
             stale_dropped: 0,
             requeued_tasks: 0,
         },
         spec,
-        evidence,
+        evidence: sidecar.elements,
+        evidence_problems: sidecar.problems,
+        evidence_unreadable: sidecar.unreadable,
         evidence_present,
         evidence_path_label: evidence_label,
         fingerprint,
@@ -2385,7 +2451,7 @@ fn load_committed_side(
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(EVIDENCE_FILENAME);
-    let (evidence, evidence_present) = match read_blob(repo, commit, &evidence_path)? {
+    let (sidecar, evidence_present) = match read_blob(repo, commit, &evidence_path)? {
         Some(bytes) => (
             parse_evidence(&bytes, &format!("{label}:{}", evidence_path.display()))?,
             true,
@@ -2395,7 +2461,7 @@ fn load_committed_side(
                 "{} does not exist at {label}; changes will have no evidence on this side",
                 evidence_path.display()
             ));
-            (BTreeMap::new(), false)
+            (LoadedEvidence::default(), false)
         }
     };
     let fingerprint = if load_fingerprint {
@@ -2427,12 +2493,14 @@ fn load_committed_side(
             paths: view.paths,
             operations: view.operations.len(),
             schemas: view.schemas.len(),
-            evidence_elements: evidence.len(),
+            evidence_elements: sidecar.elements.len(),
             stale_dropped: 0,
             requeued_tasks: 0,
         },
         spec,
-        evidence,
+        evidence: sidecar.elements,
+        evidence_problems: sidecar.problems,
+        evidence_unreadable: sidecar.unreadable,
         evidence_present,
         evidence_path_label: evidence_path.to_string_lossy().into_owned(),
         fingerprint,
@@ -2488,7 +2556,7 @@ fn load_assembled_side(
         assembled.yaml.as_bytes(),
         &format!("{reference}:assembled openapi.yaml"),
     )?;
-    let evidence = parse_evidence(
+    let sidecar = parse_evidence(
         assembled.evidence_json.as_bytes(),
         &format!("{reference}:assembled evidence.json"),
     )?;
@@ -2507,12 +2575,14 @@ fn load_assembled_side(
             paths: view.paths,
             operations: view.operations.len(),
             schemas: view.schemas.len(),
-            evidence_elements: evidence.len(),
+            evidence_elements: sidecar.elements.len(),
             stale_dropped: assembled.stale.len(),
             requeued_tasks: assembled.requeue_task_ids.len(),
         },
         spec,
-        evidence,
+        evidence: sidecar.elements,
+        evidence_problems: sidecar.problems,
+        evidence_unreadable: sidecar.unreadable,
         evidence_present: true,
         evidence_path_label: "assembled evidence.json".to_owned(),
         fingerprint: None,
@@ -2554,22 +2624,42 @@ pub struct EvidenceElement {
     pub citation: Option<EvidenceCitation>,
 }
 
-#[derive(Debug, Deserialize)]
-struct EvidenceDocument {
-    #[serde(default)]
+/// A sidecar as read, with everything that is wrong with its structure.
+#[derive(Debug, Default)]
+struct LoadedEvidence {
     elements: BTreeMap<String, EvidenceElement>,
+    problems: SidecarProblems,
+    unreadable: Option<ChangesError>,
 }
 
-fn parse_evidence(
-    bytes: &[u8],
-    source: &str,
-) -> Result<BTreeMap<String, EvidenceElement>, ChangesError> {
-    let document: EvidenceDocument =
-        serde_json::from_slice(bytes).map_err(|err| ChangesError::Evidence {
-            source: source.to_owned(),
-            message: err.to_string(),
-        })?;
-    Ok(document.elements)
+fn parse_evidence(bytes: &[u8], source: &str) -> Result<LoadedEvidence, ChangesError> {
+    let error = |message: String| ChangesError::Evidence {
+        source: source.to_owned(),
+        message,
+    };
+    let value: Value = serde_json::from_slice(bytes).map_err(|err| error(err.to_string()))?;
+    let mut loaded = LoadedEvidence {
+        problems: sidecar_problems(&value),
+        ..LoadedEvidence::default()
+    };
+    let mut unreadable = |message: String| {
+        loaded.unreadable.get_or_insert_with(|| error(message));
+    };
+    match value.get("elements") {
+        Some(Value::Object(elements)) => {
+            for (pointer, entry) in elements {
+                match EvidenceElement::deserialize(entry) {
+                    Ok(element) => {
+                        loaded.elements.insert(pointer.clone(), element);
+                    }
+                    Err(err) => unreadable(format!("elements[{pointer:?}]: {err}")),
+                }
+            }
+        }
+        None if value.is_object() => {}
+        _ => unreadable("root and elements must be objects".to_owned()),
+    }
+    Ok(loaded)
 }
 
 /// Look up the evidence element for `pointer`: exact, then after stripping

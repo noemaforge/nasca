@@ -57,6 +57,7 @@
     "allowed_missing": false,
     "evidence_missing": false,
     "evidence_uncovered": 0,
+    "evidence_malformed": 0,
     "skip_evidence": false,
     "fingerprint_skew": false,
     "from_fingerprint": 1,

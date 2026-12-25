@@ -986,6 +986,10 @@ mod tests {
                 "PortEvidence.covered",
             ),
             stale: (!stale.is_null()).then(|| parse_u64_list(stale, "PortEvidence.stale")),
+            malformed: parse_u64_list(
+                get(object, "malformed", "PortEvidence"),
+                "PortEvidence.malformed",
+            ),
         }
     }
 
@@ -2918,7 +2922,7 @@ mod tests {
     #[test]
     fn replays_port_gate_oracle_vectors() {
         let (functions, cases) = replay_model("PortGate", PORT_GATE_JSON);
-        assert_eq!((functions, cases), (10, 413));
+        assert_eq!((functions, cases), (10, 713));
     }
 
     #[test]
@@ -2958,7 +2962,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_79_function_entries_and_11196_cases() {
+    fn oracle_files_contain_all_79_function_entries_and_11496_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2967,7 +2971,7 @@ mod tests {
             ("Probe", PROBE_JSON, 5, 734),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
-            ("PortGate", PORT_GATE_JSON, 10, 413),
+            ("PortGate", PORT_GATE_JSON, 10, 713),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 2187),
@@ -2988,6 +2992,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 79);
-        assert_eq!(total_cases, 11196);
+        assert_eq!(total_cases, 11496);
     }
 }

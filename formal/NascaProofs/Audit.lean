@@ -177,6 +177,7 @@ import NascaProofs.ProbeReplay
 #print axioms Nasca.PortGate.evidence_gap_fails
 #print axioms Nasca.PortGate.empty_evidence_fails
 #print axioms Nasca.PortGate.stale_evidence_fails
+#print axioms Nasca.PortGate.malformed_evidence_fails
 #print axioms Nasca.PortGate.source_check_only_tightens
 
 #print axioms Nasca.RepoScope.fromGit_toGit

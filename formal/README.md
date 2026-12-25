@@ -81,7 +81,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(302 in total), including all supporting lemmas, and
+(303 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -164,8 +164,8 @@ audit or uses an axiom outside Lean's standard set.
 | --- | --- |
 | `zero_flag_pass_iff_fingerprints_equal` | With no relaxation flags and evidence present, the port gate passes exactly when the two fingerprints are equal. |
 | `port_gate_pass_iff` | With no relaxation flags the gate passes exactly when both sidecars exist, the port's evidence has no gap, and the fingerprints are equal. |
-| `evidenceGap_eq_false_iff` | There is no gap exactly when the port's sidecar exists, supports every required element, and has no stale checked citation. |
-| `evidence_gap_fails`, `empty_evidence_fails`, `stale_evidence_fails` | Without `--skip-evidence`, any gap fails the gate whatever the other flags allow: an empty sidecar for a non-empty contract, or one stale citation (issue #186). |
+| `evidenceGap_eq_false_iff` | There is no gap exactly when the port's sidecar exists, is well formed, supports every required element, and has no stale checked citation. |
+| `evidence_gap_fails`, `empty_evidence_fails`, `stale_evidence_fails`, `malformed_evidence_fails` | Without `--skip-evidence`, any gap fails the gate whatever the other flags allow: an empty sidecar for a non-empty contract, one stale citation, or one structural problem, which needs no source to find (issue #186). |
 | `source_check_only_tightens` | Checking citations against the port's source never turns a failing gate into a passing one. |
 | `rename_needs_both_flags` | A rename (remove+add pair) passes only under both `--allow-added` and `--allow-missing`. |
 | `every_delta_classified` | Conservation: every fingerprint delta is classified exactly once, so delta count equals added + missing + changed. |
