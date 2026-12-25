@@ -21,6 +21,7 @@ pub mod changes;
 pub mod citations;
 pub mod cli;
 pub mod completeness;
+pub mod context;
 pub mod core;
 pub use crate::core::fingerprint;
 pub mod demo;

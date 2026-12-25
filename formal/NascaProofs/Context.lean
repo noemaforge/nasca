@@ -590,7 +590,7 @@ theorem items_lines (contract : Contract) (group : Group) :
     rw [hdetails (by simp), hschemas (by simp) (by simp), linesOf_map_mk]
     simp [ownLines]
 
-/-- So the number of lines a group has is the number the markers count. -/
+/-- So the shown and hidden lines of a group add up to the lines it has. -/
 theorem group_counted (contract : Contract) (group : Group) :
     inGroup group (items contract) = (ownLines contract group).length := by
   rw [← linesOf_length, items_lines]

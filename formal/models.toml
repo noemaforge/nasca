@@ -187,3 +187,13 @@ read_digest = "v1:sha256:689a019c54bfbda494ee8ca859ec3dd5427305d84c63234b34d4146
 rust = [
   "src/core/bundle_trust.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Context.lean"
+read_against = "000000000000"
+read_digest = "v1:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+# The text of the lines and markers, and the order of the schemas
+# (`src/context.rs`), are outside the model.
+rust = [
+  "src/core/context.rs",
+]

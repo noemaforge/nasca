@@ -79,6 +79,10 @@ agent that trusts a brief otherwise has no way to tell that it was edited. See
 [`nasca verify --bundle`](./cli-and-mcp.mdx) for keys and for what a signature does
 not protect.
 
+To put the whole contract in an agent's context, print the compact view with
+inline citations instead: `nasca export --format agent --budget 20000`. It counts
+whatever does not fit.
+
 ## 2. Port and self-test
 
 Implement `getNode` in the target language without changing `getNode`, `Node`,

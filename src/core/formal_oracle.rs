@@ -27,6 +27,7 @@ mod tests {
         ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, claim_status,
         first_symbol_hit, summarize, symbol_scan_eligible,
     };
+    use crate::core::context::{self, Block, Contract, Group, Line};
     use crate::core::discovery::{
         Candidate, DiscoveredRoute, DiscoverySource, GateStatus, Method, RouteKey, Transport,
         insert_sorted, lookup_route, merge_candidates, merge_discovered, pick, source_grade,
@@ -85,6 +86,7 @@ mod tests {
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
     const LOCK_JSON: &str = include_str!("../../formal/oracle/Lock.json");
     const BUNDLE_TRUST_JSON: &str = include_str!("../../formal/oracle/BundleTrust.json");
+    const CONTEXT_JSON: &str = include_str!("../../formal/oracle/Context.json");
 
     fn parse_lock_version(value: &Value) -> u32 {
         u32::try_from(expect_u64(value, "Lock version")).expect("Lock version")
@@ -1608,6 +1610,82 @@ mod tests {
         })
     }
 
+    fn parse_usize(value: &Value, what: &str) -> usize {
+        usize::try_from(expect_u64(value, what)).expect("number fits")
+    }
+
+    fn parse_group(value: &Value) -> Group {
+        if let Some(name) = value.as_str() {
+            return match name {
+                "schemas" => Group::Schemas,
+                "flags" => Group::Flags,
+                other => panic!("unknown group {other}"),
+            };
+        }
+        let parts = expect_array(value, "Group");
+        let index = parse_usize(&parts[1], "group index");
+        match expect_str(&parts[0], "group name") {
+            "details" => Group::Details(index),
+            "fields" => Group::Fields(index),
+            other => panic!("unknown group {other}"),
+        }
+    }
+
+    fn encode_group(group: Group) -> Value {
+        match group {
+            Group::Details(index) => json!(["details", index]),
+            Group::Schemas => json!("schemas"),
+            Group::Fields(index) => json!(["fields", index]),
+            Group::Flags => json!("flags"),
+        }
+    }
+
+    /// The marker cost of the vectors (`markerCost` in `ContextVectors.lean`).
+    fn oracle_marker_cost(group: Group, number: usize) -> usize {
+        let base = match group {
+            Group::Details(_) => 2,
+            Group::Schemas => 4,
+            Group::Fields(_) => 1,
+            Group::Flags => 3,
+        };
+        base + number * number % 5
+    }
+
+    fn parse_line(value: &Value) -> Line<u64> {
+        let object = expect_object(value, "Line");
+        Line {
+            cost: parse_usize(get(object, "cost", "Line"), "cost"),
+            pointer: get(object, "pointer", "Line").as_u64(),
+        }
+    }
+
+    fn parse_context(value: &Value) -> Contract<u64> {
+        let object = expect_object(value, "Contract");
+        let blocks = |key: &str| {
+            parse_vec(get(object, key, "Contract"), key, |block| {
+                let block = expect_object(block, "Block");
+                Block {
+                    head: parse_line(get(block, "head", "Block")),
+                    lines: parse_vec(get(block, "lines", "Block"), "lines", parse_line),
+                }
+            })
+        };
+        Contract {
+            base: parse_usize(get(object, "base", "Contract"), "base"),
+            operations: blocks("operations"),
+            schemas: blocks("schemas"),
+            flags: parse_vec(get(object, "flags", "Contract"), "flags", parse_line),
+        }
+    }
+
+    fn parse_context_count(value: &Value) -> (Contract<u64>, usize) {
+        let object = expect_object(value, "view input");
+        (
+            parse_context(get(object, "contract", "view input")),
+            parse_usize(get(object, "count", "view input"), "count"),
+        )
+    }
+
     // ---------------------------------------------------------------------
     // Generic replay harness
     // ---------------------------------------------------------------------
@@ -2825,6 +2903,127 @@ mod tests {
                 ),
 
                 // BundleTrust
+                ("Context", "items") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_context,
+                    |contract| {
+                        context::items(&contract)
+                            .into_iter()
+                            .map(|item| (item.group, item.line.clone()))
+                            .collect::<Vec<_>>()
+                    },
+                    |value| {
+                        parse_vec(value, "items", |item| {
+                            let item = expect_object(item, "Item");
+                            (
+                                parse_group(get(item, "group", "Item")),
+                                parse_line(get(item, "line", "Item")),
+                            )
+                        })
+                    },
+                    |items| {
+                        items
+                            .iter()
+                            .map(|(group, line)| {
+                                json!({
+                                    "group": encode_group(*group),
+                                    "line": {"cost": line.cost, "pointer": line.pointer},
+                                })
+                            })
+                            .collect()
+                    },
+                ),
+                ("Context", "markers") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_context_count,
+                    |(contract, count)| context::markers(&contract, count),
+                    |value| {
+                        parse_vec(value, "markers", |marker| {
+                            let marker = expect_array(marker, "marker");
+                            (parse_group(&marker[0]), parse_usize(&marker[1], "number"))
+                        })
+                        .into_iter()
+                        .collect()
+                    },
+                    |markers| {
+                        markers
+                            .iter()
+                            .map(|(group, number)| json!([encode_group(*group), number]))
+                            .collect()
+                    },
+                ),
+                ("Context", "cost") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_context_count,
+                    |(contract, count)| context::costs(&contract, oracle_marker_cost)[count],
+                    |value| parse_usize(value, "cost"),
+                    |cost| json!(cost),
+                ),
+                ("Context", "plan") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "plan input");
+                        (
+                            parse_context(get(object, "contract", "plan input")),
+                            parse_usize(get(object, "budget", "plan input"), "budget"),
+                        )
+                    },
+                    |(contract, budget)| {
+                        context::plan(&context::costs(&contract, oracle_marker_cost), budget)
+                    },
+                    |value| (!value.is_null()).then(|| parse_usize(value, "plan")),
+                    |count| json!(count),
+                ),
+                ("Context", "smallest") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_context,
+                    |contract| context::smallest(&context::costs(&contract, oracle_marker_cost)),
+                    |value| parse_usize(value, "smallest"),
+                    |budget| json!(budget),
+                ),
+                ("Context", "citations") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "citations input");
+                        let entries = parse_vec(
+                            get(object, "entries", "citations input"),
+                            "entries",
+                            |entry| {
+                                let entry = expect_object(entry, "Entry");
+                                Entry {
+                                    pointer: expect_u64(get(entry, "pointer", "Entry"), "pointer"),
+                                    grade: expect_u64(get(entry, "grade", "Entry"), "grade"),
+                                    citation: get(entry, "citation", "Entry").as_u64(),
+                                }
+                            },
+                        );
+                        let (contract, count) = parse_context_count(value);
+                        (contract, entries, count)
+                    },
+                    |(contract, entries, count)| context::citations(&contract, &entries, count),
+                    |value| {
+                        parse_vec(value, "citations", |pair| {
+                            let pair = expect_array(pair, "citation");
+                            (
+                                expect_u64(&pair[0], "pointer"),
+                                expect_u64(&pair[1], "citation"),
+                            )
+                        })
+                    },
+                    |citations| json!(citations),
+                ),
                 ("BundleTrust", "mismatched" | "extra") => replay(
                     model,
                     rust_name,
@@ -3378,6 +3577,12 @@ mod tests {
     }
 
     #[test]
+    fn replays_context_oracle_vectors() {
+        let (functions, cases) = replay_model("Context", CONTEXT_JSON);
+        assert_eq!((functions, cases), (6, 4132));
+    }
+
+    #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
         assert_eq!((functions, cases), (7, 719));
@@ -3390,7 +3595,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_90_function_entries_and_33199_cases() {
+    fn oracle_files_contain_all_96_function_entries_and_37331_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3409,6 +3614,7 @@ mod tests {
             ("ParamKey", PARAM_KEY_JSON, 3, 14709),
             ("Lock", LOCK_JSON, 4, 748),
             ("BundleTrust", BUNDLE_TRUST_JSON, 4, 4299),
+            ("Context", CONTEXT_JSON, 6, 4132),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3422,7 +3628,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 90);
-        assert_eq!(total_cases, 33199);
+        assert_eq!(total_functions, 96);
+        assert_eq!(total_cases, 37331);
     }
 }
