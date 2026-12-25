@@ -190,8 +190,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Context.lean"
-read_against = "000000000000"
-read_digest = "v1:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+read_against = "50132b18132c"
+read_digest = "v1:sha256:7052708b056cd902aeb2bfb4ccb47a96015d9ecf4f33bae0c9dbb8cbbb6d7705"
 # The text of the lines and markers, and the order of the schemas
 # (`src/context.rs`), are outside the model.
 rust = [
