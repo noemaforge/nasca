@@ -379,14 +379,16 @@ import NascaProofs.ParamKey
 #print axioms Nasca.ProbeReplay.unanswered_is_not_agreement
 
 #print axioms Nasca.ParamKey.reads_iff
-#print axioms Nasca.ParamKey.closed_iff
-#print axioms Nasca.ParamKey.mem_accesses
+#print axioms Nasca.ParamKey.holds_iff
+#print axioms Nasca.ParamKey.access_has_form
+#print axioms Nasca.ParamKey.afterOpening_mem
+#print axioms Nasca.ParamKey.labelledKey_spelled
 #print axioms Nasca.ParamKey.readKey_spelled
 #print axioms Nasca.ParamKey.read_key_is_spelled
+#print axioms Nasca.ParamKey.anchors_iff
 #print axioms Nasca.ParamKey.read_key_anchors
-#print axioms Nasca.ParamKey.closed_anchors_iff
 #print axioms Nasca.ParamKey.variable_name_refused
+#print axioms Nasca.ParamKey.newly_refused_holds_another_key
 #print axioms Nasca.ParamKey.no_lookup_keeps_identifier_rule
-#print axioms Nasca.ParamKey.unread_keeps_identifier_rule
 #print axioms Nasca.ParamKey.anchor_needs_evidence
 #print axioms Nasca.ParamKey.other_locations_do_not_count
