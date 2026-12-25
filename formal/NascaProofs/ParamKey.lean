@@ -18,17 +18,55 @@ every table of forms.
 * Any other name is left to the older identifier rule. A typed extractor, a key
   held in a constant or a helper that the table does not know excludes nothing.
 
-What the lexer and the table owe the model:
+A handler that computes a value from its own name and an older key inside a
+call, as in `limit = int(limit or q.max)`, and a name given to a whole
+expression that only contains a lookup, as in `const search = (req) => {...}`,
+are bound like any other. A copy, as in `a = q.max; limit = a`, is not.
 
+## What the lexer and the table owe the model
+
+Openers and forms:
+
+* `opener 0` is `(`, `opener 1` is `[` and `opener 2` is `{`; `readKey` depends
+  on the first two. Openers and closers balance.
+* The brackets of an attribute (`[FromQuery("max")]`, `#[MapQueryParameter]`)
+  are `symbol`, so that `declared` reads past them.
+* The angle brackets of a type and what is between them are left out.
 * A form on a variable, such as `q.Get("max")`, is in the table only for a
-  variable that the span binds to the request's record, as in
+  variable that the span binds to exactly the request's record, as in
   `q := r.URL.Query()`. On any receiver it would match every map and cache.
-* `binder` carries the names it binds: both of `limit, err := f()`, the inner
-  one of `Some(limit) = f()`, and the one before a type in `limit: T = f()`.
-* Destructuring is written out: `{ max: limit } = req.query` becomes
-  `limit = req.query.max`.
-* `stop` marks a line end that ends a statement, and the `:` of a block or a
-  case. A comparison, an arrow and the `:` of a conditional are `symbol`.
+
+Names:
+
+* The name stays a `word` before its `binder`, and `binder` carries it:
+  `limit = ` is `word limit, binder [limit]`. A binder without a name before it,
+  as after `"limit"`, `x[i]` or `)`, carries none.
+* In `limit: T = f()` both binders carry `limit`.
+* `limit, err := f()` binds both names, but only in Go's `:=` and in an
+  assignment that is a whole statement, never among arguments, parameters or
+  the entries of an object. `Some(limit) = f()` binds the inner name.
+* `||=`, `&&=`, `??=` and Python's `:=` are binders. `+=` and its kind,
+  comparisons, arrows and the `:` of a conditional are `symbol`.
+* Destructuring of exactly a record is written out before anything else:
+  `{ max: limit, page = 1, ...rest } = req.query` becomes
+  `limit = req.query.max; page = req.query.page`. Defaults and the rest are
+  dropped. Any other destructuring, and a nested pattern, is left as it is.
+
+Statements:
+
+* `stop` marks `;`, and a line end that ends a statement in a language without
+  semicolons: not inside `(` or `[`, nor where the line continues.
+* `stop` also stands for the `:` of a block or a case, and before the `{` that
+  opens the body of an `if`, `while`, `for` or `switch`: the names of its head
+  are not bound to its body. A closure's body has none before it.
+
+Ids:
+
+* They are made for one location. Header names that differ in case are equal
+  only when the parameter itself is a header.
+* `identifier` is the older rule on the original text. Its other spellings of a
+  name (`pageSize` for `page_size`) are never given to `anchors`.
+* PHP's `$` is left out of variables, but `$_GET` stays a word of its own.
 -/
 
 namespace Nasca.ParamKey
@@ -44,7 +82,7 @@ inductive Token where
   /-- What gives `names` to what follows it: `=`, `:=`, or the `:` of a label or
   a type annotation. The names were `word`s before it. -/
   | binder (names : List Nat)
-  /-- `(`, `[` or `{`, by id. -/
+  /-- `(` is 0, `[` is 1 and `{` is 2. -/
   | opener (id : Nat)
   /-- `)`, `]` or `}`. -/
   | closer
@@ -157,14 +195,15 @@ abbrev Scopes := List (List Nat)
 /-- The scopes after `token`. A comma or the end of a statement ends the
 bindings of its own group only: in `let limit = q.map(|v| { log(v); v.max })`
 the whole block is bound to `limit`. A name whose own value comes first, as in
-`limit = limit or q.max`, keeps that value, so it is not bound. -/
+`limit = limit or q.max`, keeps that value, so it is not bound. The last binder
+of a name decides, so a type between them changes nothing. -/
 def step (scopes : Scopes) (token : Token) (rest : List Token) : Scopes :=
   match token, scopes, rest with
   | .opener _, _, _ => [] :: scopes
   | .closer, _ :: outer, _ => outer
   | .comma, _ :: outer, _ => [] :: outer
   | .stop, _ :: outer, _ => [] :: outer
-  | .binder names, own :: outer, next => (fresh names next ++ own) :: outer
+  | .binder names, own :: outer, next => (fresh names next ++ own.filter (!names.contains ·)) :: outer
   | .binder names, [], next => [fresh names next]
   | _, _, _ => scopes
 where
@@ -198,7 +237,8 @@ def holds (name : Nat) (found : List Access) : Bool :=
   found.any (·.bound.contains name)
 
 /-- Whether `name` is a whole string argument or index somewhere in the span.
-`started` says that an argument starts here. -/
+`started` says that an argument starts here. The location is not known, so a
+header read as `limit` also keeps a query parameter of that name. -/
 def passed (name : Nat) : (started : Bool) → List Token → Bool
   | _, [] => false
   | started, .literal text _ :: rest =>
@@ -361,7 +401,7 @@ theorem walk_append {after : List Token} : ∀ {first second : List Token} {scop
   | nil => intro second scopes; rfl
   | cons token first ih => intro second scopes; simp [walk, ih]
 
-/-- A name given to a lookup is bound to it, unless its own value comes first. -/
+/-- A name given directly to a lookup is bound to it. -/
 theorem given_name_is_bound {forms : List Form} {form : Form} {location key name : Nat}
     {scopes : Scopes} {before after rest : List Token} {names : List Nat}
     (hform : form ∈ forms) (hloc : form.location = location)
@@ -423,7 +463,7 @@ theorem newly_refused_iff {forms : List Form} {location name : Nat} {tokens : Li
   · rintro ⟨⟨access, hmem, hbound⟩, hread, hpassed⟩
     exact ⟨hread, ⟨access, hmem, hbound⟩, hpassed⟩
 
-/-- Issue #162: `name` is given to a lookup of another key. Unless the span also
+/-- Issue #162: `name` is given directly to a lookup of another key. Unless the span also
 reads it or passes it as a string, it does not anchor. -/
 theorem variable_name_refused {forms : List Form} {form : Form} {location key name : Nat}
     {identifier : Bool} {before after rest : List Token} {names : List Nat}

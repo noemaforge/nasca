@@ -148,7 +148,22 @@ def pieces : List (List Token) := [
   bind ++ [w 5, lp, w 2, .comma, w 13, .scope, w 1, r],
   -- f("limit" + x, limit), "limit": limit.
   [w 5, lp, limit, .symbol, w 5, .comma, w 2, r],
-  [lc, limit, .symbol, w 2, r]
+  [lc, limit, .symbol, w 2, r],
+  -- limit: T = limit or args.max; limit: T = args.max.
+  [w 5, w 2, .binder [2], w 5, .binder [2], w 2, .symbol, w 13, .scope, w 1],
+  [w 5, w 2, .binder [2], w 5, .binder [2], w 13, .scope, w 1],
+  -- limit = URLParam("limit", "max"): not one word.
+  bind ++ [w 19, lp, limit, .comma, max, r],
+  -- @RequestParam("max") @Size(min = 5) int limit.
+  annotation ++ [max, r, .symbol, w 5, lp] ++ named 5 ++ [w 5, r, w 5, w 2],
+  -- err, limit := args.max.
+  [w 5, .comma, w 2, .binder [5, 2], w 13, .scope, w 1],
+  -- limit = args.max; x["limit"], and "limit", x; limit = args.max.
+  bind ++ [w 13, .scope, w 1, .stop, w 5, lb, limit, r],
+  [limit, .comma, w 5, .stop] ++ bind ++ [w 13, .scope, w 1],
+  -- if Some(limit) = f(x) { n = args.max }: the body is not bound to limit.
+  [w 5, w 5, lp, w 2, r, .binder [2], w 5, lp, w 5, r, .stop, lc] ++ named 5 ++
+    [w 13, .scope, w 1, r]
 ]
 
 /-- The two pieces as separate statements, and in one group. -/
@@ -195,11 +210,12 @@ def says (name : Nat) (span : List Token) : Bool :=
   anchors forms 0 name (span.contains (.word name)) span
 
 -- The code reads `max` into `limit`: only `max` anchors.
-example : ([1, 6, 7, 9, 12, 13, 17, 20, 23, 24, 25, 27, 28, 29, 37, 38, 39, 41].map fun i =>
-    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 18 (true, false) := by decide
+example : ([1, 6, 7, 9, 12, 13, 17, 20, 23, 24, 25, 27, 28, 29, 37, 38, 39, 41, 45, 47, 48, 50].map fun i =>
+    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 22 (true, false) := by decide
 -- No form reads a key, or the code reads `limit`: `limit` anchors as before.
-example : ([3, 4, 5, 8, 10, 11, 14, 15, 16, 18, 19, 21, 22, 40].map fun i =>
-    says 2 pieces[i]!) = List.replicate 14 true := by decide
+example : ([3, 4, 5, 8, 10, 11, 14, 15, 16, 18, 19, 21, 22, 40, 44, 46, 49,
+      51].map fun i =>
+    says 2 pieces[i]!) = List.replicate 18 true := by decide
 -- A helper beside a fallback to an older key: both names are read.
 def helper : List Token := bind ++ [w 5, lp, w 5, .comma, limit, .comma, w 5, r]
 def older : List Token := bind ++ [w 21, .scope, w 12, lp, max, r]
