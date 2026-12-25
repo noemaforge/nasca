@@ -161,8 +161,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/ParamKey.lean"
-read_against = "000000000000"
-read_digest = "v1:sha256:0"
+read_against = "affea0291a17"
+read_digest = "v1:sha256:3e6bcfbba2c56687c9e5be2fcb6a634f6e1e58b9fa85d84cc885d183ac898c21"
 # Lexing and the table of lookups (`src/core/param_source.rs`) are outside the
 # model. The model's comment states what they owe it.
 rust = [
