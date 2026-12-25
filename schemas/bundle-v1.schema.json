@@ -123,17 +123,14 @@
           "minLength": 1
         },
         "grade": {
-          "enum": [
-            "static",
-            "cited",
-            "observed",
-            "inferred"
-          ]
+          "type": "string",
+          "pattern": "^(?:inferred|cited|static|observed:[1-9][0-9]*)$",
+          "description": "The entry's grade in evidence.json."
         },
         "file": {
           "type": "string",
           "minLength": 1,
-          "description": "Repository-relative path at the source commit."
+          "description": "Repository-relative path at the source commit. Absent when the entry in evidence.json has no citation."
         },
         "start_line": {
           "type": "integer",
@@ -157,20 +154,6 @@
         "end_line": [
           "file",
           "start_line"
-        ]
-      },
-      "if": {
-        "properties": {
-          "grade": {
-            "not": {
-              "const": "inferred"
-            }
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "file"
         ]
       }
     },

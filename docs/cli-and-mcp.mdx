@@ -494,8 +494,9 @@ nasca export --spec openapi.yaml --evidence evidence.json --out nasca-contract
   checked against source; run `nasca verify --strict` for that.
 - In both forms the contract and the sidecar must agree. A contract element
   without evidence, or evidence for an element that is not in the contract, fails
-  with `inconsistent_evidence`. An uncited `inferred` description has no location
-  in `source-map.json`.
+  with `inconsistent_evidence`. An entry without a citation, such as an uncited
+  `inferred` description, has no location in `source-map.json`. `grade` is spelled
+  as in `evidence.json`, for example `observed:2`.
 - An operation's `pointers` are its own elements. Shared components are named in
   `schemas` and found in the source map as `/components/schemas/<name>`. An
   operation is keyed `METHOD /path` when its `operationId` is missing, not

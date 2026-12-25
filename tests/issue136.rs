@@ -596,3 +596,59 @@ fn no_operation_is_lost_from_the_index() {
             .contains("/paths/GET ~1d")
     );
 }
+
+/// The grades and shapes that a sidecar and a contract may hold, in the
+/// spelling of the bundle's schema.
+#[test]
+fn every_exported_shape_matches_the_schema() {
+    let dir = tempdir().expect("tempdir");
+    let read = |file| fs::read_to_string(example("axum", file)).expect("example");
+    let mut evidence: Value = serde_json::from_str(&read("evidence.json")).unwrap();
+    let elements = evidence["elements"].as_object_mut().unwrap();
+    let grades = ["observed:1", "observed:12", "cited", "static", "inferred"];
+    for (index, element) in elements.values_mut().enumerate() {
+        element["evidence"] = json!(grades[index % grades.len()]);
+        // `nasca verify` reports a missing citation; an export passes it on.
+        if index >= grades.len() && index < 2 * grades.len() {
+            element.as_object_mut().unwrap().remove("citation");
+        }
+    }
+    assert!(elements.len() > 2 * grades.len());
+    evidence.as_object_mut().unwrap().remove("provenance");
+    let sidecar = dir.path().join("evidence.json");
+    fs::write(&sidecar, evidence.to_string()).expect("sidecar");
+    let out = dir.path().join("out");
+    success_json(&export_pair(
+        &example("axum", "openapi.yaml"),
+        &sidecar,
+        &out,
+    ));
+    let files = bundle(&out);
+    check_bundle(&files);
+    assert_eq!(parse(&files, "manifest.json")["commit"], Value::Null);
+
+    // Every method and parameter location, and nulls where a value may be.
+    let mut item = serde_json::Map::new();
+    let mut pointers = Vec::new();
+    for method in [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ] {
+        let parameters: Vec<Value> = ["path", "query", "header", "cookie"]
+            .iter()
+            .map(|location| json!({"in": location, "name": "id"}))
+            .collect();
+        let operation = json!({"parameters": parameters, "responses": null});
+        let pointer = format!("/paths/{} ~1a", method.to_uppercase());
+        pointers.extend((0..4).map(|index| format!("{pointer}/parameters/{index}")));
+        pointers.push(pointer);
+        item.insert(method.to_owned(), operation);
+    }
+    let spec = json!({
+        "openapi": "3.1.0", "info": {"title": "t", "version": "1"},
+        "security": null, "paths": {"/a": item},
+    });
+    let pointers: Vec<&str> = pointers.iter().map(String::as_str).collect();
+    let (dir, output) = export_document(&spec, &pointers);
+    let operations = exported_operations(&dir, &output);
+    assert_eq!(operations["TRACE /a"]["responses"], json!({}));
+}

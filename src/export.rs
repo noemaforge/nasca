@@ -78,13 +78,13 @@ pub struct BundleManifest {
     pub evidence_sha256: String,
 }
 
-/// One element of `source-map.json`. The location is absent for an uncited
-/// `inferred` description.
+/// One element of `source-map.json`. The location is absent when the evidence
+/// has no citation, as for an uncited `inferred` description.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceMapEntry {
     /// Element kind (`operation`, `parameter`, `schemaProperty`, ...).
     pub element_kind: String,
-    /// Evidence grade.
+    /// Evidence grade: `inferred`, `cited`, `static` or `observed:N`.
     pub grade: String,
     /// Repository-relative cited file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -544,6 +544,7 @@ fn index_operations(
                 responses: operation
                     .body
                     .get("responses")
+                    .filter(|responses| !responses.is_null())
                     .cloned()
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
                 security: security_in_force(contract, operation.body),
