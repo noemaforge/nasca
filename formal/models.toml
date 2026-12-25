@@ -121,18 +121,19 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
-read_against = "160150e3bc58"
-read_digest = "v1:sha256:7efcea853bd3499f84fe8df6098aa161037f1da7204383c73fefd4dc0623fa55"
-# `string_span_at` and `string_spans` find literals in already scanned text
-# and are outside the model.
+read_against = "c87750cff55a"
+read_digest = "v1:sha256:3d16bdfcd865530367122871d413c5322f73397812e39806f52fb9825ac4ae5d"
+# `string_span_at` and `string_spans` find literals in already scanned text,
+# `name_stem` splits a file name, and the index of terminators is only a faster
+# `ahead`; all are outside the model.
 rust = [
   "src/core/lexical.rs",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/RouteAnchor.lean"
-read_against = "160150e3bc58"
-read_digest = "v1:sha256:e3b8e41247bfdbb237ee8f22778141c16d52430d738dc56b2f89c002ba401aa6"
+read_against = "c87750cff55a"
+read_digest = "v1:sha256:28cc716a4fbd79dc8d23f5cb380763374734fc8d1093fd69241f5cba13615090"
 # Lexing and the spelling of method names (`tokenize`) are outside the model.
 rust = [
   "src/core/route_anchor.rs",
