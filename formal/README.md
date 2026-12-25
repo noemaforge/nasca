@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, and Context. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, and SchemaInline. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -63,6 +63,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Lock.lean` | When a contract still matches its lockfile (issue #146) — mirrors `src/core/lock.rs`. |
 | `NascaProofs/BundleTrust.lean` | When a signed bundle is accepted (issue #146) — mirrors `src/core/bundle_trust.rs`. |
 | `NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out (issue #147) — mirrors `src/core/context.rs`. |
+| `NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to (issue #190) — mirrors `src/core/schema_inline.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -289,6 +290,8 @@ refusal.
 | `anchor_needs_evidence` / `read_key_is_spelled` | Nothing anchors without the older rule or a key that is spelled in the span. |
 | `every_lookup_is_found` / `given_name_is_bound` | No lookup is missed because of what precedes it, and a name given directly to one is bound to it. |
 | `other_locations_do_not_count` | A header lookup neither anchors nor refuses a query parameter. |
+| `named_key_anchors` / `key_evidence_is_a_call` | A response header, and an API key sent in a header, are also anchored by a recognised call that names exactly that header, and by nothing else that the older rule refuses. |
+| `keyAnchors_iff` / `key_rule_only_adds` | Nothing that the older rule accepts is refused. |
 | Supporting lemmas (`reads_iff`, `holds_iff`, `access_has_form`, `afterOpening_mem`, `labelledKey_spelled`, `readKey_spelled`, `accesses_suffix`, `walk_append`) | Used above; all are audited. |
 
 ### `Lock.lean` (`src/core/lock.rs`)
@@ -342,6 +345,17 @@ marker is a parameter of the model.
 
 The issue also asked for a `deterministic` theorem. It would hold for any Lean
 function, so `tests/issue147.rs` compares the bytes instead.
+
+### `SchemaInline.lean` (`src/core/schema_inline.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `pass_means_same_shape` / `aligned_same_shape` | When the schemas of two aligned contracts do not differ, every place where an operation uses a schema says the same in both, however deep, with every reference followed. |
+| `written_out_aligns` / `inline_port_passes` | A port that writes out a schema that is not recursive has no difference there. |
+| `unexplained_schema_is_reported` | A schema that only the original declares is still reported, unless a reference to it was compared with an inline schema. |
+| `renamed_reference_stays` / `renamed_port_fails` | A renamed schema is reported as before. |
+| `different_inline_port_fails` | An inline schema with another type, or without a field, is reported. |
+| Supporting lemmas (the rest of the file) | Used above; all are audited. |
 
 ## Model boundaries
 
@@ -397,7 +411,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, and `Context` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, and `SchemaInline` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

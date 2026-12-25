@@ -1,7 +1,7 @@
 /-!
 # RouteAnchor: route declarations in languages without an adapter
 
-Models `src/core/route_anchor.rs` (issue #185). `register-route` cites a route
+Models `src/core/route_anchor.rs` (issues #185 and #191). `register-route` cites a route
 declaration, and the citation anchors the operation only when one declaration
 names both the path and the method.
 
@@ -10,13 +10,15 @@ carries an opaque id for its text, and a word or literal that spells an HTTP
 method (`get`, `GET`, `GetMapping`, `MapGet`, `HttpGet`) carries that method's
 id. Spelling and lexing stay in Rust.
 
-A declaration has one of two forms:
+A declaration has one of three forms:
 
 * **head form**: the method name is applied to the path, as in
   `get "/nodes"`, `router.get("/nodes", h)` or `@GetMapping(value = "/nodes")`;
 * **argument form**: a group whose head is not itself a method name holds the
   path and lists the method, as in `(value = "/nodes", method = Method.GET)`
-  or `{"/nodes", handler, [get]}`.
+  or `{"/nodes", handler, [get]}`;
+* **enum form**: the method is a short enum case before the path, and more
+  follows, as in `b.add(.Get, "/nodes", 1)`.
 
 The path may also be an item of a list of string literals, as in Spring's
 `@GetMapping({"/nodes", "/nodes/"})`, which declares each of them.
@@ -290,16 +292,28 @@ def Context.after (context : Context) : Token → Context
 def Context.ownsBlock (context : Context) (rest : List Token) : Bool :=
   !context.keyword && opensBlock rest
 
+/-- Whether a group starts with the method as an enum case and then the path, and
+goes on as a declaration does: `b.add(.Get, "/nodes", 0)` or
+`app.on(.GET, "/nodes") { ... }`. Only the short form counts. A qualified name, as
+in `requestMatchers(HttpMethod.GET, "/nodes", "/other")`, also stands in calls that
+declare no route. -/
+def enumForm (method path : Nat) (context : Context) : List Token → Bool
+  | .scope :: .word named :: .comma :: .literal text _ :: rest =>
+    named == some method && text == path && !extended rest &&
+      (furtherArgument 0 rest || context.ownsBlock (afterGroup 0 rest))
+  | _ => false
+
 /-- A group, given what precedes it. -/
 def groupMatches (labelledOnly : Bool) (method path : Nat) (context : Context)
     (body : List Token) : Bool :=
-  pathArgument path .first 0 body &&
+  (pathArgument path .first 0 body &&
     match context.head with
     | some named =>
       !labelledOnly && named == method &&
         (!context.bound || context.decorated || furtherArgument 0 body ||
           context.ownsBlock (afterGroup 0 body))
-    | none => methodArgument labelledOnly method groupStart 0 body
+    | none => methodArgument labelledOnly method groupStart 0 body) ||
+  (!labelledOnly && context.head == none && enumForm method path context body)
 
 /-- Whether something after the path of a call without parentheses shows that
 it declares a route. -/
@@ -456,6 +470,29 @@ theorem after_head {context : Context} {token : Token} {method : Nat}
     (h : (context.after token).head = some method) : token = .word (some method) := by
   cases token <;> simp_all [Context.after]
 
+/-- The enum form has the method, then the path, then a sign of a declaration. -/
+theorem enumForm_iff {method path : Nat} {context : Context} {body : List Token} :
+    enumForm method path context body = true ↔
+      ∃ named rest, body = .scope :: .word (some method) :: .comma :: .literal path named :: rest ∧
+        extended rest = false ∧
+        (furtherArgument 0 rest = true ∨ context.ownsBlock (afterGroup 0 rest) = true) := by
+  constructor
+  · intro h
+    unfold enumForm at h
+    split at h
+    · rename_i named text literalMethod rest
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true] at h
+      obtain ⟨⟨⟨rfl, rfl⟩, hext⟩, hdeclares⟩ := h
+      exact ⟨literalMethod, rest, rfl, hext, hdeclares⟩
+    · cases h
+  · rintro ⟨named, rest, rfl, hext, hdeclares⟩
+    simp [enumForm, hext, hdeclares]
+
+theorem enumForm_spec {method path : Nat} {context : Context} {body : List Token}
+    (h : enumForm method path context body = true) : hasPath path body ∧ hasMethod method body := by
+  obtain ⟨named, rest, rfl, _⟩ := enumForm_iff.mp h
+  exact ⟨⟨named, by simp⟩, .inl (by simp)⟩
+
 theorem anchorFrom_spec (labelledOnly : Bool) (method path : Nat) (tokens : List Token) :
     ∀ context, anchorFrom labelledOnly method path context tokens = true →
       hasPath path tokens ∧ (context.head = some method ∨ hasMethod method tokens) := by
@@ -467,17 +504,20 @@ theorem anchorFrom_spec (labelledOnly : Bool) (method path : Nat) (tokens : List
     rcases h with h | h
     · cases token with
       | opener brace =>
-        simp only [groupMatches, Bool.and_eq_true] at h
-        refine ⟨hasPath_cons (pathArgument_hasPath _ _ _ _ h.1), ?_⟩
-        cases hhead : context.head with
-        | some named =>
-          have hnamed := h.2
-          simp only [hhead, Bool.and_eq_true, beq_iff_eq] at hnamed
-          exact .inl (by rw [hnamed.1.2])
-        | none =>
-          have hmethod := h.2
-          rw [hhead] at hmethod
-          exact .inr (hasMethod_cons (methodArgument_hasMethod _ _ _ _ _ hmethod))
+        simp only [groupMatches, Bool.or_eq_true, Bool.and_eq_true] at h
+        rcases h with h | h
+        · refine ⟨hasPath_cons (pathArgument_hasPath _ _ _ _ h.1), ?_⟩
+          cases hhead : context.head with
+          | some named =>
+            have hnamed := h.2
+            simp only [hhead, Bool.and_eq_true, beq_iff_eq] at hnamed
+            exact .inl (by rw [hnamed.1.2])
+          | none =>
+            have hmethod := h.2
+            rw [hhead] at hmethod
+            exact .inr (hasMethod_cons (methodArgument_hasMethod _ _ _ _ _ hmethod))
+        · obtain ⟨hpath, hmethod⟩ := enumForm_spec h.2
+          exact ⟨hasPath_cons hpath, .inr (hasMethod_cons hmethod)⟩
       | word named =>
         simp only [Bool.and_eq_true] at h
         obtain ⟨hnamed, hpath⟩ := commandMatches_spec h.2
@@ -529,7 +569,9 @@ theorem bound_call_needs_declaration {labelledOnly : Bool} {method path named : 
     context.decorated = true ∨ furtherArgument 0 body = true ∨
       context.ownsBlock (afterGroup 0 body) = true := by
   simp only [groupMatches, hhead, hbound, Bool.and_eq_true, Bool.or_eq_true] at h
-  simpa [or_assoc] using h.2.2
+  rcases h with h | h
+  · simpa [or_assoc] using h.2.2
+  · simp at h
 
 /-- A value that is already more than a name does not name the method. -/
 theorem spent_value_names_nothing (labelledOnly isWord : Bool) (position : Position)
@@ -689,6 +731,40 @@ theorem computed_method_is_refused :
         [.word none, .opener false, .literal 1 none, .comma, .label .method, .opener false,
           .literal 3 (some 1), .closer, .keyword, .word none, .word none, .opener false,
           .literal 4 (some 2), .closer, .closer] = false := by
+  decide
+
+/-! ## The enum case of issue #191 -/
+
+/-- `b.add(.Get, "/nodes", 1)` (Blood) and `app.on(.GET, "/nodes") { ... }`
+(Vapor). -/
+theorem enum_case_form :
+    anchorMatches false 1 1
+        [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
+          .literal 1 none, .comma, .literal 2 none, .closer] = true ∧
+      anchorMatches false 1 1
+        [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
+          .literal 1 none, .closer, .opener true, .closer] = true := by
+  decide
+
+/-- Another method, another path, `client.send(.GET, "/nodes")` with nothing to
+declare, a qualified name (`requestMatchers(HttpMethod.GET, "/nodes", "/other")`),
+and `post(.Get, "/nodes", 1)` do not anchor. -/
+theorem enum_case_near_misses :
+    anchorMatches false 2 1
+        [.word none, .opener false, .scope, .word (some 1), .comma, .literal 1 none, .comma,
+          .literal 2 none, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word none, .opener false, .scope, .word (some 1), .comma, .literal 2 none, .comma,
+          .literal 1 none, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
+          .literal 1 none, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word none, .opener false, .word none, .scope, .word (some 1), .comma, .literal 1 none,
+          .comma, .literal 2 none, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word (some 2), .opener false, .scope, .word (some 1), .comma, .literal 1 none, .comma,
+          .literal 2 none, .closer] = false := by
   decide
 
 end Nasca.RouteAnchor

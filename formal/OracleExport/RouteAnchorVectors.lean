@@ -3,9 +3,10 @@
 
 `anchorMatches` on token spans for every shape in issue #185, on near misses
 (another method, a handler named after a method, a concatenated path, nested
-groups, two declarations), on lists of paths, and on every token sequence of length two or
+groups, two declarations), on lists of paths, on the enum form of issue #191, and on every token sequence of length two or
 less as a method call's arguments, after a method, as later arguments, before a
-method call, and after the path of a call on a value. Both rules (all forms, and the
+method call, after the path of a call on a value, and after the path of the enum
+form. Both rules (all forms, and the
 labelled form used for Python) are evaluated.
 -/
 import NascaProofs.RouteAnchor
@@ -138,7 +139,26 @@ def spans : List (List Token) := [
   [name, .scope, get, opener, opener, path, .closer, .closer],
   [name, .scope, get, opener, opener, path, .closer, .comma, name, .closer],
   [get, opener, path],
-  [get, brace, path, .closer]
+  [get, brace, path, .closer],
+  -- The method as an enum case before the path.
+  [name, .scope, name, opener, .scope, get, .comma, path, .comma, .literal 2 none, .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .closer, brace, .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .closer, .block],
+  [.keyword, name, opener, .scope, get, .comma, path, .closer, brace, .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .comma, .closer],
+  [name, opener, .scope, post, .comma, path, .comma, name, .closer],
+  [name, opener, .scope, get, .comma, .literal 2 none, .comma, path, .closer],
+  [name, opener, .scope, get, .comma, path, .join, name, .comma, name, .closer],
+  [name, opener, name, .scope, get, .comma, path, .comma, name, .closer],
+  [name, opener, get, .comma, path, .comma, name, .closer],
+  [name, opener, .scope, get, path, .comma, name, .closer],
+  [name, opener, .scope, get, opener, .closer, .comma, path, .comma, name, .closer],
+  [name, opener, .scope, .literal 3 (some 1), .comma, path, .comma, name, .closer],
+  [post, opener, .scope, get, .comma, path, .comma, name, .closer],
+  [post, opener, .scope, post, .comma, path, .comma, name, .closer],
+  [name, opener, name, .comma, .scope, get, .comma, path, .comma, name, .closer],
+  [opener, .scope, get, .comma, path, .comma, name, .closer]
 ]
 
 def alphabet : List Token := [
@@ -154,7 +174,8 @@ def wrapped : List (List Token) :=
     [[get, opener] ++ body ++ [.closer], [get] ++ body,
       [name, opener, path, .comma] ++ body ++ [.closer],
       body ++ [get, opener, path, .closer],
-      [name, .scope, get, opener, path] ++ body]
+      [name, .scope, get, opener, path] ++ body,
+      [name, opener, .scope, get, .comma, path] ++ body ++ [.closer]]
 
 def vectors : Vectors := {
   model := "RouteAnchor"

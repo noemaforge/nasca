@@ -21,6 +21,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Lock.json`
 - `formal/oracle/BundleTrust.json`
 - `formal/oracle/Context.json`
+- `formal/oracle/SchemaInline.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -148,7 +149,7 @@ T2.7 decoder must map:
 - **ParamKey**: `readKey` (every shape on every short token sequence),
   `accesses` (53 lookups, helpers, fallbacks and near misses in 3 locations) and
   `anchors` (each of them alone and after another, for every name and both
-  answers of the older rule).
+  answers of the older rule), and `keyAnchors` (each of them alone).
 - **Lock**: `writeLock` and `checkLock` (every pairing of 18 lockfiles, 18 states
   of the working files, and `--locked`), `exitCode`, `combinedExit`.
 - **BundleTrust**: `mismatched` and `extra` (every pairing of 27 directories),
@@ -158,3 +159,6 @@ T2.7 decoder must map:
 - **Context**: `items`, `markers`, `cost`, `plan`, `smallest` and `citations`, for
   75 small contracts with every number of shown lines and every budget. The marker
   cost goes up and down with the number, so a longer view can cost less.
+- **SchemaInline**: `align` and `replaced` (every pairing of 16 schemas, for 10
+  pairs of declarations, with little fuel and with enough) and `alignContracts`
+  (every pairing of 40 contracts).
