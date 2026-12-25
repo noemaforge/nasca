@@ -13,6 +13,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/PortGate.json`
 - `formal/oracle/RepoScope.json`
 - `formal/oracle/ClaimScan.json`
+- `formal/oracle/Lexical.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -118,3 +119,6 @@ T2.7 decoder must map:
   `symbolScanEligible` (lexer languages, other languages, every prose/data
   extension, none, with and without cited extensions), and `firstSymbolHit` (markdown-only,
   prose-before-source, ineligible-only and multi-hit scans).
+- **Lexical**: `familyOf` (every listed extension plus unlisted ones and
+  none) and `scanText` (16 families x 32 texts covering each comment style,
+  nesting, unclosed comments, triple quotes, escapes and globs).

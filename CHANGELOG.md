@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Files in languages without a dedicated lexer are no longer read as Python
+  (issue #184). Each file extension now selects its language's comment markers
+  and quote rules, so an apostrophe in a comment no longer makes every later
+  citation in a Java, Kotlin, Zig, Gleam, Blood or Erlang file fail, and
+  `/* */`, `%`, `--` and `;` comments no longer pass as code evidence.
+  `AnchorLanguage` gains an `Other(Family)` variant. The rules are modelled
+  and proved in `formal/NascaProofs/Lexical.lean`.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

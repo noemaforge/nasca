@@ -14,7 +14,7 @@ with no `sorry`, no `native_decide`, and every theorem must rest on Lean's
 standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
-> Brief, Fingerprint, PortGate, RepoScope, and ClaimScan. Their models and proofs, the axiom audit,
+> Brief, Fingerprint, PortGate, RepoScope, ClaimScan, and Lexical. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -54,6 +54,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, missing-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
 | `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
+| `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -76,7 +77,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(190 in total), including all supporting lemmas, and
+(211 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -204,6 +205,19 @@ refusal.
 | `other_languages_eligible` / `java_sibling_is_found` / `cited_extension_eligible` | Review F6: any extension outside the prose/data denylist is searched (a symbol moved to a Java sibling is found), and so is the cited file's own extension. |
 | Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`) | Fold invariants and hit membership used above; all are audited. |
 
+### `Lexical.lean` (`src/core/lexical.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `quote_never_crosses_line` | Issue #184, refused citations: no ordinary string or line comment is still open on the next line, whatever the line contains. |
+| `lines_independent` | In a family with no block comment or triple-quoted text, every line is scanned on its own. |
+| `marker_blanks_rest` / `line_comment_blank` | From a line-comment marker to the end of the line everything is blank, even when the marker is inside an ordinary string. |
+| `block_step_blank` / `triple_step_blank` | Block comments and triple-quoted text emit only blanks. |
+| `scanFrom_only_blanks` / `scanLine_length` / `scanLines_length` | Scanning invents nothing: every character is the original or a blank, in its original line and column. |
+| `apostrophe_in_comment_is_harmless` / `commented_field_is_blank` / `glob_in_string_is_not_a_comment` | The cases reported in issue #184, and a route glob (`"/api/*"`) that must not open a comment. |
+| `family_extensions_unique` / `no_extension_is_fallback` | Every extension has one family; unlisted and missing extensions use the fallback rules. |
+| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_local`, `step_local`, `scanFrom_local`, `carry_local`, `slashLine_is_line_local`) | State-shape lemmas used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -258,7 +272,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, and `ClaimScan` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, and `Lexical` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

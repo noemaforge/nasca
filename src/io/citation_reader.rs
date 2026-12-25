@@ -55,6 +55,7 @@ use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult,
 use crate::core::dependency::Dependency;
 use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{description_allowed, is_valid_route_path};
+use crate::core::lexical::{self, Family};
 use crate::core::path_template::normalize_path_template;
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
 use crate::io::js_lex::JsLexTracker;
@@ -82,9 +83,9 @@ pub type AnchorPredicate<'a> = &'a dyn Fn(&str) -> bool;
 /// Source-language context for rule-5 string-literal scanning.
 ///
 /// [`CitationReader`] selects this from the cited file extension
-/// ([`is_rust_path`], [`is_javascript_path`]): `.rs` files use Rust lexical
-/// rules, JS/TS files use JavaScript lexical rules, and everything else uses
-/// Python-style single/double-quoted strings.
+/// ([`anchor_language`]): Rust, JS/TS, Go and Python files use their own
+/// lexical rules, and every other file uses the comment and quote rules of its
+/// language family ([`crate::core::lexical`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AnchorLanguage {
     /// Rust: double-quoted and raw strings (`r"..."`, `r#"..."#`) and char
@@ -92,9 +93,8 @@ pub enum AnchorLanguage {
     /// (`'a`, `&'a str`, `<'a>`) are never string spans.
     #[default]
     Rust,
-    /// Python and other non-Rust languages: same-line single- and
-    /// double-quoted strings with backslash escapes are string spans,
-    /// including content containing `;` or `"`.
+    /// Python: single-, double- and triple-quoted strings with backslash
+    /// escapes are string spans, including content containing `;` or `"`.
     Python,
     /// JavaScript / TypeScript: single- and double-quoted strings,
     /// template literals (with nested `${...}` expressions treated as one
@@ -109,6 +109,9 @@ pub enum AnchorLanguage {
     /// anchor checks. Operation anchors match net/http and chi route
     /// registrations (`mux.HandleFunc("GET /x", h)`, `r.Get("/x", h)`).
     Go,
+    /// Any other file, with the comment and quote rules of its family. An
+    /// ordinary quoted string never continues past the end of its line.
+    Other(Family),
 }
 
 /// Language-aware anchor predicate used by [`CitationReader::check`] and
@@ -2938,6 +2941,12 @@ fn matching_paren(text: &str, open_idx: usize, language: AnchorLanguage) -> Opti
     let mut depth = 0usize;
     let mut i = open_idx;
     while i < bytes.len() {
+        if let AnchorLanguage::Other(family) = language
+            && lexical::string_span_at(family, text, i).is_some()
+        {
+            i = closed_literal_at(text, i, family)?.1;
+            continue;
+        }
         if language == AnchorLanguage::Rust
             && let Some((content_start, hashes)) = rust_raw_string_prefix(text, i)
         {
@@ -3379,7 +3388,7 @@ pub fn security_anchor_matches_in(text: &str, language: AnchorLanguage) -> bool 
             }
         }
     }
-    if language == AnchorLanguage::Python {
+    if matches!(language, AnchorLanguage::Python | AnchorLanguage::Other(_)) {
         for token in [
             "get_current_user",
             "get_current_active_user",
@@ -3503,7 +3512,7 @@ fn closing_double_quote(text: &str, content_start: usize) -> Option<usize> {
 ///
 /// Language-aware:
 ///
-/// - Python/other: ordinary single-quoted strings with backslash escapes,
+/// - Python: ordinary single-quoted strings with backslash escapes,
 ///   closed on the same line, are accepted regardless of content (including
 ///   `;` or `"`).
 /// - Rust: only char literals (`'x'`, `'\n'`, `'\u{..}'`, `'\x7f'`) are
@@ -3519,6 +3528,9 @@ fn closing_single_quote_on_line(
         AnchorLanguage::Python => closing_python_single_quote_on_line(text, content_start),
         AnchorLanguage::JavaScript => closing_js_single_quote(text, content_start),
         AnchorLanguage::Go => closing_go_rune_literal(text, content_start),
+        AnchorLanguage::Other(family) => {
+            closed_literal_at(text, content_start - 1, family).map(|(_, after)| after - 1)
+        }
     }
 }
 
@@ -4011,10 +4023,25 @@ fn find_raw_string_close(
     None
 }
 
+/// The string literal starting at `idx` under `family`'s quote rules, as
+/// `(content, after_end)`, or `None` when it never closes on its line.
+fn closed_literal_at(text: &str, idx: usize, family: Family) -> Option<(&str, usize)> {
+    let span = lexical::string_span_at(family, text, idx)?;
+    (text.as_bytes().get(span.content_end) == Some(&span.quote)).then(|| {
+        (
+            &text[span.content_start..span.content_end],
+            span.content_end + 1,
+        )
+    })
+}
+
 /// Parse a string literal starting at `idx` (including Rust raw strings and
 /// Python prefixes/triple/f-strings), returning `(content, after_end)`.
 fn string_literal_at(text: &str, idx: usize, language: AnchorLanguage) -> Option<(&str, usize)> {
     let bytes = text.as_bytes();
+    if let AnchorLanguage::Other(family) = language {
+        return closed_literal_at(text, idx, family);
+    }
     if language == AnchorLanguage::JavaScript {
         return js_string_literal_at(text, idx);
     }
@@ -4050,6 +4077,10 @@ fn string_literal_at(text: &str, idx: usize, language: AnchorLanguage) -> Option
 /// (unterminated strings mask the rest of the text).
 fn skip_string_literal_at(text: &str, idx: usize, language: AnchorLanguage) -> Option<usize> {
     let bytes = text.as_bytes();
+    if let AnchorLanguage::Other(family) = language {
+        return lexical::string_span_at(family, text, idx)
+            .map(|span| (span.content_end + 1).min(text.len()));
+    }
     if language == AnchorLanguage::JavaScript {
         return js_skip_literal_at(text, idx);
     }
@@ -4080,6 +4111,16 @@ fn skip_string_literal_at(text: &str, idx: usize, language: AnchorLanguage) -> O
 /// quotes) are masked as one span. Unterminated strings extend to the end of
 /// the span (fail closed). Rust lifetimes are never string spans.
 fn find_string_spans(text: &str, language: AnchorLanguage) -> Vec<StringSpan> {
+    if let AnchorLanguage::Other(family) = language {
+        return lexical::string_spans(family, text)
+            .into_iter()
+            .map(|span| StringSpan {
+                content_start: span.content_start,
+                content_end: span.content_end,
+                quote: span.quote,
+            })
+            .collect();
+    }
     if language == AnchorLanguage::Go {
         return lex_go(text)
             .strings
@@ -6984,7 +7025,19 @@ pub fn is_go_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("go")
 }
 
-/// Select the anchor lexer from a source path.
+/// True when `path` is a Python source file (`.py`, `.pyi`, `.pyw`),
+/// selecting [`AnchorLanguage::Python`].
+#[must_use]
+pub fn is_python_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("py" | "pyi" | "pyw")
+    )
+}
+
+/// Select the anchor lexer from a source path. Files without a dedicated
+/// lexer use the rules of their language family
+/// ([`crate::core::lexical::family_of`]).
 #[must_use]
 pub fn anchor_language(path: &Path) -> AnchorLanguage {
     if is_rust_path(path) {
@@ -6993,8 +7046,14 @@ pub fn anchor_language(path: &Path) -> AnchorLanguage {
         AnchorLanguage::JavaScript
     } else if is_go_path(path) {
         AnchorLanguage::Go
-    } else {
+    } else if is_python_path(path) {
         AnchorLanguage::Python
+    } else {
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase);
+        AnchorLanguage::Other(lexical::family_of(extension.as_deref()))
     }
 }
 
@@ -7050,6 +7109,21 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         return lines.join("\n");
     }
 
+    if let AnchorLanguage::Other(family) = language {
+        let lines = normalized_lines(full_text.as_bytes());
+        if start == 0 || end < start || end as usize > lines.len() {
+            return String::new();
+        }
+        // Block comments and triple-quoted text can open above the span, so
+        // scan from the top of the file.
+        let lines: Vec<_> = lines[..end as usize]
+            .iter()
+            .map(|line| String::from_utf8_lossy(line))
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
+        return join_trimmed(&lexical::scan_text(family, &lines)[(start - 1) as usize..]);
+    }
+
     let is_rust = language == AnchorLanguage::Rust;
     let masked_rust;
     let effective_full_text = if is_rust {
@@ -7075,6 +7149,14 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         let initial_state = python_line_state_before(full_text, start);
         mask_multiline_python_strings(&stripped, &span_text, initial_state)
     }
+}
+
+fn join_trimmed(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Blank Rust `/* ... */` block comments (including nested ones) while
@@ -7117,12 +7199,17 @@ fn mask_rust_block_comments_preserve_len(source: &str) -> String {
 ///
 /// Rust and Python keep the fail-closed line cutting documented on
 /// [`strip_comments`]. JavaScript strips `//` and `/* ... */` comments outside
-/// single/double/template/regex literals, preserving line positions.
+/// single/double/template/regex literals, preserving line positions. Other
+/// files use their family's rules ([`crate::core::lexical::scan_text`]).
 #[must_use]
 pub fn strip_comments_in(source: &str, language: AnchorLanguage) -> String {
     match language {
         AnchorLanguage::Rust => strip_comments(source, true),
         AnchorLanguage::Python => strip_comments(source, false),
+        AnchorLanguage::Other(family) => join_trimmed(&lexical::scan_text(
+            family,
+            &source.lines().collect::<Vec<_>>(),
+        )),
         AnchorLanguage::JavaScript => {
             let masked = js_strip_comments_preserve_len(source);
             masked
@@ -7168,8 +7255,8 @@ pub fn strip_comments_in(source: &str, language: AnchorLanguage) -> String {
 ///   `#[derive(...)]`) are stripped like comments, so doc text never passes
 ///   as an anchor.
 /// - **Everything else** — `.rs` outside a line-leading `serde` attribute,
-///   and every non-`.rs` file (Python `.py` included) — is cut at the
-///   earliest `//` or `#` unconditionally.
+///   and Python files — is cut at the earliest `//` or `#` unconditionally.
+///   Other languages do not use this function; see [`strip_comments_in`].
 ///
 /// Consequences, all in the fail-closed (over-stripping) direction:
 ///

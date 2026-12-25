@@ -15,6 +15,7 @@ pub mod evidence;
 pub mod fingerprint;
 pub mod formal_oracle;
 pub mod fragment;
+pub mod lexical;
 pub mod merge;
 pub mod path_template;
 pub mod port_gate;

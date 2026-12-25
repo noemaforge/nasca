@@ -35,6 +35,7 @@ mod tests {
         model_diff_fingerprints, model_field_value, model_fingerprint, model_is_prose_field,
         model_is_structural_field,
     };
+    use crate::core::lexical::{Family, family_of, scan_text};
     use crate::core::merge::{
         AssembledSpec, Pointer, PointerEntry, SidecarEntry, SpecElement, admissible_entry,
         assemble_spec, canonicalize, claim_lt, insert_entry, kind_rank, merge_entry, ref_rank,
@@ -65,6 +66,7 @@ mod tests {
     const PORT_GATE_JSON: &str = include_str!("../../formal/oracle/PortGate.json");
     const REPO_SCOPE_JSON: &str = include_str!("../../formal/oracle/RepoScope.json");
     const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
+    const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -2251,6 +2253,37 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // Lexical
+                ("Lexical", "family_of") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_opt_string,
+                    |extension| family_of(extension.as_deref()),
+                    parse_family,
+                    |family| json!(family_name(*family)),
+                ),
+                ("Lexical", "scan_text") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "scanText input");
+                        (
+                            parse_family(get(object, "family", "scanText input")),
+                            parse_lines(get(object, "lines", "scanText input")),
+                        )
+                    },
+                    |(family, lines)| {
+                        scan_text(
+                            family,
+                            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+                        )
+                    },
+                    parse_lines,
+                    |lines| json!(lines),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -2263,6 +2296,48 @@ mod tests {
             total_cases += count;
         }
         (functions.len(), total_cases)
+    }
+
+    const FAMILIES: [(&str, Family); 16] = [
+        ("cLike", Family::CLike),
+        ("cNested", Family::CNested),
+        ("cQuoted", Family::CQuoted),
+        ("slashLine", Family::SlashLine),
+        ("php", Family::Php),
+        ("hash", Family::Hash),
+        ("ruby", Family::Ruby),
+        ("erlang", Family::Erlang),
+        ("haskell", Family::Haskell),
+        ("lua", Family::Lua),
+        ("sql", Family::Sql),
+        ("lisp", Family::Lisp),
+        ("ocaml", Family::Ocaml),
+        ("fsharp", Family::Fsharp),
+        ("markup", Family::Markup),
+        ("fallback", Family::Fallback),
+    ];
+
+    fn parse_family(value: &Value) -> Family {
+        let name = value.as_str().expect("family must be a string");
+        FAMILIES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .unwrap_or_else(|| panic!("unknown family {name}"))
+            .1
+    }
+
+    fn family_name(family: Family) -> &'static str {
+        FAMILIES
+            .iter()
+            .find(|(_, known)| *known == family)
+            .expect("every family is listed")
+            .0
+    }
+
+    fn parse_lines(value: &Value) -> Vec<String> {
+        parse_vec(value, "lines", |line| {
+            line.as_str().expect("line must be a string").to_owned()
+        })
     }
 
     fn parse_cycle_input(value: &Value) -> (BTreeMap<u64, Vec<u64>>, u64, u64) {
@@ -2391,7 +2466,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_63_function_entries_and_3822_cases() {
+    fn replays_lexical_oracle_vectors() {
+        let (functions, cases) = replay_model("Lexical", LEXICAL_JSON);
+        assert_eq!((functions, cases), (2, 593));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_65_function_entries_and_4415_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2403,6 +2484,7 @@ mod tests {
             ("PortGate", PORT_GATE_JSON, 7, 113),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
+            ("Lexical", LEXICAL_JSON, 2, 593),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2416,7 +2498,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 63);
-        assert_eq!(total_cases, 3822);
+        assert_eq!(total_functions, 65);
+        assert_eq!(total_cases, 4415);
     }
 }

@@ -16,6 +16,7 @@ import NascaProofs.Fingerprint
 import NascaProofs.PortGate
 import NascaProofs.RepoScope
 import NascaProofs.ClaimScan
+import NascaProofs.Lexical
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -215,3 +216,25 @@ import NascaProofs.ClaimScan
 #print axioms Nasca.ClaimScan.cited_extension_eligible
 #print axioms Nasca.ClaimScan.java_sibling_is_found
 #print axioms Nasca.ClaimScan.markdown_only_occurrence_is_absent
+
+#print axioms Nasca.Lexical.step_char
+#print axioms Nasca.Lexical.scanFrom_length
+#print axioms Nasca.Lexical.scanLine_length
+#print axioms Nasca.Lexical.scanLines_length
+#print axioms Nasca.Lexical.scanFrom_only_blanks
+#print axioms Nasca.Lexical.quote_never_crosses_line
+#print axioms Nasca.Lexical.strNext_local
+#print axioms Nasca.Lexical.step_local
+#print axioms Nasca.Lexical.scanFrom_local
+#print axioms Nasca.Lexical.carry_local
+#print axioms Nasca.Lexical.lines_independent
+#print axioms Nasca.Lexical.line_comment_blank
+#print axioms Nasca.Lexical.marker_blanks_rest
+#print axioms Nasca.Lexical.block_step_blank
+#print axioms Nasca.Lexical.triple_step_blank
+#print axioms Nasca.Lexical.no_extension_is_fallback
+#print axioms Nasca.Lexical.family_extensions_unique
+#print axioms Nasca.Lexical.slashLine_is_line_local
+#print axioms Nasca.Lexical.apostrophe_in_comment_is_harmless
+#print axioms Nasca.Lexical.commented_field_is_blank
+#print axioms Nasca.Lexical.glob_in_string_is_not_a_comment

@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::core::fragment::{PropertyDraft, RouteFragment, SchemaFragment};
-use crate::io::citation_reader::{AnchorLanguage, is_go_path, is_javascript_path, is_rust_path};
+use crate::io::citation_reader::{AnchorLanguage, anchor_language};
 use crate::io::pointer::{append_token, route_fragment_pointer, schema_pointer};
 
 pub mod nullability;
@@ -186,22 +186,10 @@ impl SemanticFinding {
     }
 }
 
-/// Comment-stripping language for a cited file path.
-///
-/// `.rs` is Rust, `.go` is Go, JavaScript/TypeScript extensions are
-/// JavaScript, and everything else (Python included) uses the Python rules.
-/// Shared by the checks that read cited snippets.
+/// Comment-stripping language for a cited file path, shared by the checks
+/// that read cited snippets.
 pub(crate) fn language_for_file(file: &str) -> AnchorLanguage {
-    let path = std::path::Path::new(file);
-    if is_rust_path(path) {
-        AnchorLanguage::Rust
-    } else if is_go_path(path) {
-        AnchorLanguage::Go
-    } else if is_javascript_path(path) {
-        AnchorLanguage::JavaScript
-    } else {
-        AnchorLanguage::Python
-    }
+    anchor_language(std::path::Path::new(file))
 }
 
 /// Sort findings deterministically and drop exact duplicates by

@@ -118,3 +118,13 @@ rust = [
   "src/core/claim_scan.rs",
   "src/verify_citations.rs#PendingRepoSymbol",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Lexical.lean"
+read_against = "bf8272ab8bf8"
+read_digest = "v1:sha256:c4dc503e92bb56cd43925cab903f4c12ddf786165658e1b791a8407313c0f654"
+# `string_span_at` and `string_spans` find literals in already scanned text
+# and are outside the model.
+rust = [
+  "src/core/lexical.rs",
+]

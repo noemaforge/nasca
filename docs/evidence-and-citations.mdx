@@ -289,9 +289,10 @@ rule 5 only.
 
 ### Rule 4: comment stripping
 
-Before anchor checks, the gate strips `//` and `#` comments from the cited
-span so a field or status mentioned only in a comment can never pass as code
-evidence. The algorithm is deliberately minimal and **fail-closed**:
+Before anchor checks, the gate strips comments from the cited span so a field
+or status mentioned only in a comment can never pass as code evidence. The
+rules depend on the language of the cited file. For Rust and Python the
+algorithm is deliberately minimal and **fail-closed**:
 
 - Each line is cut at the **earliest** occurrence of `//` or `#`.
 - The single exception is a Rust (`.rs`) line-leading, bracket-balanced
@@ -305,15 +306,45 @@ evidence. The algorithm is deliberately minimal and **fail-closed**:
   `#[allow(...)]`) are stripped like comments, so doc text never anchors.
 - Unbalanced or multi-line serde attributes are not preserved and are stripped
   at their leading `#`.
-- Everything else, in `.rs` and every non-`.rs` file including Python, is cut
-  at the earliest `//` or `#` unconditionally.
-- **Go (`.go`) is the exception on the other side:** it uses the shared Go
+- Everything else in `.rs` and Python files is cut at the earliest `//` or
+  `#` unconditionally.
+
+Other languages have their own rules:
+
+- **Go (`.go`)** uses the shared Go
   lexer, so `//` line comments and `/* ... */` block comments are removed only
   outside interpreted strings (`"..."`), raw strings (`` `...` ``) and rune
   literals (`'x'`). A `//` inside a raw string or a URL literal is string
   content, not a comment.
+- **JavaScript and TypeScript** strip `//` and `/* ... */` outside string,
+  template and regex literals.
+- **Every other file** uses the comment markers of its language family, chosen
+  from the file extension:
 
-All consequences are over-stripping (fail-closed) examples:
+  | Files | Line comment | Block comment |
+  | --- | --- | --- |
+  | Java, C, C++, C#, Dart, Groovy, protobuf, CSS, JSON | `//` | `/* */` |
+  | Kotlin, Scala, Swift | `//` | `/* */`, nested |
+  | Zig, Gleam, Blood | `//` | none |
+  | PHP | `//`, `#` | `/* */` |
+  | Ruby | `#` | `=begin` ... `=end` |
+  | Elixir, shell, YAML, TOML, Perl, R, GraphQL, Markdown | `#` | none |
+  | Erlang | `%` | none |
+  | Haskell, Elm, PureScript | `--` | `{- -}`, nested |
+  | Lua | `--` | `--[[ ]]` |
+  | SQL | `--` | `/* */` |
+  | Clojure and other Lisps | `;` | `#\| \|#`, nested |
+  | OCaml, F# | `//` (F# only) | `(* *)`, nested |
+  | HTML, XML, SVG | none | `<!-- -->` |
+  | Anything else | `//`, `#` | `/* */` |
+
+  A line-comment marker cuts the line even inside a string, as in Rust. An
+  ordinary quoted string ends with its line, so an apostrophe or quote in a
+  comment never affects the lines below it. Text inside a string that spans
+  lines without triple quotes is therefore read as code. These rules are
+  proved in `formal/NascaProofs/Lexical.lean`.
+
+Most consequences are over-stripping (fail-closed), for example:
 
 ```rust
 // A URL literal loses everything from //:
@@ -339,8 +370,10 @@ as code.
 Anchor checks run over the comment-stripped span text. String-literal handling
 is language-aware: `.rs` files use Rust string/raw-string/char/lifetime
 scanning, `.go` files use Go interpreted/raw/rune scanning, JavaScript and
-TypeScript files use JS string/template/regex scanning, and every other file
-uses Python-style same-line single/double-quoted strings. A mismatched
+TypeScript files use JS string/template/regex scanning, Python files use Python
+string scanning, and every other file uses same-line quoted strings with the
+single-quote rule of its language family (`'x'` is a character in Java, a
+string in PHP, and an ordinary character in Clojure). A mismatched
 kind/target pair fails closed.
 
 #### `Operation`

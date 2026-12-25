@@ -99,7 +99,7 @@ pub fn handler_body(source: &str, handler: &Citation, language: AnchorLanguage) 
         return None;
     }
     match language {
-        AnchorLanguage::Python => python_body(&lines, start),
+        AnchorLanguage::Python | AnchorLanguage::Other(_) => python_body(&lines, start),
         AnchorLanguage::Rust | AnchorLanguage::JavaScript | AnchorLanguage::Go => {
             braced_body(&lines, start, language)
         }
@@ -243,6 +243,12 @@ fn char_literal_end(bytes: &[u8], open: usize) -> Option<usize> {
 fn mask_strings(line: &str, language: AnchorLanguage) -> String {
     let bytes = line.as_bytes();
     let mut masked = bytes.to_vec();
+    if let AnchorLanguage::Other(family) = language {
+        for span in crate::core::lexical::string_spans(family, line) {
+            masked[span.content_start..span.content_end].fill(b' ');
+        }
+        return String::from_utf8_lossy(&masked).into_owned();
+    }
     let mut index = 0usize;
     while index < bytes.len() {
         let quote = bytes[index];
