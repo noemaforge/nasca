@@ -1577,6 +1577,15 @@ fn build_port_report(
             (from, to)
         });
     let deltas = diff_fingerprints(from_schemas, to_schemas);
+    if aligned.is_none() && !deltas.is_empty() {
+        warnings.push(
+            "inline schemas were not compared with the schemas that a `$ref` names, so a schema \
+             that the port writes out is reported as a difference: a contract has a \
+             `discriminator`, a schema nested beyond the depth limit, a `$ref` that cannot be \
+             followed by name, or schemas that take too much work to unfold"
+                .to_owned(),
+        );
+    }
     for delta in deltas {
         let decision = classify_delta(flags, delta.class);
         let grade = decision.grade;

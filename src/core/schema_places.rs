@@ -297,9 +297,23 @@ fn note_unseen(
             .map(|value| std::ptr::from_ref(*value))
             .collect()
     };
+    let to_schema: BTreeSet<*const Value> = seen
+        .holders
+        .iter()
+        .filter(|holder| {
+            let reference = holder.get("$ref").and_then(Value::as_str);
+            reference.is_some_and(|reference| reference.starts_with(SCHEMA_PREFIX))
+        })
+        .map(|holder| std::ptr::from_ref(*holder))
+        .collect();
     let mut compared = Compared {
         values: schemas().map(std::ptr::from_ref).collect(),
-        holders: addresses(&seen.holders),
+        // A media type's reference to a schema is a mistake: the fingerprint
+        // follows it and finds nothing that it reads.
+        holders: addresses(&seen.holders)
+            .into_iter()
+            .filter(|holder| !to_schema.contains(holder))
+            .collect(),
     };
     // Two paths can share an operation.
     let others = addresses(&seen.others);

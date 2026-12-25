@@ -997,7 +997,8 @@ difference in its use is such a pair and nothing else mentions it. Two `$ref`s
 are still compared by name, so a rename is reported. The contracts are compared
 as they are written when either has a `discriminator`, a schema nested beyond the
 depth limit, a `$ref` that has percent encoding or goes to an `$id`, an `$anchor`
-or another file, or schemas that take too much work to unfold. The fingerprint
+or another file, or schemas that take too much work to unfold. The report then
+has a warning that says so, if there are differences. The fingerprint
 leaves out callbacks, webhooks and the `content` of a parameter, so a schema that
 one of them leads to is always expected on both sides. With `--briefs`, only the
 operations of the brief count.

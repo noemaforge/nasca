@@ -38,10 +38,13 @@ pub struct Contract<T, L> {
     pub uses: Fields<T, L>,
 }
 
-/// The work that an alignment may do before it gives up: one for each schema it
-/// visits, and the weight of each label it copies. Schemas that refer to each
-/// other can unfold without end, and faster than they nest.
-const MAX_WORK: usize = 100_000;
+/// The work that an alignment may always do before it gives up: one for each
+/// schema it visits, and the weight of each label it copies. Schemas that refer
+/// to each other can unfold without end, and faster than they nest.
+const MIN_WORK: usize = 100_000;
+/// How often it may, on top of that, do the work of reading both contracts once.
+/// A port that writes out every schema takes about once or twice.
+const READINGS: usize = 4;
 
 type Declared<'a, T, L> = BTreeMap<&'a T, &'a Schema<T, L>>;
 type Pair<T, L> = (Schema<T, L>, Schema<T, L>);
@@ -96,7 +99,7 @@ impl<'a, T: Ord + Clone, L: Clone> Aligner<'a, T, L> {
         Self {
             from: index(from),
             to: index(to),
-            work: MAX_WORK,
+            work: MIN_WORK,
             weigh,
             replaced: Vec::new(),
         }
@@ -218,6 +221,18 @@ pub(crate) fn align<'a, T: Ord + Clone, L: Clone>(
     (aligned, aligner.replaced)
 }
 
+/// The work of visiting every schema once.
+fn size<T, L>(fields: &[(T, Schema<T, L>)], weigh: fn(&L) -> usize) -> usize {
+    fields.iter().fold(0, |total, (_, schema)| {
+        total.saturating_add(match schema {
+            Schema::Ref(_) => 1,
+            Schema::Node(label, fields) => size(fields, weigh)
+                .saturating_add(weigh(label))
+                .saturating_add(1),
+        })
+    })
+}
+
 /// Aligns two contracts, or gives up. `mentions` holds every declared name that
 /// a label of either contract mentions, and `weigh` tells what copying a label
 /// costs, next to the 1 of visiting its schema.
@@ -230,6 +245,10 @@ pub fn align_contracts<T: Ord + Clone, L: Clone>(
     b: &Contract<T, L>,
 ) -> Option<(Contract<T, L>, Contract<T, L>)> {
     let mut aligner = Aligner::new(&a.declared, &b.declared, weigh);
+    for fields in [&a.declared, &a.uses, &b.declared, &b.uses] {
+        let size = size(fields, weigh).saturating_mul(READINGS);
+        aligner.work = aligner.work.saturating_add(size);
+    }
     let (uses, other_uses) = aligner.align_fields(fuel, &a.uses, &b.uses)?;
     let mut shared = BTreeMap::new();
     for (name, body) in &a.declared {

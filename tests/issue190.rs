@@ -317,6 +317,60 @@ fn a_reference_that_the_fingerprint_drops_keeps_its_schema() {
     }
 }
 
+/// A media type that refers to a schema, where its `schema` should.
+#[test]
+fn a_misplaced_reference_keeps_its_schema() {
+    let spec = |used: Value, media: Value, schemas: Value| {
+        let mut spec = contract(&[used, json!({})], schemas);
+        spec["paths"]["/r1"]["get"]["responses"]["200"]["content"]["application/json"] = media;
+        spec
+    };
+    let from = spec(
+        reference("Health"),
+        reference("Health"),
+        json!({"Health": health()}),
+    );
+    assert_differs(&from, &spec(health(), json!({}), json!({})));
+}
+
+/// Every operation of a large port writes its schemas out.
+#[test]
+fn a_large_port_is_compared() {
+    let wide = |at: usize| {
+        let properties: serde_json::Map<_, _> = (0..40)
+            .map(|field| {
+                (
+                    format!("f{field}"),
+                    json!({"type": "string", "minLength": at}),
+                )
+            })
+            .collect();
+        json!({"type": "object", "properties": properties})
+    };
+    let count = 2000;
+    let uses: Vec<_> = (0..count).map(|at| reference(&format!("S{at}"))).collect();
+    let schemas = (0..count).map(|at| (format!("S{at}"), wide(at))).collect();
+    let from = contract(&uses, Value::Object(schemas));
+    let written: Vec<_> = (0..count).map(wide).collect();
+    assert_same(&from, &contract(&written, json!({})));
+}
+
+#[test]
+fn the_report_says_when_schemas_are_compared_as_written() {
+    let mut discriminated = health();
+    discriminated["discriminator"] = json!({"propertyName": "status"});
+    let from = contract(
+        &[reference("Health")],
+        json!({"Health": discriminated.clone()}),
+    );
+    let (code, text) = gate(&from, &contract(&[discriminated], json!({})), None);
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("inline schemas were not compared"), "{text}");
+    let (code, text) = gate(&from, &from, None);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("inline schemas were not compared"), "{text}");
+}
+
 #[test]
 fn a_property_is_not_a_pattern() {
     let holder = |property: &str| {
