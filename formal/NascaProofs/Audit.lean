@@ -499,6 +499,9 @@ import NascaProofs.SchemaInline
 #print axioms Nasca.SchemaInline.written_out_aligns
 #print axioms Nasca.SchemaInline.renamed_reference_stays
 #print axioms Nasca.SchemaInline.unexplained_schema_is_reported
+#print axioms Nasca.SchemaInline.unexplained_port_schema_is_reported
+#print axioms Nasca.SchemaInline.mentioned_schema_is_the_same
 #print axioms Nasca.SchemaInline.inline_port_passes
 #print axioms Nasca.SchemaInline.different_inline_port_fails
 #print axioms Nasca.SchemaInline.renamed_port_fails
+#print axioms Nasca.SchemaInline.mentioned_schema_is_not_dropped

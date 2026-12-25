@@ -3,7 +3,7 @@
 
 `align` and `replaced` for every pair of small schemas (inline, a reference, a
 reference to a reference, a dangling reference, other fields in another order)
-against ten pairs of declarations, some of them recursive, with little fuel and
+against twelve pairs of declarations, some of them recursive, with little fuel and
 with enough. One case holds the answers for every pair of its `schemas`. `alignContracts` for every pair of small contracts built from
 the same parts.
 -/
@@ -57,16 +57,18 @@ def declarations : List Fields := [
   [(1, flat)],
   [(1, flat), (2, outer), (3, recursive), (4, .ref 1)],
   [(1, .node 1 [(1, leaf 3)]), (4, .ref 2)],
-  [(4, .ref 1), (3, .node 1 [(1, .node 1 [(1, .ref 3)])])]
+  [(4, .ref 1), (3, .node 1 [(1, .node 1 [(1, .ref 3)])])],
+  [(2, .node 1 [(1, flat), (2, leaf 3)]), (4, flat)]
 ]
 
 /-- The pairs of declarations that `align` runs on, by position. -/
 def declarationPairs : List (Nat × Nat) :=
-  [(0, 0), (1, 0), (2, 0), (0, 2), (2, 2), (2, 3), (3, 2), (2, 4), (4, 2), (1, 3)]
+  [(0, 0), (1, 0), (2, 0), (0, 2), (2, 2), (2, 3), (3, 2), (2, 4), (4, 2), (1, 3),
+    (2, 5), (5, 2)]
 
 def contracts : List Contract :=
   declarations.flatMap fun declared =>
-    [[], [(1, .ref 1)], [(1, flat)], [(1, .ref 2), (2, .ref 1)],
+    [[], [(1, .ref 1)], [(1, .ref 2), (2, .ref 1)],
       [(1, .node 1 [(1, flat), (2, leaf 3)]), (2, flat)], [(2, .ref 3)], [(1, .ref 4)],
       [(1, flat), (2, .ref 1)]].map fun uses => ⟨declared, uses⟩
 
@@ -90,9 +92,9 @@ def vectors : Vectors := {
           (arr (schemas.map fun a => arr (schemas.map fun b =>
             namesJson (replaced declarations[from_]! declarations[to_]! fuel a b)))) },
     { lean := "alignContracts", rust := "align_contracts",
-      cases := contracts.flatMap fun a => contracts.flatMap fun b => [6].map fun fuel =>
-        case (Json.mkObj [("fuel", toJson fuel), ("a", contractJson a), ("b", contractJson b)])
-          (pairJson contractJson (alignContracts fuel a b)) }
+      cases := contracts.flatMap fun a => contracts.flatMap fun b => [[], [1, 3]].map fun mentions =>
+        case (Json.mkObj [("fuel", toJson 6), ("mentions", toJson mentions), ("a", contractJson a), ("b", contractJson b)])
+          (pairJson contractJson (alignContracts 6 mentions a b)) }
   ]
 }
 

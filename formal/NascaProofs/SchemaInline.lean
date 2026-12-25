@@ -11,20 +11,37 @@ the two contracts:
 * where both sides have a reference, both stay, so a renamed schema is reported
   as before;
 * a schema that only one side declares is dropped if some reference to it was
-  replaced, and stays, to be reported, otherwise.
+  replaced and no label mentions it, and stays, to be reported, otherwise.
 
 The gate then compares the aligned contracts field by field. If the alignment
 gives up, it compares the contracts as they were written.
 
-A schema is a reference or a node: a label (its type, format and the other
-keywords that hold no schema) with subschemas under keys. A reference to a
-declaration that is itself a reference is not replaced. `fuel` bounds the
-nesting. Rust also gives up after a fixed number of schemas; that is the same
-outcome, `none`.
+A schema is a reference or a node: a label with subschemas under keys. A
+reference to a declaration that is itself a reference is not replaced. `fuel`
+bounds the nesting.
 
-Outside the model: how a contract becomes nodes, labels and keys, how a
-difference is worded, and references with keywords beside them, which Rust
-treats as nodes that nothing replaces.
+## What Rust owes the model
+
+* Only a schema that is nothing but `#/components/schemas/<name>`, with the name
+  unescaped, is a `ref`. A reference with keywords beside it, to another file or
+  to another place is a node, and its text is in the label. Equal names have
+  equal ids.
+* The label holds everything of the fingerprint's schema that is not a
+  subschema, the digest of a truncated schema included. Different contents have
+  different labels.
+* Keys differ by slot: a property called `items` is not the keyword `items`, and
+  the first `oneOf` is not the first `anyOf`. Places of the operations are named
+  by operation and position.
+* `mentions` holds every declared name that a label of either contract mentions,
+  wherever that label stands.
+* A `discriminator` gives schema names a meaning on the wire, in the schema that
+  has it and in those that extend it. If either contract has one, Rust does not
+  align them.
+* Rust may give up in more cases, such as after a fixed number of schemas. The
+  contracts are then compared as they were written.
+* Both contracts are reduced to the operations of a brief before the alignment.
+
+Outside the model: how a difference is worded and where it points.
 -/
 
 namespace Nasca.SchemaInline
@@ -155,35 +172,37 @@ def allReplaced (fuel : Nat) (a b : Contract) : List (Bool × Nat) :=
       | _ => false).flatMap
     fun pair => replaced a.declared b.declared fuel pair.1 pair.2
 
-/-- The declarations that stay: those of both sides, and those that no replaced
-reference accounts for. -/
-def staying (side : Bool) (names : List (Bool × Nat)) (own other : Fields) : Fields :=
-  own.filter fun entry => (find other entry.1).isSome || !names.contains (side, entry.1)
+/-- The declarations that stay: those of both sides, those that a label mentions,
+and those that no replaced reference accounts for. -/
+def staying (side : Bool) (mentions : List Nat) (names : List (Bool × Nat)) (own other : Fields) :
+    Fields :=
+  own.filter fun entry =>
+    (find other entry.1).isSome || mentions.contains entry.1 || !names.contains (side, entry.1)
 
 /-- Aligns two contracts. -/
-def alignContracts (fuel : Nat) (a b : Contract) : Option (Contract × Contract) :=
+def alignContracts (fuel : Nat) (mentions : List Nat) (a b : Contract) : Option (Contract × Contract) :=
   let names := allReplaced fuel a b
   match
     alignFields (align a.declared b.declared fuel) a.uses b.uses,
     replaceEach (fun name body =>
       match find b.declared name with
       | some other => (alignBodies a.declared b.declared fuel body other).map (·.1)
-      | none => some body) (staying false names a.declared b.declared),
+      | none => some body) (staying false mentions names a.declared b.declared),
     replaceEach (fun name body =>
       match find a.declared name with
       | some other => (alignBodies a.declared b.declared fuel other body).map (·.2)
-      | none => some body) (staying true names b.declared a.declared) with
+      | none => some body) (staying true mentions names b.declared a.declared) with
   | some (uses, uses'), some declared, some declared' =>
     some (⟨declared, uses⟩, ⟨declared', uses'⟩)
   | _, _, _ => none
 
 /-- The contracts that the gate compares. -/
-def compared (fuel : Nat) (a b : Contract) : Contract × Contract :=
-  (alignContracts fuel a b).getD (a, b)
+def compared (fuel : Nat) (mentions : List Nat) (a b : Contract) : Contract × Contract :=
+  (alignContracts fuel mentions a b).getD (a, b)
 
 /-- The schemas give the gate nothing to report. -/
-def Passes (fuel : Nat) (a b : Contract) : Prop :=
-  (compared fuel a b).1 = (compared fuel a b).2
+def Passes (fuel : Nat) (mentions : List Nat) (a b : Contract) : Prop :=
+  (compared fuel mentions a b).1 = (compared fuel mentions a b).2
 
 /-! ## A pass means the same shape -/
 
@@ -423,8 +442,8 @@ theorem find_of_key {fields : Fields} {key : Nat} :
       simp only [List.map_cons, List.mem_cons] at h
       exact ih (h.resolve_left (fun heq => hkey heq.symm))
 
-theorem alignContracts_shared {fuel : Nat} {a b c : Contract}
-    (h : alignContracts fuel a b = some (c, c)) : SharedAligned a.declared b.declared fuel := by
+theorem alignContracts_shared {fuel : Nat} {mentions : List Nat} {a b c : Contract}
+    (h : alignContracts fuel mentions a b = some (c, c)) : SharedAligned a.declared b.declared fuel := by
   intro name body body' ha hb
   unfold alignContracts at h
   dsimp only at h
@@ -453,11 +472,12 @@ theorem alignContracts_shared {fuel : Nat} {a b c : Contract}
 
 /-- When the gate has nothing to report, the port says the same as the original
 at every place where an operation uses a schema, to every depth. -/
-theorem pass_means_same_shape {fuel : Nat} {a b : Contract} (h : Passes fuel a b) (depth : Nat) :
+theorem pass_means_same_shape {fuel : Nat} {mentions : List Nat} {a b : Contract}
+    (h : Passes fuel mentions a b) (depth : Nat) :
     a.uses.map (fun use => (use.1, unfold a.declared depth use.2)) =
       b.uses.map (fun use => (use.1, unfold b.declared depth use.2)) := by
   unfold Passes compared at h
-  cases halign : alignContracts fuel a b with
+  cases halign : alignContracts fuel mentions a b with
   | none => simp only [halign, Option.getD_none] at h; rw [h]
   | some pair =>
     obtain ⟨c, c'⟩ := pair
@@ -552,14 +572,14 @@ theorem renamed_reference_stays {from_ to_ : Fields} {fuel a b : Nat} (h : a ≠
   cases fuel <;> simp [align, h]
 
 /-- A schema that only the original declares makes the port fail unless some
-reference to it was replaced. -/
-theorem unexplained_schema_is_reported {fuel : Nat} {a b : Contract} {name : Nat}
-    (ha : (find a.declared name).isSome = true) (hb : find b.declared name = none)
-    (h : (false, name) ∉ allReplaced fuel a b) : ¬Passes fuel a b := by
+reference to it was replaced and no label mentions it. -/
+theorem unexplained_schema_is_reported {fuel : Nat} {mentions : List Nat} {a b : Contract}
+    {name : Nat} (ha : (find a.declared name).isSome = true) (hb : find b.declared name = none)
+    (h : name ∈ mentions ∨ (false, name) ∉ allReplaced fuel a b) : ¬Passes fuel mentions a b := by
   intro hpass
   obtain ⟨body, hbody⟩ := Option.isSome_iff_exists.mp ha
   unfold Passes compared at hpass
-  cases halign : alignContracts fuel a b with
+  cases halign : alignContracts fuel mentions a b with
   | none =>
     simp only [halign, Option.getD_none] at hpass
     rw [hpass, hb] at hbody
@@ -579,7 +599,9 @@ theorem unexplained_schema_is_reported {fuel : Nat} {a b : Contract} {name : Nat
       obtain ⟨hdeclared, _⟩ := h1
       subst hdeclared
       obtain ⟨found, _, hfound⟩ := find_replaceEach (key := name) (value := body) hleft
-        (by rw [staying, find_filter (by simp [h])]; exact hbody)
+        (by
+          rw [staying, find_filter (by intro; rcases h with h | h <;> simp [h])]
+          exact hbody)
       have hkeys := replaceEach_keys hright
       have hmem : name ∈ declared.map (·.1) := find_key hfound
       rw [hkeys] at hmem
@@ -587,6 +609,64 @@ theorem unexplained_schema_is_reported {fuel : Nat} {a b : Contract} {name : Nat
       obtain ⟨entry, ⟨hentry, _⟩, hname⟩ := hmem
       exact absurd hb (find_of_key (List.mem_map.mpr ⟨entry, hentry, hname⟩))
     · cases halign
+
+/-- A schema that only the port declares makes the port fail unless some
+reference to it was replaced and no label mentions it. -/
+theorem unexplained_port_schema_is_reported {fuel : Nat} {mentions : List Nat} {a b : Contract}
+    {name : Nat} (hb : (find b.declared name).isSome = true) (ha : find a.declared name = none)
+    (h : name ∈ mentions ∨ (true, name) ∉ allReplaced fuel a b) : ¬Passes fuel mentions a b := by
+  intro hpass
+  obtain ⟨body, hbody⟩ := Option.isSome_iff_exists.mp hb
+  unfold Passes compared at hpass
+  cases halign : alignContracts fuel mentions a b with
+  | none =>
+    simp only [halign, Option.getD_none] at hpass
+    rw [← hpass, ha] at hbody
+    cases hbody
+  | some pair =>
+    obtain ⟨c, c'⟩ := pair
+    simp only [halign, Option.getD_some] at hpass
+    subst hpass
+    unfold alignContracts at halign
+    dsimp only at halign
+    split at halign
+    · rename_i uses uses' declared declared' _ hleft hright
+      simp only [Option.some.injEq, Prod.mk.injEq] at halign
+      obtain ⟨h1, h2⟩ := halign
+      rw [← h2] at h1
+      simp only [Contract.mk.injEq] at h1
+      obtain ⟨hdeclared, _⟩ := h1
+      subst hdeclared
+      obtain ⟨found, _, hfound⟩ := find_replaceEach (key := name) (value := body) hright
+        (by
+          rw [staying, find_filter (by intro; rcases h with h | h <;> simp [h])]
+          exact hbody)
+      have hkeys := replaceEach_keys hleft
+      have hmem : name ∈ declared.map (·.1) := find_key hfound
+      rw [hkeys] at hmem
+      simp only [staying, List.mem_map, List.mem_filter] at hmem
+      obtain ⟨entry, ⟨hentry, _⟩, hname⟩ := hmem
+      exact absurd ha (find_of_key (List.mem_map.mpr ⟨entry, hentry, hname⟩))
+    · cases halign
+
+/-- When the gate has nothing to report, a schema that a label mentions says the
+same in both contracts, or neither declares it. -/
+theorem mentioned_schema_is_the_same {fuel : Nat} {mentions : List Nat} {a b : Contract}
+    (h : Passes fuel mentions a b) {name : Nat} (hname : name ∈ mentions) (depth : Nat) :
+    unfold a.declared depth (.ref name) = unfold b.declared depth (.ref name) := by
+  have hsome : (find a.declared name).isSome = (find b.declared name).isSome := by
+    cases ha : find a.declared name <;> cases hb : find b.declared name <;> try rfl
+    · exact absurd h (unexplained_port_schema_is_reported (by simp [hb]) ha (.inl hname))
+    · exact absurd h (unexplained_schema_is_reported (by simp [ha]) hb (.inl hname))
+  unfold Passes compared at h
+  cases halign : alignContracts fuel mentions a b with
+  | none => simp only [halign, Option.getD_none] at h; rw [h]
+  | some pair =>
+    obtain ⟨c, c'⟩ := pair
+    simp only [halign, Option.getD_some] at h
+    subst h
+    exact aligned_same_shape (fuel := 0) (s := .ref name) (alignContracts_shared halign) depth
+      (by simp [align, hsome])
 
 /-! ## The contracts of issue #190
 
@@ -598,19 +678,27 @@ def goHealth : Contract := ⟨[(1, health)], [(1, .ref 1)]⟩
 
 /-- The port that writes `Health` out passes, in either direction. -/
 theorem inline_port_passes :
-    Passes 32 goHealth ⟨[], [(1, health)]⟩ ∧ Passes 32 ⟨[], [(1, health)]⟩ goHealth :=
+    Passes 32 [] goHealth ⟨[], [(1, health)]⟩ ∧ Passes 32 [] ⟨[], [(1, health)]⟩ goHealth :=
   ⟨rfl, rfl⟩
 
 /-- A port that writes out another type, or leaves the field out, fails. -/
 theorem different_inline_port_fails :
-    ¬Passes 32 goHealth ⟨[], [(1, .node 1 [(1, .node 3 [])])]⟩ ∧
-      ¬Passes 32 goHealth ⟨[], [(1, .node 1 [])]⟩ := by
+    ¬Passes 32 [] goHealth ⟨[], [(1, .node 1 [(1, .node 3 [])])]⟩ ∧
+      ¬Passes 32 [] goHealth ⟨[], [(1, .node 1 [])]⟩ := by
   constructor <;> intro h <;> have := pass_means_same_shape h 2 <;>
     simp [goHealth, health, unfold, head, find] at this
 
 /-- A port that renames `Health` still fails. -/
-theorem renamed_port_fails : ¬Passes 32 goHealth ⟨[(2, health)], [(1, .ref 2)]⟩ :=
-  unexplained_schema_is_reported (name := 1) rfl rfl (by simp [allReplaced, paired, shared,
+theorem renamed_port_fails : ¬Passes 32 [] goHealth ⟨[(2, health)], [(1, .ref 2)]⟩ :=
+  unexplained_schema_is_reported (name := 1) rfl rfl (.inr <| by simp [allReplaced, paired, shared,
     goHealth, find, replaced])
+
+/-- `Health` with a keyword beside the reference (label 7) at a second place: the
+port that writes the first out and declares nothing fails, because its second
+place refers to nothing. -/
+theorem mentioned_schema_is_not_dropped :
+    ¬Passes 32 [1] ⟨[(1, health)], [(1, .ref 1), (2, .node 7 [])]⟩
+      ⟨[], [(1, health), (2, .node 7 [])]⟩ :=
+  unexplained_schema_is_reported (name := 1) rfl rfl (.inl (by simp))
 
 end Nasca.SchemaInline

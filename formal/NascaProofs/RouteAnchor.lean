@@ -292,14 +292,22 @@ def Context.after (context : Context) : Token → Context
 def Context.ownsBlock (context : Context) (rest : List Token) : Bool :=
   !context.keyword && opensBlock rest
 
+/-- Whether the next argument starts with a string literal. -/
+def literalNext : List Token → Bool
+  | .comma :: .literal _ _ :: _ => true
+  | _ => false
+
 /-- Whether a group starts with the method as an enum case and then the path, and
 goes on as a declaration does: `b.add(.Get, "/nodes", 0)` or
-`app.on(.GET, "/nodes") { ... }`. Only the short form counts. A qualified name, as
-in `requestMatchers(HttpMethod.GET, "/nodes", "/other")`, also stands in calls that
-declare no route. -/
+`app.on(.GET, "/nodes") { ... }`. A second literal after the path may be more of
+the path, as in `app.on(.GET, "/users", ":id") { ... }`, so it refuses. A
+qualified name does not count, because Spring Security's
+`requestMatchers(HttpMethod.GET, "/nodes", ...)` declares no route. A client's
+`client.request(.GET, "/nodes", headers)` cannot be told apart and anchors, like
+`client.get("/nodes", headers)` in the head form. -/
 def enumForm (method path : Nat) (context : Context) : List Token → Bool
   | .scope :: .word named :: .comma :: .literal text _ :: rest =>
-    named == some method && text == path && !extended rest &&
+    named == some method && text == path && !extended rest && !literalNext rest &&
       (furtherArgument 0 rest || context.ownsBlock (afterGroup 0 rest))
   | _ => false
 
@@ -474,7 +482,7 @@ theorem after_head {context : Context} {token : Token} {method : Nat}
 theorem enumForm_iff {method path : Nat} {context : Context} {body : List Token} :
     enumForm method path context body = true ↔
       ∃ named rest, body = .scope :: .word (some method) :: .comma :: .literal path named :: rest ∧
-        extended rest = false ∧
+        extended rest = false ∧ literalNext rest = false ∧
         (furtherArgument 0 rest = true ∨ context.ownsBlock (afterGroup 0 rest) = true) := by
   constructor
   · intro h
@@ -482,11 +490,11 @@ theorem enumForm_iff {method path : Nat} {context : Context} {body : List Token}
     split at h
     · rename_i named text literalMethod rest
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true] at h
-      obtain ⟨⟨⟨rfl, rfl⟩, hext⟩, hdeclares⟩ := h
-      exact ⟨literalMethod, rest, rfl, hext, hdeclares⟩
+      obtain ⟨⟨⟨⟨rfl, rfl⟩, hext⟩, hnext⟩, hdeclares⟩ := h
+      exact ⟨literalMethod, rest, rfl, hext, hnext, hdeclares⟩
     · cases h
-  · rintro ⟨named, rest, rfl, hext, hdeclares⟩
-    simp [enumForm, hext, hdeclares]
+  · rintro ⟨named, rest, rfl, hext, hnext, hdeclares⟩
+    simp [enumForm, hext, hnext, hdeclares]
 
 theorem enumForm_spec {method path : Nat} {context : Context} {body : List Token}
     (h : enumForm method path context body = true) : hasPath path body ∧ hasMethod method body := by
@@ -740,31 +748,34 @@ theorem computed_method_is_refused :
 theorem enum_case_form :
     anchorMatches false 1 1
         [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
-          .literal 1 none, .comma, .literal 2 none, .closer] = true ∧
+          .literal 1 none, .comma, .word none, .closer] = true ∧
       anchorMatches false 1 1
         [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
           .literal 1 none, .closer, .opener true, .closer] = true := by
   decide
 
 /-- Another method, another path, `client.send(.GET, "/nodes")` with nothing to
-declare, a qualified name (`requestMatchers(HttpMethod.GET, "/nodes", "/other")`),
-and `post(.Get, "/nodes", 1)` do not anchor. -/
+declare, a qualified name, `post(.Get, "/nodes", 1)`, and a path that goes on in
+the next argument do not anchor. -/
 theorem enum_case_near_misses :
     anchorMatches false 2 1
         [.word none, .opener false, .scope, .word (some 1), .comma, .literal 1 none, .comma,
-          .literal 2 none, .closer] = false ∧
+          .word none, .closer] = false ∧
       anchorMatches false 1 1
         [.word none, .opener false, .scope, .word (some 1), .comma, .literal 2 none, .comma,
-          .literal 1 none, .closer] = false ∧
+          .word none, .closer] = false ∧
       anchorMatches false 1 1
         [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
           .literal 1 none, .closer] = false ∧
       anchorMatches false 1 1
         [.word none, .opener false, .word none, .scope, .word (some 1), .comma, .literal 1 none,
-          .comma, .literal 2 none, .closer] = false ∧
+          .comma, .word none, .closer] = false ∧
       anchorMatches false 1 1
         [.word (some 2), .opener false, .scope, .word (some 1), .comma, .literal 1 none, .comma,
-          .literal 2 none, .closer] = false := by
+          .word none, .closer] = false ∧
+      anchorMatches false 1 1
+        [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
+          .literal 1 none, .comma, .literal 2 none, .closer, .opener true, .closer] = false := by
   decide
 
 end Nasca.RouteAnchor

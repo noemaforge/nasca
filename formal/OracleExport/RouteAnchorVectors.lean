@@ -141,7 +141,12 @@ def spans : List (List Token) := [
   [get, opener, path],
   [get, brace, path, .closer],
   -- The method as an enum case before the path.
+  [name, .scope, name, opener, .scope, get, .comma, path, .comma, name, .closer],
   [name, .scope, name, opener, .scope, get, .comma, path, .comma, .literal 2 none, .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .comma, .literal 2 none, .closer, brace,
+    .closer],
+  [name, .scope, name, opener, .scope, get, .comma, path, .comma, name, .comma, .literal 2 none,
+    .closer],
   [name, .scope, name, opener, .scope, get, .comma, path, .closer, brace, .closer],
   [name, .scope, name, opener, .scope, get, .comma, path, .closer, .block],
   [.keyword, name, opener, .scope, get, .comma, path, .closer, brace, .closer],

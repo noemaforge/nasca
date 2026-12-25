@@ -56,7 +56,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
 | `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
-| `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issue #185) — mirrors `src/core/route_anchor.rs`. |
+| `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issues #185 and #191) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
 | `NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare (issue #142) — mirrors `src/core/probe_replay.rs`. |
 | `NascaProofs/ParamKey.lean` | Which key a handler reads a parameter by, as opposed to the variable that holds it (issue #162) — mirrors `src/core/param_key.rs`. |
@@ -249,7 +249,9 @@ refusal.
 | `list_of_other_items_is_refused` / `path_list_form` / `computed_path_list_is_refused` | Spring's `@GetMapping({"/nodes", "/nodes/"})` declares each path in the list. A list that holds anything but whole string literals declares none. |
 | `declarations_do_not_mix` / `handler_name_is_not_a_method` / `concatenated_path_is_refused` / `no_method_is_refused` / `client_calls_are_refused` / `label_after_positional_is_refused` / `computed_method_is_refused` | Near misses that must stay refused. |
 | `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` / `block_forms` | The declarations of issue #185 that are accepted. |
-| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `listsPath_hasPath`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `after_head`, `anchorFrom_spec`) | Used above; all are audited. |
+| `enumForm_iff` / `enum_case_form` | Blood's `b.add(.Get, "/nodes", 1)` and Vapor's `app.on(.GET, "/nodes") { ... }` (issue #191) anchor: the short enum case, the path, and then something that is not another literal. |
+| `enum_case_near_misses` | A qualified `HttpMethod.GET`, a path that goes on in the next argument, another method or path, and a call with nothing more do not. |
+| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `listsPath_hasPath`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `enumForm_spec`, `after_head`, `anchorFrom_spec`) | Used above; all are audited. |
 
 ### `Bundle.lean` (`src/core/bundle.rs`)
 
@@ -290,7 +292,7 @@ refusal.
 | `anchor_needs_evidence` / `read_key_is_spelled` | Nothing anchors without the older rule or a key that is spelled in the span. |
 | `every_lookup_is_found` / `given_name_is_bound` | No lookup is missed because of what precedes it, and a name given directly to one is bound to it. |
 | `other_locations_do_not_count` | A header lookup neither anchors nor refuses a query parameter. |
-| `named_key_anchors` / `key_evidence_is_a_call` | A response header, and an API key sent in a header, are also anchored by a recognised call that names exactly that header, and by nothing else that the older rule refuses. |
+| `named_key_anchors` / `key_evidence_is_a_call` | A response header, and an API key sent in a header, are also anchored by a recognised call that names exactly that header, and by nothing else that the older rule refuses. The call shows that the code handles the header, not that the route refuses a request without it. |
 | `keyAnchors_iff` / `key_rule_only_adds` | Nothing that the older rule accepts is refused. |
 | Supporting lemmas (`reads_iff`, `holds_iff`, `access_has_form`, `afterOpening_mem`, `labelledKey_spelled`, `readKey_spelled`, `accesses_suffix`, `walk_append`) | Used above; all are audited. |
 
@@ -352,7 +354,8 @@ function, so `tests/issue147.rs` compares the bytes instead.
 | --- | --- |
 | `pass_means_same_shape` / `aligned_same_shape` | When the schemas of two aligned contracts do not differ, every place where an operation uses a schema says the same in both, however deep, with every reference followed. |
 | `written_out_aligns` / `inline_port_passes` | A port that writes out a schema that is not recursive has no difference there. |
-| `unexplained_schema_is_reported` | A schema that only the original declares is still reported, unless a reference to it was compared with an inline schema. |
+| `unexplained_schema_is_reported` / `unexplained_port_schema_is_reported` | A schema that only one side declares is still reported, unless a reference to it was compared with an inline schema and nothing else mentions it. |
+| `mentioned_schema_is_the_same` / `mentioned_schema_is_not_dropped` | A schema that is named beside other keywords, where no reference is followed, says the same in both contracts or neither declares it. |
 | `renamed_reference_stays` / `renamed_port_fails` | A renamed schema is reported as before. |
 | `different_inline_port_fails` | An inline schema with another type, or without a field, is reported. |
 | Supporting lemmas (the rest of the file) | Used above; all are audited. |

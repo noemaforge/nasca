@@ -78,7 +78,13 @@ Statements:
 Ids:
 
 * They are made for one location. Header names that differ in case are equal
-  only when the parameter itself is a header.
+  only when the element itself is a header: a header parameter, a response
+  header, or the header of an API key.
+* A header that a response sets, and a header that holds an API key, are
+  locations of their own. The calls that set a response header are no evidence
+  for a request's header, nor the other way round. An API key has only those
+  lookups whose receiver is the request: `resp.Header.Get("X-Key")` reads what
+  another service answered.
 * `identifier` is the older rule on the original text. Its other spellings of a
   name (`pageSize` for `page_size`) are never given to `anchors`.
 * PHP's `$` is left out of variables, but `$_GET` stays a word of its own.

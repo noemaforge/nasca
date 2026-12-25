@@ -159,6 +159,6 @@ T2.7 decoder must map:
 - **Context**: `items`, `markers`, `cost`, `plan`, `smallest` and `citations`, for
   75 small contracts with every number of shown lines and every budget. The marker
   cost goes up and down with the number, so a longer view can cost less.
-- **SchemaInline**: `align` and `replaced` (every pairing of 16 schemas, for 10
+- **SchemaInline**: `align` and `replaced` (every pairing of 16 schemas, for 12
   pairs of declarations, with little fuel and with enough) and `alignContracts`
-  (every pairing of 40 contracts).
+  (every pairing of 42 contracts, with and without schemas that a label mentions).
