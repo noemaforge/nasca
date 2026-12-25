@@ -200,8 +200,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/SchemaInline.lean"
-read_against = "3c44eadb1db7"
-read_digest = "v1:sha256:a7c8d2973394f844096113441df66b017b2034e8d4c7842950016dc9405b9392"
+read_against = "4e846dc5b524"
+read_digest = "v1:sha256:a9e1a82fa1b44a32ca7a103bf63062005eb7cb2b6f1825240ab9135848f1bf28"
 # Turning a fingerprint into these schemas and back
 # (`src/core/schema_places.rs`) is outside the model. The model's comment states
 # what it owes it.
