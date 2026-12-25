@@ -10,7 +10,6 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
-#[allow(dead_code)]
 #[path = "support/port_fixture.rs"]
 mod port_fixture;
 
