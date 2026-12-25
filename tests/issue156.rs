@@ -170,6 +170,8 @@ fn serde_tag_and_content_names_anchor_their_attribute() {
 
 fn property(citation: Citation, required: bool) -> PropertyDraft {
     PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         schema_type: SchemaType::String,
         format: None,
         schema_ref: None,
@@ -209,6 +211,8 @@ fn portable_verify_anchors_the_serde_tag_property() {
     let batch = app.next(Some(TaskKind::Schema), 10).expect("claim");
     let claim_id = batch.claim_id.clone();
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:QuestionInput".to_owned(),
         name: "QuestionInput".to_owned(),
         source_kind: SourceKind::DeterministicStatic,

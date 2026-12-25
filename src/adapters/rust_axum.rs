@@ -61,15 +61,16 @@
 //! `pin_project`, `pin_project_lite`, `paste`, `bitflags`) is transparent
 //! instead: their brace bodies are scanned for real items.
 //!
-//! Enums are projected into the same property map because the schema
-//! contract has no `enum`/`oneOf` element; this is a documented limitation of
-//! the flat property model:
+//! An externally tagged enum (serde's default) with only unit variants is a
+//! string, and its variants are recorded as the allowed values
+//! ([`AdapterEnumValue`]). Other enums are projected into the property map
+//! because the schema contract has no `oneOf`; this is a documented limitation
+//! of the flat property model:
 //!
-//! - Externally tagged enums (serde's default) keep one property per variant
+//! - Externally tagged enums with a payload keep one property per variant
 //!   keyed by wire name: unit variants as `string`, newtype variants with the
 //!   inner mapping, tuple variants as `array`, struct variants as `object`.
-//!   That is exact for payload variants (`{ "Variant": payload }`) and a value
-//!   inventory for unit variants (`"Variant"`).
+//!   That is exact for payload variants (`{ "Variant": payload }`).
 //! - `#[serde(tag = "...")]` (internally tagged) enums expose the tag as a
 //!   required string. Struct-variant fields and newtype payloads that resolve
 //!   to a discovered struct are inlined as *optional* properties: a field only
@@ -139,13 +140,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::core::discovery::{Method, Transport};
-use crate::core::fragment::{Citation, SchemaType, SourceKind, is_valid_route_path};
+use crate::core::fragment::{Citation, EnumValue, SchemaType, SourceKind, is_valid_route_path};
 use crate::io::citation_reader::{MAX_SPAN_LINE_DIFF, operation_anchor_matches, strip_comments};
 
 use super::{
-    AdapterDiscovery, AdapterError, AdapterExclusion, AdapterProperty, AdapterRoute, AdapterSchema,
-    DiscoverOptions, FrameworkAdapter, GlobPattern, path_template::normalize_path_template,
-    route_key,
+    AdapterDiscovery, AdapterEnumValue, AdapterError, AdapterExclusion, AdapterProperty,
+    AdapterRoute, AdapterSchema, DiscoverOptions, FrameworkAdapter, GlobPattern,
+    path_template::normalize_path_template, route_key,
 };
 
 /// Canonical catch-all path used for `.fallback(...)` / `.fallback_service(...)`
@@ -5608,6 +5609,8 @@ struct SchemaDraft {
     name: String,
     citation: Citation,
     properties: Vec<PropertyInfo>,
+    /// The variants of an enum whose values are strings.
+    enum_values: Vec<AdapterEnumValue>,
     /// Retained for tests and future shape diagnostics.
     #[allow(dead_code)]
     shape: SchemaShape,
@@ -5617,6 +5620,7 @@ impl SchemaDraft {
     fn into_adapter_schema(self) -> AdapterSchema {
         let mut schema =
             AdapterSchema::new(self.name, SourceKind::DeterministicStatic, self.citation);
+        schema.enum_values = self.enum_values;
         for property in self.properties {
             if property.flattened {
                 continue;
@@ -6427,6 +6431,7 @@ fn parse_struct_item(
             name,
             citation: declaration_citation(lines, rel, attrs, name_start, header),
             properties,
+            enum_values: Vec::new(),
             shape,
         }),
         next,
@@ -6739,15 +6744,35 @@ fn tagged_enum_properties(
     properties
 }
 
-/// serde's default (externally tagged) representation: the variant name is a
-/// real wire key for payload variants and a value inventory for unit ones.
-fn externally_tagged_enum_properties(variants: &[VariantInfo]) -> Vec<PropertyInfo> {
+/// The values of an enum with only unit variants in serde's default (externally
+/// tagged) representation, where each is sent as its name.
+fn unit_enum_values(container: &SerdeAttrs, variants: &[VariantInfo]) -> Vec<AdapterEnumValue> {
     let all_unit = variants
         .iter()
         .all(|variant| matches!(variant.payload, VariantPayload::Unit));
+    if !all_unit || container.tag.is_some() || container.untagged {
+        return Vec::new();
+    }
+    let mut values: Vec<AdapterEnumValue> = Vec::new();
+    for variant in variants {
+        let value = EnumValue::Text(variant.wire_name.clone());
+        if !values.iter().any(|existing| existing.value == value) {
+            values.push(AdapterEnumValue {
+                name: variant.rust_name.clone(),
+                value,
+                citation: variant.citation.clone(),
+            });
+        }
+    }
+    values
+}
+
+/// serde's default (externally tagged) representation: the variant name is the
+/// wire key of its payload.
+fn externally_tagged_enum_properties(variants: &[VariantInfo]) -> Vec<PropertyInfo> {
     let mut properties: Vec<PropertyInfo> = Vec::new();
     for variant in variants {
-        let property = variant_property(variant, all_unit);
+        let property = variant_property(variant, false);
         if !properties
             .iter()
             .any(|existing| existing.name == property.name)
@@ -6851,11 +6876,17 @@ fn parse_enum_item(
     let schema = if item_attrs.derive_serde {
         let variants = parse_enum_variants(source, lines, rel, open, close, &item_attrs.serde);
         let citation = declaration_citation(lines, rel, attrs, name_start, open);
-        let properties = enum_properties(&item_attrs.serde, &variants, &citation);
+        let enum_values = unit_enum_values(&item_attrs.serde, &variants);
+        let properties = if enum_values.is_empty() {
+            enum_properties(&item_attrs.serde, &variants, &citation)
+        } else {
+            Vec::new()
+        };
         Some(SchemaDraft {
             name,
             citation,
             properties,
+            enum_values,
             shape: SchemaShape::Object,
         })
     } else {
@@ -8846,11 +8877,16 @@ pub struct ExplicitWins {
 "#;
         let drafts = scan_source(source);
         let names = |schema: &str| -> Vec<String> {
-            find_draft(&drafts, schema)
+            let draft = find_draft(&drafts, schema);
+            let values = draft.enum_values.iter().map(|member| match &member.value {
+                EnumValue::Text(value) => value.clone(),
+                EnumValue::Number(value) => value.to_string(),
+            });
+            let properties = draft
                 .properties
                 .iter()
-                .map(|property| property.name.clone())
-                .collect()
+                .map(|property| property.name.clone());
+            properties.chain(values).collect()
         };
         assert_eq!(names("Camel"), ["runId", "httpStatusCode"]);
         assert_eq!(names("Pascal"), ["RunId"]);
@@ -8953,16 +8989,15 @@ pub enum RunState {
         assert_eq!(optional_note.schema_type, SchemaType::String);
         assert!(!optional_note.required);
 
-        // Enum discriminator inventory mirrors variant wire/rust names.
+        // The variants of an enum are values, not properties.
         let state = find_schema(&discovery, "RunState");
-        let in_progress = &state.property_metadata["in_progress"];
-        assert_eq!(in_progress.rust_name, "InProgress");
-        assert_eq!(in_progress.wire_name, "in_progress");
-        assert_eq!(in_progress.schema_type, SchemaType::String);
-        assert!(!in_progress.required);
-        let done = &state.property_metadata["done"];
-        assert_eq!(done.rust_name, "Finished");
-        assert_eq!(done.wire_name, "done");
+        assert!(state.property_metadata.is_empty() && state.property_spans.is_empty());
+        let member = |name: &str| {
+            let member = state.enum_values.iter().find(|member| member.name == name);
+            member.expect("member").value.to_string()
+        };
+        assert_eq!(member("InProgress"), "\"in_progress\"");
+        assert_eq!(member("Finished"), "\"done\"");
     }
 
     #[test]
@@ -9003,18 +9038,13 @@ pub enum Untagged {
         let drafts = scan_source(source);
 
         let status = find_draft(&drafts, "RunStatus");
-        let names: Vec<&str> = status
-            .properties
+        let values: Vec<String> = status
+            .enum_values
             .iter()
-            .map(|property| property.name.as_str())
+            .map(|member| member.value.to_string())
             .collect();
-        assert_eq!(names, ["pending", "running", "finished"]);
-        assert!(
-            status
-                .properties
-                .iter()
-                .all(|property| property.schema_type == SchemaType::String)
-        );
+        assert_eq!(values, ["\"pending\"", "\"running\"", "\"finished\""]);
+        assert!(status.properties.is_empty());
 
         let turn = find_draft(&drafts, "TurnOpWire");
         let tag = find_property(turn, "type");

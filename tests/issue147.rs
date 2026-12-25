@@ -123,6 +123,12 @@ fn evidence() -> Value {
         );
     }
     elements.insert(format!("{get}/summary"), json!({"evidence": "inferred"}));
+    for constraint in ["0/minimum", "1/enum/0", "1/enum/1"] {
+        elements.insert(
+            format!("{get}/parameters/{constraint}"),
+            json!({"evidence": "cited", "citation": {"file": "src/shop.py", "start_line": 1, "end_line": 1}}),
+        );
+    }
     json!({
         "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
         "format_version": "1.1",

@@ -55,11 +55,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::dependency::Dependency;
 use crate::core::evidence::{ElementKind, Evidence};
-use crate::core::fragment::{ParameterLocation, description_allowed, is_valid_route_path};
+use crate::core::fragment::{
+    Constraint, ParameterLocation, description_allowed, is_valid_route_path,
+};
 use crate::core::lexical::{self, Family};
 use crate::core::param_source::{self, HeaderUse, Syntax};
 use crate::core::path_template::normalize_path_template;
 use crate::core::route_anchor::{self, LiteralSpan};
+use crate::core::value_source::{self, Language};
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
 use crate::io::js_lex::JsLexTracker;
 use crate::io::store::DropRecord;
@@ -235,6 +238,13 @@ impl<'a> AnchorRules<'a> {
                 let identifier = identifier_anchor_matches_in(text, name, language);
                 header_anchor_matches_in(text, name, HeaderUse::Set, identifier, language)
             }
+            (
+                ElementKind::Param
+                | ElementKind::RequestField
+                | ElementKind::ResponseField
+                | ElementKind::Header,
+                AnchorTarget::Constraint { constraint, names },
+            ) => constraint_anchor_matches_in(text, constraint, names, language),
             (ElementKind::StatusCode, AnchorTarget::StatusCode(code)) => {
                 status_code_anchor_matches_in(text, *code, self, language)
             }
@@ -291,6 +301,13 @@ pub enum AnchorTarget {
         name: String,
         /// Where it is sent.
         location: ParameterLocation,
+    },
+    /// An allowed value, a bound or a pattern ([`crate::core::constraint`]).
+    Constraint {
+        /// What the span has to show.
+        constraint: Constraint,
+        /// The names of the constrained element on the wire and in the code.
+        names: Vec<String>,
     },
     /// HTTP status code: explicit literal, adapter symbol, or (for 200 only)
     /// an adapter implicit-OK marker.
@@ -3314,6 +3331,45 @@ fn header_anchor_matches_in(
         let literals = literal_spans(text, language);
         param_source::header_anchors(syntax, text, &literals, name, header_use, other)
     })
+}
+
+/// Whether `text` shows an allowed value, a bound or a pattern of the element
+/// that is called one of `names`.
+fn constraint_anchor_matches_in(
+    text: &str,
+    constraint: &Constraint,
+    names: &[String],
+    language: AnchorLanguage,
+) -> bool {
+    let literals = literal_spans(text, language);
+    let language = value_language(language);
+    match constraint {
+        Constraint::Value(value) => value_source::value_anchors(language, text, &literals, value),
+        Constraint::Pattern(pattern) => {
+            value_source::pattern_anchors(language, text, &literals, pattern)
+        }
+        Constraint::Bound(bound, value) => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            value_source::bound_anchors(language, text, &literals, &names, *bound, value)
+        }
+    }
+}
+
+/// The language as [`crate::core::value_source`] knows it.
+const fn value_language(language: AnchorLanguage) -> Language {
+    match language {
+        AnchorLanguage::Rust => Language::Rust,
+        AnchorLanguage::Python => Language::Python,
+        AnchorLanguage::JavaScript => Language::JavaScript,
+        AnchorLanguage::Go => Language::Go,
+        AnchorLanguage::Other(Family::CLike) => Language::Java,
+        AnchorLanguage::Other(Family::CNested) => Language::Kotlin,
+        AnchorLanguage::Other(Family::Csharp) => Language::Csharp,
+        AnchorLanguage::Other(Family::Swift) => Language::Swift,
+        AnchorLanguage::Other(Family::Php) => Language::Php,
+        AnchorLanguage::Other(Family::Ruby) => Language::Ruby,
+        AnchorLanguage::Other(_) => Language::Other,
+    }
 }
 
 /// The language as [`crate::core::param_source`] knows it.

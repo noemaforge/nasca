@@ -1045,6 +1045,8 @@ mod tests {
     fn descriptions_are_keyed_at_the_description_element() {
         use crate::core::fragment::{SchemaFragment, SchemaType, SourceKind};
         let draft = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Thing".to_owned(),
             name: "Thing".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -1053,6 +1055,8 @@ mod tests {
             properties: BTreeMap::from([(
                 "id".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     schema_type: SchemaType::String,
                     format: None,
                     schema_ref: None,

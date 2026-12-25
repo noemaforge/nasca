@@ -1643,6 +1643,8 @@ fn seed_probe_route(repo: &Path) {
         snippet: "pub struct Route {".to_owned(),
     };
     let property = PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         nullable: false,
         schema_type: SchemaType::String,
         format: None,

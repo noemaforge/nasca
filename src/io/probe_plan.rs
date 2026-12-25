@@ -1320,6 +1320,8 @@ mod tests {
 
     fn prop(schema_type: SchemaType) -> PropertyDraft {
         PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type,
             format: None,
@@ -1393,6 +1395,8 @@ mod tests {
 
     fn schema(name: &str, properties: BTreeMap<String, PropertyDraft>) -> SchemaFragment {
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: format!("schema:{name}"),
             name: name.to_owned(),
             source_kind: crate::core::fragment::SourceKind::DeterministicStatic,
@@ -1465,6 +1469,8 @@ mod tests {
     #[test]
     fn path_param_get_chains_from_list_endpoint_saving_id() {
         let items = PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type: SchemaType::Array,
             format: None,
@@ -1474,6 +1480,8 @@ mod tests {
             description: None,
             properties: BTreeMap::new(),
             items: Some(Box::new(PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -1491,6 +1499,7 @@ mod tests {
                 Method::Get,
                 "/api/runs/{id}/config",
                 vec![ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "id".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -1535,6 +1544,7 @@ mod tests {
                 Method::Get,
                 "/api/runs/{id}",
                 vec![ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "id".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -1573,6 +1583,7 @@ mod tests {
             Method::Get,
             "/api/search",
             vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "q".to_owned(),
                 location: ParameterLocation::Query,
                 required: true,
@@ -1604,6 +1615,8 @@ mod tests {
                 (
                     "tags".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Array,
                         format: None,
@@ -1618,6 +1631,8 @@ mod tests {
                 (
                     "meta".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Object,
                         format: None,
@@ -1763,6 +1778,7 @@ mod tests {
 
     fn path_parameter(name: &str) -> ParameterDraft {
         ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name: name.to_owned(),
             location: ParameterLocation::Path,
             required: true,
@@ -2279,6 +2295,7 @@ mod tests {
                 Method::Get,
                 "/api/aa/{id}",
                 vec![ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "id".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -2295,6 +2312,7 @@ mod tests {
                 Method::Get,
                 "/api/aa/{id}",
                 vec![ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "id".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -2349,6 +2367,8 @@ mod tests {
     #[test]
     fn kindread_like_fixture_generates_every_safe_get_step() {
         let items = PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type: SchemaType::Array,
             format: None,
@@ -2358,6 +2378,8 @@ mod tests {
             description: None,
             properties: BTreeMap::new(),
             items: Some(Box::new(PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -2375,6 +2397,7 @@ mod tests {
         let run_list = schema("RunList", BTreeMap::from([("items".to_owned(), items)]));
         let path_parameter = || {
             vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "id".to_owned(),
                 location: ParameterLocation::Path,
                 required: true,

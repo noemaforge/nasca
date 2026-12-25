@@ -180,19 +180,21 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::constraint;
 use crate::core::dependency::Dependency;
 use crate::core::discovery::{Method, Transport};
 use crate::core::evidence::{ElementKind, Evidence, is_admissible, merge_evidence};
 use crate::core::fragment::{
-    Citation, FragmentError, ParameterDraft, ParameterLocation, PropertyDraft, RequestBodyDraft,
-    ResponseDraft, RouteFragment, SchemaFragment, SchemaType, SecurityDraft, SourceKind,
+    Citation, Cited, Constraints, EnumValue, FragmentError, ParameterDraft, ParameterLocation,
+    PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
+    SecurityDraft, SourceKind,
 };
 use crate::core::path_template::normalize_path_template;
 use crate::io::citation_reader::{MAX_SPAN_LINE_DIFF, VerifiedElement};
 pub use crate::io::pointer::security_scheme_pointer;
 use crate::io::pointer::{
-    append_token, escape_token, is_static_fallback_route, route_pointer, schema_pointer,
-    static_fallback_pointer,
+    append_token, enum_value_pointer, escape_token, is_static_fallback_route, route_pointer,
+    schema_pointer, static_fallback_pointer,
 };
 
 /// One verified evidence entry keyed by its canonical JSON Pointer.
@@ -1009,7 +1011,7 @@ impl Emitter<'_> {
         &self,
         entries: &mut Vec<(String, Yaml)>,
         pointer: &str,
-        children: &[(&str, String)],
+        children: &[(String, String)],
     ) {
         if !self.inline_evidence {
             return;
@@ -1038,7 +1040,7 @@ impl Emitter<'_> {
                         dependencies_yaml(&child.depends_on),
                     ));
                 }
-                child_entries.push(((*key).to_owned(), Yaml::Map(child_entry)));
+                child_entries.push((key.clone(), Yaml::Map(child_entry)));
             }
         }
         if !child_entries.is_empty() {
@@ -1059,6 +1061,52 @@ impl Emitter<'_> {
                     .collect(),
             )
         }
+    }
+
+    /// Write the allowed values, the pattern and the bounds of the element at
+    /// `pointer`, and return the pointer of each for the inline evidence.
+    fn build_constraints(
+        &mut self,
+        pointer: &str,
+        constraints: &Constraints,
+        pattern: Option<&Cited<String>>,
+        default_evidence: Evidence,
+        entries: &mut Vec<(String, Yaml)>,
+    ) -> Result<Vec<(String, String)>, EmitError> {
+        let mut children = Vec::new();
+        for (index, value) in constraints.values.iter().enumerate() {
+            let child = enum_value_pointer(pointer, index);
+            self.record_structural(&child, default_evidence, &value.citation)?;
+            children.push((format!("enum/{index}"), child));
+        }
+        let nullable = self.nullable.contains(pointer);
+        let values = constraint::written(nullable, &constraints.values);
+        if !values.is_empty() {
+            let values = values.into_iter().map(|value| match value {
+                Some(value) => match value.value {
+                    EnumValue::Text(value) => Yaml::Str(value),
+                    EnumValue::Number(value) => Yaml::Number(value),
+                },
+                None => Yaml::Null,
+            });
+            entries.push(("enum".to_owned(), Yaml::Seq(values.collect())));
+        }
+        if let Some(pattern) = pattern {
+            let child = append_token(pointer, "pattern");
+            self.record_structural(&child, default_evidence, &pattern.citation)?;
+            entries.push(("pattern".to_owned(), Yaml::Str(pattern.value.clone())));
+            children.push(("pattern".to_owned(), child));
+        }
+        for (bound, value) in constraints.bounds() {
+            let child = append_token(pointer, bound.keyword());
+            self.record_structural(&child, default_evidence, &value.citation)?;
+            entries.push((
+                bound.keyword().to_owned(),
+                Yaml::Number(value.value.clone()),
+            ));
+            children.push((bound.keyword().to_owned(), child));
+        }
+        Ok(children)
     }
 
     fn check_schema_ref(&self, pointer: &str, target: &str) -> Result<(), EmitError> {
@@ -1159,10 +1207,21 @@ impl Emitter<'_> {
             self.record_description(&description_pointer)?;
         }
 
-        let mut entries = vec![("type".to_owned(), Yaml::Str("object".to_owned()))];
+        let mut entries = vec![(
+            "type".to_owned(),
+            Yaml::Str(schema.schema_type.as_str().to_owned()),
+        )];
         if let Some(description) = &schema.description {
             entries.push(("description".to_owned(), Yaml::Str(description.clone())));
         }
+        let mut children = self.build_constraints(
+            &pointer,
+            &schema.constraints,
+            None,
+            default_evidence,
+            &mut entries,
+        )?;
+        children.insert(0, ("description".to_owned(), description_pointer));
         let required = required_properties(&schema.properties);
         if !required.is_empty() {
             entries.push(("required".to_owned(), Yaml::Seq(required)));
@@ -1179,11 +1238,7 @@ impl Emitter<'_> {
             }
             entries.push(("properties".to_owned(), Yaml::Map(properties)));
         }
-        self.attach_inline_evidence(
-            &mut entries,
-            &pointer,
-            &[("description", description_pointer)],
-        );
+        self.attach_inline_evidence(&mut entries, &pointer, &children);
         Ok(Yaml::Map(entries))
     }
 
@@ -1216,6 +1271,14 @@ impl Emitter<'_> {
         if let Some(description) = &property.description {
             entries.push(("description".to_owned(), Yaml::Str(description.clone())));
         }
+        let mut children = self.build_constraints(
+            pointer,
+            &property.constraints,
+            property.pattern.as_deref(),
+            default_evidence,
+            &mut entries,
+        )?;
+        children.insert(0, ("description".to_owned(), description_pointer));
         if property.schema_type == SchemaType::Object {
             let required = required_properties(&property.properties);
             if !required.is_empty() {
@@ -1241,11 +1304,7 @@ impl Emitter<'_> {
             let items_yaml = self.build_schema_node(&items_ptr, items, default_evidence)?;
             entries.push(("items".to_owned(), items_yaml));
         }
-        self.attach_inline_evidence(
-            &mut entries,
-            pointer,
-            &[("description", description_pointer)],
-        );
+        self.attach_inline_evidence(&mut entries, pointer, &children);
         Ok(Yaml::Map(entries))
     }
 
@@ -1395,9 +1454,9 @@ impl Emitter<'_> {
             &mut entries,
             &pointer,
             &[
-                ("summary", summary_pointer),
-                ("description", description_pointer),
-                ("security", security_pointer),
+                ("summary".to_owned(), summary_pointer),
+                ("description".to_owned(), description_pointer),
+                ("security".to_owned(), security_pointer),
             ],
         );
         Ok(Yaml::Map(entries))
@@ -1437,12 +1496,16 @@ impl Emitter<'_> {
         if let Some(pattern) = &parameter.pattern {
             schema.push(("pattern".to_owned(), Yaml::Str(pattern.clone())));
         }
-        entries.push(("schema".to_owned(), Yaml::Map(schema)));
-        self.attach_inline_evidence(
-            &mut entries,
+        let mut children = self.build_constraints(
             pointer,
-            &[("description", description_pointer)],
-        );
+            &parameter.constraints,
+            None,
+            Evidence::Cited,
+            &mut schema,
+        )?;
+        children.insert(0, ("description".to_owned(), description_pointer));
+        entries.push(("schema".to_owned(), Yaml::Map(schema)));
+        self.attach_inline_evidence(&mut entries, pointer, &children);
         Ok(Yaml::Map(entries))
     }
 
@@ -1475,7 +1538,7 @@ impl Emitter<'_> {
         self.attach_inline_evidence(
             &mut entries,
             pointer,
-            &[("description", description_pointer)],
+            &[("description".to_owned(), description_pointer)],
         );
         Ok(Yaml::Map(entries))
     }
@@ -1539,7 +1602,7 @@ impl Emitter<'_> {
         self.attach_inline_evidence(
             &mut entries,
             pointer,
-            &[("description", description_pointer)],
+            &[("description".to_owned(), description_pointer)],
         );
         Ok(Yaml::Map(entries))
     }
@@ -1560,7 +1623,7 @@ impl Emitter<'_> {
         self.attach_inline_evidence(
             &mut entries,
             pointer,
-            &[("description", description_pointer)],
+            &[("description".to_owned(), description_pointer)],
         );
         Ok(Yaml::Map(entries))
     }
@@ -1577,6 +1640,13 @@ impl Emitter<'_> {
         if let Some(format) = &header.format {
             entries.push(("format".to_owned(), Yaml::Str(format.clone())));
         }
+        self.build_constraints(
+            pointer,
+            &header.constraints,
+            header.pattern.as_deref(),
+            Evidence::Cited,
+            &mut entries,
+        )?;
         if header.schema_type == SchemaType::Object {
             let required = required_properties(&header.properties);
             if !required.is_empty() {
@@ -1911,6 +1981,8 @@ fn render_evidence_json(
 enum Yaml {
     Bool(bool),
     Int(i64),
+    Number(serde_json::Number),
+    Null,
     Str(String),
     Seq(Vec<Yaml>),
     FlowSeq(Vec<Yaml>),
@@ -2022,6 +2094,8 @@ fn render_scalar(value: &Yaml) -> String {
         Yaml::Bool(true) => "true".to_owned(),
         Yaml::Bool(false) => "false".to_owned(),
         Yaml::Int(number) => number.to_string(),
+        Yaml::Number(number) => number.to_string(),
+        Yaml::Null => "null".to_owned(),
         Yaml::Str(text) => quote_string(text),
         _ => unreachable!("render_scalar called on a collection"),
     }
@@ -2104,6 +2178,8 @@ mod tests {
         properties.insert(
             "id".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -2118,6 +2194,8 @@ mod tests {
         properties.insert(
             "seed".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -2132,6 +2210,8 @@ mod tests {
         properties.insert(
             "tags".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Array,
                 format: None,
@@ -2141,6 +2221,8 @@ mod tests {
                 description: None,
                 properties: BTreeMap::new(),
                 items: Some(Box::new(PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -2154,6 +2236,8 @@ mod tests {
             },
         );
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -2173,6 +2257,8 @@ mod tests {
         properties.insert(
             "seed".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -2185,6 +2271,8 @@ mod tests {
             },
         );
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:CreateRunRequest".to_owned(),
             name: "CreateRunRequest".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -2272,6 +2360,8 @@ mod tests {
         properties.insert(
             "ok".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Boolean,
                 format: None,
@@ -2287,6 +2377,8 @@ mod tests {
         headers.insert(
             "X-Request-Id".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -2327,6 +2419,7 @@ mod tests {
             description: None,
             security: None,
             parameters: vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "id".to_owned(),
                 location: ParameterLocation::Path,
                 required: false,
@@ -2376,6 +2469,7 @@ mod tests {
             description: None,
             security: None,
             parameters: vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "id".to_owned(),
                 location: ParameterLocation::Path,
                 required: true,
@@ -2910,6 +3004,8 @@ components:
         properties.insert(
             "id".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -3241,6 +3337,8 @@ components:
         properties.insert(
             "weird/name~x".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -3253,6 +3351,8 @@ components:
             },
         );
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Weird/Name".to_owned(),
             name: "Weird/Name".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -3264,6 +3364,8 @@ components:
         headers.insert(
             "X-Weird: #1".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -3300,6 +3402,7 @@ components:
             security: None,
             parameters: vec![
                 ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "a".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -3310,6 +3413,7 @@ components:
                     description: None,
                 },
                 ParameterDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
                     name: "b".to_owned(),
                     location: ParameterLocation::Path,
                     required: true,
@@ -3568,6 +3672,8 @@ components:
         properties.insert(
             "field".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -3580,6 +3686,8 @@ components:
             },
         );
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Weird".to_owned(),
             name: "Weird".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -3591,6 +3699,8 @@ components:
         headers.insert(
             "X-Ctl\u{7f}\u{80}\u{9f}".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -3876,6 +3986,8 @@ components:
         schema.properties.insert(
             "child".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: Some("uuid".to_owned()),
@@ -3901,6 +4013,8 @@ components:
         schema.properties.insert(
             "child".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -3927,6 +4041,8 @@ components:
         body.properties.insert(
             "seed".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -4136,6 +4252,7 @@ components:
 
         let mut undeclared = typed_route();
         undeclared.parameters = vec![ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name: "id".to_owned(),
             location: ParameterLocation::Path,
             required: true,

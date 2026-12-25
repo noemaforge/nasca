@@ -5186,6 +5186,8 @@ expect_status = [200]
         snippet: &str,
     ) -> PropertyDraft {
         PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type,
             format: None,
@@ -5219,6 +5221,8 @@ expect_status = [200]
             ),
         );
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: crate::core::fragment::SourceKind::DeterministicStatic,

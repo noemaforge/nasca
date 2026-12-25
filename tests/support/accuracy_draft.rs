@@ -85,6 +85,8 @@ impl ScriptedDrafter {
             let items = if schema_type == SchemaType::Array {
                 metadata.and_then(|meta| meta.item_type).map(|item_type| {
                     Box::new(PropertyDraft {
+                        constraints: nasca::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: item_type,
                         format: None,
@@ -102,6 +104,8 @@ impl ScriptedDrafter {
             properties.insert(
                 wire_name.clone(),
                 PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: metadata.and_then(|meta| meta.nullable).unwrap_or(false),
                     schema_type,
                     format: None,
@@ -115,6 +119,8 @@ impl ScriptedDrafter {
             );
         }
         DraftFragment::Schema(SchemaFragment {
+            constraints: nasca::core::fragment::Constraints::default(),
+            schema_type: nasca::core::fragment::SchemaType::Object,
             task_id: claim.task_id.clone(),
             name: claim.target_key.clone(),
             source_kind,
@@ -455,6 +461,7 @@ fn parameter(
     citation: Citation,
 ) -> ParameterDraft {
     ParameterDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
         name: name.to_owned(),
         location,
         required,

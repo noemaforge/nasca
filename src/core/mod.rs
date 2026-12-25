@@ -32,3 +32,4 @@ pub mod repo_scope;
 pub mod route_anchor;
 pub mod schema_inline;
 pub mod schema_places;
+pub mod value_source;

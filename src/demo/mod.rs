@@ -32,8 +32,8 @@ use crate::app::{
 };
 use crate::core::discovery::{Method, Transport};
 use crate::core::fragment::{
-    Citation, DraftFragment, ParameterDraft, ParameterLocation, PropertyDraft, RequestBodyDraft,
-    ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
+    Citation, DraftFragment, EnumValue, ParameterDraft, ParameterLocation, PropertyDraft,
+    RequestBodyDraft, ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
 };
 use crate::explain::ExplainQuery;
 use crate::io::probe_runner::{BaseUrlPolicy, Method as ProbeMethod, ProbePlan, RunOptions, Step};
@@ -774,6 +774,8 @@ fn schema_draft(claim: &ClaimPayload) -> Result<DraftFragment, DemoError> {
             .and_then(|meta| meta.item_type)
             .map(|item_type| {
                 Box::new(PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     schema_type: item_type,
                     format: None,
                     schema_ref: None,
@@ -788,6 +790,8 @@ fn schema_draft(claim: &ClaimPayload) -> Result<DraftFragment, DemoError> {
         properties.insert(
             wire_name.clone(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 schema_type,
                 format: None,
                 schema_ref: None,
@@ -800,7 +804,26 @@ fn schema_draft(claim: &ClaimPayload) -> Result<DraftFragment, DemoError> {
             },
         );
     }
+    let values = spans
+        .enum_values
+        .iter()
+        .map(|member| crate::core::fragment::Cited {
+            value: member.value.clone(),
+            citation: member.citation.clone(),
+        })
+        .collect();
+    let constraints = crate::core::fragment::Constraints {
+        values,
+        ..Default::default()
+    };
+    let schema_type = match spans.enum_values.first().map(|member| &member.value) {
+        None => SchemaType::Object,
+        Some(EnumValue::Text(_)) => SchemaType::String,
+        Some(EnumValue::Number(_)) => SchemaType::Number,
+    };
     Ok(DraftFragment::Schema(SchemaFragment {
+        constraints,
+        schema_type,
         task_id: claim.task_id.clone(),
         name: claim.target_key.clone(),
         source_kind,
@@ -855,6 +878,7 @@ fn route_draft(
     let mut parameters = Vec::new();
     for name in path_parameter_names(path) {
         parameters.push(ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name,
             location: ParameterLocation::Path,
             required: true,

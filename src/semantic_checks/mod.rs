@@ -360,6 +360,8 @@ mod tests {
 
     fn property(nullable: bool) -> PropertyDraft {
         PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             schema_type: SchemaType::String,
             format: None,
             schema_ref: None,
@@ -442,6 +444,8 @@ mod tests {
     #[test]
     fn nullable_pointers_cover_schema_nested_and_items() {
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:S".to_owned(),
             name: "S".to_owned(),
             source_kind: crate::core::citation::SourceKind::DeterministicStatic,

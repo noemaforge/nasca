@@ -785,6 +785,8 @@ fn schema_fragment(
     properties: &[(&str, SchemaType, bool, Citation)],
 ) -> SchemaFragment {
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: format!("schema:{name}"),
         name: name.to_owned(),
         source_kind: SourceKind::DeterministicStatic,
@@ -796,6 +798,8 @@ fn schema_fragment(
                 (
                     (*wire).to_owned(),
                     PropertyDraft {
+                        constraints: nasca::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: *schema_type,
                         format: None,
@@ -861,6 +865,8 @@ fn case_serde_rename_wire_name(fixture: &Fixture) -> Actual {
         "pub created_at: String,",
     );
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::LlmDraft,
@@ -869,6 +875,8 @@ fn case_serde_rename_wire_name(fixture: &Fixture) -> Actual {
         properties: BTreeMap::from([(
             "createdAt".to_owned(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -904,6 +912,8 @@ fn case_wrong_rust_field(fixture: &Fixture) -> Actual {
         "pub id: String,",
     );
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::LlmDraft,
@@ -912,6 +922,8 @@ fn case_wrong_rust_field(fixture: &Fixture) -> Actual {
         properties: BTreeMap::from([(
             "createdAt".to_owned(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -1117,6 +1129,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
         description: None,
         security: None,
         parameters: vec![nasca::core::fragment::ParameterDraft {
+            constraints: nasca::core::fragment::Constraints::default(),
             name: "run_id".to_owned(),
             location: nasca::core::fragment::ParameterLocation::Path,
             required: true,
@@ -1393,6 +1406,8 @@ fn case_stale_citation_after_edit(fixture: &Fixture) -> Actual {
 
 fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
     let schema = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::DeterministicStatic,
@@ -1402,6 +1417,8 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
             (
                 "id".to_owned(),
                 PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -1416,6 +1433,8 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
             (
                 "run_id".to_owned(),
                 PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Integer,
                     format: None,

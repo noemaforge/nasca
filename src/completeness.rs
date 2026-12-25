@@ -44,8 +44,8 @@ use crate::core::fragment::{
 };
 use crate::core::path_template::normalize_path_template;
 use crate::io::pointer::{
-    STATIC_FALLBACK_PATH, append_token, flatten_schema_fragment, route_fragment_pointer,
-    route_pointer, schema_pointer, static_fallback_pointer,
+    STATIC_FALLBACK_PATH, append_token, flatten_constraints, flatten_schema_fragment,
+    route_fragment_pointer, route_pointer, schema_pointer, static_fallback_pointer,
 };
 use crate::io::store::{Meta, ProbeRun, Task, TaskKind, TaskStatus, VerifiedFragment};
 
@@ -403,6 +403,10 @@ fn route_reachability(
 }
 
 /// One stored verified fragment parsed for completeness.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a schema draft of 250 bytes is small, and few exist at a time"
+)]
 enum StoredFragment {
     Route {
         fragment: Box<RouteFragment>,
@@ -756,6 +760,16 @@ fn collect_missing_property(
     if !kept.contains_key(&pointer) {
         missing.push(pointer.clone());
     }
+    let mut constraints = Vec::new();
+    flatten_constraints(
+        &pointer,
+        None,
+        &property.constraints,
+        property.pattern.as_deref(),
+        &mut constraints,
+    );
+    let dropped = constraints.into_iter().map(|element| element.pointer);
+    missing.extend(dropped.filter(|pointer| !kept.contains_key(pointer)));
     if !property.properties.is_empty() {
         let properties = append_token(&pointer, "properties");
         for (name, nested) in &property.properties {
@@ -1231,7 +1245,7 @@ fn classify_fields(
         );
         return;
     };
-    if fragment.properties.is_empty() {
+    if fragment.properties.is_empty() && fragment.constraints.is_empty() {
         rows.push(
             subject,
             CAPABILITY_FIELDS,
@@ -1620,7 +1634,7 @@ fn status_has_no_content(status: &str) -> bool {
     (100..200).contains(&code) || code == 204 || code == 304
 }
 
-/// Structural schema pointers (declaration, properties, items) without
+/// Structural schema pointers (declaration, properties, items, constraints) without
 /// description annotations.
 fn structural_schema_pointers(schema: &SchemaFragment) -> Vec<String> {
     let elements = flatten_schema_fragment(schema);
@@ -1833,6 +1847,8 @@ mod tests {
 
     fn schema_fragment(name: &str, properties: &[&str]) -> SchemaFragment {
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: format!("schema:{name}"),
             name: name.to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -1844,6 +1860,8 @@ mod tests {
                     (
                         (*property).to_owned(),
                         PropertyDraft {
+                            constraints: crate::core::fragment::Constraints::default(),
+                            pattern: None,
                             nullable: false,
                             schema_type: SchemaType::String,
                             format: None,
@@ -1975,6 +1993,7 @@ mod tests {
             citation: citation(3),
         });
         fragment.parameters = vec![ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name: "id".to_owned(),
             location: ParameterLocation::Path,
             required: true,
@@ -2713,6 +2732,7 @@ mod tests {
         let mut fragment = route_fragment(Method::Get, "/api/runs/{id}/{trace}");
         fragment.parameters = vec![
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "id".to_owned(),
                 location: ParameterLocation::Path,
                 required: true,
@@ -2723,6 +2743,7 @@ mod tests {
                 description: None,
             },
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "trace".to_owned(),
                 location: ParameterLocation::Path,
                 required: true,
@@ -2909,6 +2930,8 @@ mod tests {
             properties: BTreeMap::from([(
                 "seed".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Integer,
                     format: None,
@@ -2931,6 +2954,8 @@ mod tests {
                 properties: BTreeMap::from([(
                     "id".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::String,
                         format: None,
@@ -3018,6 +3043,8 @@ mod tests {
             properties: BTreeMap::from([(
                 "tags".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Array,
                     format: None,
@@ -3027,6 +3054,8 @@ mod tests {
                     description: None,
                     properties: BTreeMap::new(),
                     items: Some(Box::new(PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::String,
                         format: None,
@@ -3050,6 +3079,8 @@ mod tests {
                 properties: BTreeMap::from([(
                     "id".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::String,
                         format: None,
@@ -3064,6 +3095,8 @@ mod tests {
                 headers: BTreeMap::from([(
                     "X-Rate-Limit".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Integer,
                         format: None,

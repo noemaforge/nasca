@@ -140,6 +140,8 @@ pub fn fixture_schema_fragment(task: &ClaimPayload) -> DraftFragment {
         let items = if schema_type == SchemaType::Array {
             target.map(|target| {
                 Box::new(PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     schema_type: SchemaType::Object,
                     format: None,
                     schema_ref: Some(target),
@@ -157,6 +159,8 @@ pub fn fixture_schema_fragment(task: &ClaimPayload) -> DraftFragment {
         properties.insert(
             wire.clone(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 schema_type,
                 format,
                 schema_ref: None,
@@ -170,6 +174,8 @@ pub fn fixture_schema_fragment(task: &ClaimPayload) -> DraftFragment {
         );
     }
     DraftFragment::Schema(SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: task.task_id.clone(),
         name: task.target_key.clone(),
         source_kind,
@@ -216,6 +222,7 @@ pub fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment 
     let mut parameters = Vec::new();
     if path.contains("{id}") {
         parameters.push(ParameterDraft {
+            constraints: nasca::core::fragment::Constraints::default(),
             name: "id".to_owned(),
             location: ParameterLocation::Path,
             required: true,
@@ -241,6 +248,8 @@ pub fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment 
         "headers = {\"X-Request-Id\""
     };
     let header = PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         schema_type: SchemaType::String,
         format: Some("uuid".to_owned()),
         schema_ref: None,

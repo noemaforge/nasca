@@ -361,6 +361,8 @@ fn claim_schema(app: &mut App, name: &str) -> String {
 
 fn property(citation: Citation) -> PropertyDraft {
     PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         nullable: false,
         schema_type: SchemaType::String,
         format: None,
@@ -379,6 +381,8 @@ fn schema_fragment(
     properties: &[(&str, PropertyDraft)],
 ) -> SchemaFragment {
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: format!("schema:{name}"),
         name: name.to_owned(),
         source_kind: SourceKind::DeterministicStatic,
@@ -576,6 +580,8 @@ pub struct Inner {
     let mut app = open_discovered(&repo);
     let claim = claim_schema(&mut app, "Outer");
     let mut inner_draft = PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         nullable: false,
         schema_type: SchemaType::Object,
         format: None,
@@ -658,6 +664,8 @@ fn legacy_row_without_gate_verified_is_reverified_even_when_files_unchanged() {
     .expect("discover");
     let claim = claim_schema(&mut app, "RunSummary");
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::DeterministicStatic,

@@ -1653,6 +1653,8 @@ fn submit_still_enforces_the_fixed_span_cap() {
         .expect("enqueue task");
     let batch = app.next(Some(TaskKind::Schema), 1).expect("claim task");
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:Wide".to_owned(),
         name: "Wide".to_owned(),
         source_kind: SourceKind::LlmDraft,

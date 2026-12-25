@@ -120,6 +120,8 @@ fn property(
     required: bool,
 ) -> PropertyDraft {
     PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         schema_type,
         format: format.map(str::to_owned),
         schema_ref: schema_ref.map(str::to_owned),
@@ -151,6 +153,8 @@ fn submit_schema_fragment(
     let batch = app.next(Some(TaskKind::Schema), 1).expect("claim schema");
     assert_eq!(batch.tasks[0].task_id, format!("schema:{name}"));
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: format!("schema:{name}"),
         name: name.to_owned(),
         source_kind: SourceKind::DeterministicStatic,

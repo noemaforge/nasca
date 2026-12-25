@@ -272,6 +272,8 @@ fn seed_schema_row(
         property_drafts.insert(
             (*name).to_owned(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -294,6 +296,8 @@ fn seed_schema_row(
         });
     }
     let fragment = DraftFragment::Schema(SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::LlmDraft,
