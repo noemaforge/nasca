@@ -323,7 +323,7 @@ pub const fn rules_of(family: Family) -> Rules {
             ..plain(&["//"], &[SLASH, D_NESTED], Character)
         },
         Family::Vlang => Rules {
-            spans: &[('"', true)],
+            spans: &[('"', true), ('\'', true)],
             hole: hole("${", true),
             rune: true,
             ..plain(&["//"], &[SLASH_NESTED], Quoted)
@@ -384,7 +384,7 @@ pub const fn rules_of(family: Family) -> Rules {
         },
         Family::Elixir => Rules {
             triple: Triple::Escaped,
-            spans: &[('"', true)],
+            spans: &[('"', true), ('\'', true)],
             hole: hole("#{", true),
             char_prefix: Some('?'),
             sigils: true,
@@ -422,7 +422,7 @@ pub const fn rules_of(family: Family) -> Rules {
             ..plain(&["--"], &[], Quoted)
         },
         Family::Sql => Rules {
-            spans: &[('\'', true)],
+            spans: &[('\'', true), ('"', true)],
             raw_close: true,
             ..plain(&["--", "# "], &[SLASH_NESTED], Quoted)
         },

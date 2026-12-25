@@ -126,7 +126,7 @@ T2.7 decoder must map:
   extension, none, with and without cited extensions), and `firstSymbolHit` (markdown-only,
   prose-before-source, ineligible-only and multi-hit scans).
 - **Lexical**: `familyOf` (every listed file name and extension plus unlisted
-  ones and none) and `scanText` (33 families x 118 texts covering each comment
+  ones and none) and `scanText` (33 families x 120 texts covering each comment
   style, nesting, unclosed comments, triple quotes, escapes, globs, whole-line
   sections, strings that span lines, heredocs, PHP tags, interpolation and raw
   strings).

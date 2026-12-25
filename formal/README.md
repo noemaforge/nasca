@@ -218,7 +218,7 @@ refusal.
 | Theorem | Rust behaviour |
 | --- | --- |
 | `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 20 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. Triple quotes and raw strings are separate constructs. |
-| `carried_string_origin` / `kept_string_ends_with_line` / `apostrophe_spans_only_in` | In every family, only a quote that the language lets span lines is carried to the next line, and a string kept as code never is. An apostrophe spans lines only in PHP, R and SQL. |
+| `carried_string_origin` / `kept_string_ends_with_line` / `apostrophe_spans_only_in` | In every family, only a quote that the language lets span lines is carried to the next line, and a string kept as code never is. An apostrophe spans lines only in Elixir, PHP, R, SQL and V. |
 | `carried_string_blank` / `carried_string_ignores_comments` / `carried_string_ends_at_quote` | Text in a string that spans lines is blank, a comment marker in it is text, and only its own quote ends it. |
 | `multiline_opens_only_if_terminated` / `every_family_has_openers` | A comment, triple-quoted text or string that spans lines opens only when its terminator occurs later in the file; otherwise its opener is code. |
 | `file_ends_outside_comments` / `closing_families` | In every family but OCaml and F#, no file ends inside a comment, raw text or heredoc that the scanner opened, so a misread opener never hides the rest of a file. PHP text after `?>` needs no end. |

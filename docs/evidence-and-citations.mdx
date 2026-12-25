@@ -345,8 +345,10 @@ Other languages have their own rules:
   | Emacs Lisp | `;` | none |
   | Anything else | `//`, `#` | `/* */`, `<!-- -->`, where the opener starts the line or follows a blank |
 
-  Languages that are not listed, such as Ada, Fortran, MATLAB and Nim, use
-  the last row, so their own comment markers are not recognised. In Ruby and
+  Languages that are not listed, such as Ada, Fortran, Julia, MATLAB, Nim and
+  TeX, use the last row, so their own line and block comments are not
+  recognised. In HTML, `//` and `/* */` comments inside `<script>` and `<style>`
+  are read as code. In Ruby and
   Perl, everything after `__END__` (or Perl's `__DATA__`) is data. In a PHP file
   that contains `?>`, text outside the PHP tags is not code.
 
@@ -356,10 +358,11 @@ Other languages have their own rules:
 
   | Language | Strings that span lines |
   | --- | --- |
-  | Gleam, V, Clojure and other Lisps, Erlang, Elixir | `"`; also Elixir sigils (`~s( )`) |
+  | Gleam, Clojure and other Lisps, Erlang | `"` |
+  | V, Elixir | `"`, `'`; also Elixir sigils (`~s( )`) |
   | OCaml, F#, D | `"`; also OCaml `{\| \|}` and `{id\| \|id}`, F# `@"`, D `` ` `` |
   | PHP, R | `"`, `'`; also PHP heredocs, R `r"( )"` |
-  | SQL | `'` |
+  | SQL | `'`, `"` |
   | C# | `@"`; `"""` and longer |
   | C, C++ | `R"( )"`, `R"id( )id"` |
   | Swift, Blood | `#" "#`, `#""" """#` and more `#` |
@@ -385,12 +388,18 @@ Other languages have their own rules:
   - code disabled by the preprocessor (`#if 0`), and a `//` comment continued
     by a backslash;
   - a form that `#_` or `(comment ...)` discards, beyond the line with `#_`;
-  - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, Crystal,
-    Haskell and Blood, Ruby and Perl quote operators (`%q()`, `q{}`), shell and
-    PowerShell heredocs, YAML block text and D `q{}` strings.
+  - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, `.env`,
+    PowerShell, CMake, Crystal, Haskell, Blood and unlisted languages such as
+    Julia, YAML quoted scalars, HTML and XML attribute values, and Erlang quoted
+    atoms;
+  - a string continued by a backslash at the end of the line, as in C, C++, CSS,
+    Groovy, Lua and Starlark;
+  - Ruby and Perl quote operators (`%q()`, `q{}`), commands in backquotes, Groovy
+    `/ /` and `$/ /$` strings, shell and PowerShell heredocs, YAML block text and
+    D `q{}` strings.
 
   Regular expression literals, Ruby and Perl quote operators, SQL `$$ $$`
-  strings, and Dart and D raw strings that end in a backslash (`r'C:\'`) are not
+  strings, and Dart, D and V raw strings that end in a backslash (`r'C:\'`) are not
   recognised either, so a quote or a comment marker in one can be read as the
   start of a string or a comment.
 

@@ -180,7 +180,7 @@ def rulesOf : Family → Rules
       spans := [('"', true), ('`', false)] }
   | .vlang =>
     { lineMarkers := [['/', '/']], blocks := [slashBlock true], single := .string,
-      spans := [('"', true)], hole := some (dollarHole true), rune := true }
+      spans := [('"', true), ('\'', true)], hole := some (dollarHole true), rune := true }
   | .cNested =>
     { lineMarkers := [['/', '/']], blocks := [slashBlock true], single := .character,
       triple := .raw, hole := some (dollarHole false) }
@@ -219,7 +219,7 @@ def rulesOf : Family → Rules
     { lineMarkers := [['#']], blocks := [], single := .none, raw := .long ['#'] }
   | .elixir =>
     { lineMarkers := [['#']], blocks := [], single := .string, triple := .escaped,
-      spans := [('"', true)], hole := some { opener := ['#', '{'], single := true },
+      spans := [('"', true), ('\'', true)], hole := some { opener := ['#', '{'], single := true },
       charPrefix := some '?', sigils := true }
   | .r =>
     { lineMarkers := [['#']], blocks := [], single := .string,
@@ -244,7 +244,7 @@ def rulesOf : Family → Rules
     { lineMarkers := [['-', '-']], blocks := [], single := .string, raw := .long ['-', '-'] }
   | .sql =>
     { lineMarkers := [['-', '-'], ['#', ' ']], blocks := [slashBlock true],
-      single := .string, spans := [('\'', true)], rawClose := true }
+      single := .string, spans := [('\'', true), ('"', true)], rawClose := true }
   | .lisp =>
     { lineMarkers := [[';'], ['#', '_']], blocks := [⟨['#', '|'], ['|', '#'], true, false⟩],
       single := .none, spans := [('"', true)], charPrefix := some '\\' }
@@ -1137,9 +1137,10 @@ theorem single_line_families (family : Family) :
       .lua, .markup, .fallback] := by
   cases family <;> simp [SingleLine, rulesOf]
 
-/-- An apostrophe opens a string that spans lines only in PHP, R and SQL. -/
+/-- An apostrophe opens a string that spans lines only in Elixir, PHP, R, SQL
+and V. -/
 theorem apostrophe_spans_only_in (family : Family) (escapes : Bool)
-    (h : Spans (rulesOf family) '\'' escapes) : family ∈ [.php, .r, .sql] := by
+    (h : Spans (rulesOf family) '\'' escapes) : family ∈ [.elixir, .php, .r, .sql, .vlang] := by
   have hsigil : ∀ opener, sigilCloser opener ≠ some '\'' := by
     intro opener
     unfold sigilCloser
