@@ -73,16 +73,16 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "df59b2b71dae"
-read_digest = "v1:sha256:11ae8d604f9971054770f01225c56d3271eac8a04129df76b061d95d2ef1c47f"
+read_against = "3c44eadb1db7"
+read_digest = "v1:sha256:3fc255edfc9ae356098db728260835fa3044f5c78705c395a6e1248f4680bdc3"
 rust = [
   "src/core/fingerprint.rs",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
-read_against = "df59b2b71dae"
-read_digest = "v1:sha256:26bcca0cfafdfdcdd18f52cd4448a58f953f277fd631b9fe5434ed09322a1e89"
+read_against = "3c44eadb1db7"
+read_digest = "v1:sha256:09edc9aa42a5e37c619dadf814d36cfd009157ca71014ad89e84d5032323c8db"
 rust = [
   "src/core/port_gate.rs",
   "src/core/fingerprint.rs",
@@ -200,7 +200,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/SchemaInline.lean"
-read_against = "df59b2b71dae"
+read_against = "3c44eadb1db7"
 read_digest = "v1:sha256:a7c8d2973394f844096113441df66b017b2034e8d4c7842950016dc9405b9392"
 # Turning a fingerprint into these schemas and back
 # (`src/core/schema_places.rs`) is outside the model. The model's comment states
