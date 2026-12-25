@@ -1,8 +1,8 @@
 /-
 # Oracle vectors for `Constraint.lean`
 
-The two anchors over every span of up to four tokens from a small alphabet, and
-`keptValues`, `keptBounds` and `written` over every short list.
+The two anchors over every span of up to three tokens, and of four from a smaller
+alphabet, and `keptValues`, `keptBounds` and `written` over every short list.
 -/
 import NascaProofs.Constraint
 import OracleExport.Gen
@@ -14,7 +14,8 @@ open Lean Nasca.Constraint Nasca.Oracle
 def tokenJson : Token → Json
   | .literal text => Json.mkObj [("literal", toJson text)]
   | .number value => Json.mkObj [("number", toJson value)]
-  | .word text => Json.mkObj [("word", toJson text)]
+  | .member texts => Json.mkObj [("member", toJson texts)]
+  | .label text => Json.mkObj [("label", toJson text)]
   | .renamed => toJson "renamed"
   | .assign => toJson "assign"
   | .opener => toJson "opener"
@@ -34,11 +35,19 @@ def upTo {α : Type} (items : List α) : (length : Nat) → List (List α)
 
 def meanings : Meanings := [(1, [0, 1]), (2, [1]), (3, [])]
 
+/-- Every token: the short spans cover each pair and triple of them. -/
+def alphabet : List Token :=
+  [.literal 1, .literal 2, .number 1, .number 2, .member [1], .member [2, 1], .label 1, .label 3,
+    .renamed, .assign, .opener, .symbol]
+
 def valueSpans : List (List Token) :=
-  upTo [.literal 1, .literal 2, .number 1, .word 1, .word 2, .renamed, .assign, .symbol] 4
+  upTo alphabet 3 ++
+    (upTo [.literal 2, .number 1, .member [1], .renamed, .assign, .symbol] 4).filter (·.length == 4)
 
 def boundSpans : List (List Token) :=
-  upTo [.number 1, .number 2, .word 1, .word 2, .word 3, .word 4, .assign, .opener, .symbol] 4
+  upTo alphabet 3 ++
+    (upTo [.number 1, .number 2, .label 1, .label 2, .label 3, .label 4, .assign, .opener]
+      4).filter (·.length == 4)
 
 def checked : List (List (Nat × Bool)) :=
   upTo [(1, true), (1, false), (2, true), (2, false)] 4
@@ -51,7 +60,7 @@ def vectors : Vectors where
   leanFile := "Constraint"
   notes := [
     encodingNote,
-    "Tokens with an id are objects, as in {\"word\": 1}. The spans are every list of at most four tokens from the alphabet in formal/OracleExport/ConstraintVectors.lean.",
+    "Tokens with an id are objects, as in {\"label\": 1}. The spans are every list of at most three tokens, and those of four from a smaller alphabet, as listed in formal/OracleExport/ConstraintVectors.lean.",
     "valueAnchors gives the answers for the texts 1 and 2 and the number 1; boundAnchors those for the keywords 0 and 1, both with the value 1 and no label before the span."
   ]
   fns := [
@@ -71,10 +80,18 @@ def vectors : Vectors where
           (arr ((written nullable values).map optNatJson)) }
   ]
 
--- Pydantic's `Field(default=10, ge=1)`, with 1 for `ge` and 3 for `default`.
+/-! Label 1 is `ge`, 3 is `default`, `Field` or the parameter's own name. -/
+
+-- Pydantic's `Field(default=10, ge=1)`.
 def field : List Token :=
-  [.symbol, .opener, .word 3, .assign, .number 10, .symbol, .word 1, .assign, .number 1, .symbol]
+  [.label 3, .opener, .label 3, .assign, .number 10, .symbol, .label 1, .assign, .number 1, .symbol]
 example : boundAnchors meanings 0 1 none field = true := by decide
 example : boundAnchors meanings 0 10 none field = false := by decide
+-- FastAPI's `limit: int = Query(20, ge=1)`, and `limit: int = 10`.
+def query : List Token :=
+  [.label 3, .assign, .label 3, .opener, .number 20, .symbol, .label 1, .assign, .number 1, .symbol]
+example : boundAnchors meanings 0 1 none query = true := by decide
+example : boundAnchors meanings 0 20 none query = false := by decide
+example : boundAnchors meanings 0 10 none [.label 3, .assign, .number 10] = false := by decide
 
 end Nasca.Oracle.ConstraintVectors

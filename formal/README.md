@@ -87,7 +87,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(486 in total), including all supporting lemmas, and
+(488 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -363,13 +363,13 @@ function, so `tests/issue147.rs` compares the bytes instead.
 
 ### `Constraint.lean` (`src/core/constraint.rs`)
 
-- `text_anchor_sound`, `bound_anchor_sound`: an allowed value is shown only by a
+- `text_anchors_iff`, `bound_anchors_iff`: an allowed value is shown only by a
   literal or by a member that has no other value, and a bound only by its number
   where the label can mean that bound.
 - `given_member_does_not_anchor`, `renamed_member_does_not_anchor`,
   `other_label_does_not_anchor`: `fast = "Extreme Speed"` does not show `fast`,
   and `gt=0` is no `minimum`.
-- `kept_verified`, `dropping_widens`: only verified claims are written, and what
+- `keptValues_verified`, `keptBounds_iff`, `dropping_widens`: only verified claims are written, and what
   is dropped never makes the contract refuse a value that the draft allows.
   `shortened_enum_refuses` shows why an `enum` is kept whole or not at all.
 - `null_iff_nullable`: a written `enum` accepts `null` exactly when the field may

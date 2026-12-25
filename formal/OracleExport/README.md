@@ -163,6 +163,6 @@ T2.7 decoder must map:
 - **SchemaInline**: `align` and `replaced` (every pairing of 16 schemas, for 12
   pairs of declarations, with little fuel and with enough) and `alignContracts`
   (every pairing of 49 contracts, with and without schemas that a label mentions).
-- **Constraint**: `valueAnchors` and `boundAnchors` (every span of up to four
-  tokens from a small alphabet), `keptValues` and `keptBounds` (every list of up
+- **Constraint**: `valueAnchors` and `boundAnchors` (every span of up to
+  three tokens, and of four from a smaller alphabet), `keptValues` and `keptBounds` (every list of up
   to four claims about two values), and `written` (up to three values).

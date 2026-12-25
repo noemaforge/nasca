@@ -17,22 +17,59 @@ values a field allows (`enum`) and which bounds they keep (`minimum`,
 * A field that may be `null` lists `null` in its `enum`, because JSON Schema
   applies `enum` to `null` as well.
 
+* A draft that never lists a value cannot be caught here: `fast` alone is
+  verified in full where the code also allows `slow`. Where an adapter reads the
+  members of an enum, Rust compares the draft with them. A draft that lists a
+  value twice is refused before it gets here.
+
 ## What the lexer owes the model
 
 * The span is stripped of comments. Equal texts have equal ids, and so have equal
-  numbers: `1`, `1.0` and `1_0e-1` are one number. A sign belongs to its number.
+  numbers: `1`, `1.0` and `10e-1` are one number. A sign belongs to its number.
 * A `literal` is a whole string literal with its escapes resolved, or the text
   of a regular expression. One with parts filled in at run time is a `symbol`.
-* `word` is the name of a member only in a language whose enums are written by
-  member name. Elsewhere, as in TypeScript and Go, where such a member is a
-  number, words are given only as labels, with ids that no value has. In Python
-  a member counts only with `auto()`. In Rust a member also has the id of a value
-  that one of serde's `rename_all` rules makes of it.
-* `renamed` stands right before a member that an attribute or annotation gives a
-  wire name, such as `#[serde(rename = "done")]` or `@JsonProperty("done")`.
+* `==`, `<=`, `>=`, `=>` and their kind, and everything else without a token of
+  its own, are `symbol`.
+
+Members:
+
+* A `member` is the declaration of an enum member and nothing else: not the name
+  of the enum, a keyword or a type. It carries the texts that the code can send
+  for it, and it is a `symbol` where the code sends no text that follows from the
+  name.
+* Rust: the text that the `rename_all` rule in the span makes of the name. A span
+  without a rule may be a variant whose enum has one elsewhere, so there the
+  member carries the name and what each of serde's rules makes of it.
+* Python: only with `auto()`, and then the name in lower case for a `StrEnum`.
+  Any other enum numbers its members, so a member whose class is not in the span
+  is a `symbol`.
+* Java, Kotlin and C#: the name, which is what their serializers send.
+* TypeScript, Go, PHP, Swift and other languages: a `symbol`.
+* `renamed` stands right before a member with a wire name of its own, as with
+  `#[serde(rename = "done")]` or `@JsonProperty("done")`, and before every member
+  of an enum with a `@JsonValue`.
+* `assign` after a member gives it a value that is sent. The `=` before the
+  discriminant of a Rust or C# enum is a `symbol`: `Active = 1` is sent as
+  `"Active"`.
+
+Labels:
+
+* A `label` is the name that is given a number, as in `max=5`, or the callee
+  that takes it, as in `.max(5)`. A type between a name and its value is left
+  out, so `limit: int = 10` is `limit = 10`. So is a `value =` directly inside an
+  annotation: `@Max(value = 100)` is `@Max(100)`.
+* The two positional arguments of C#'s `[Range(1, 100)]` are labelled as if they
+  were `Minimum = 1` and `Maximum = 100`.
+* A string that is only a number is a `number` where it is the argument of a
+  label, as in `@DecimalMin("0.01")` and `gt=Decimal("0")`. The label is then the
+  outer one.
+* The rules in a Go struct tag, as in `validate:"min=1,oneof=a b"`, are tokens
+  like any others, except that the arguments of `oneof` are each a `literal`, or a
+  `number` when they are written as one.
 * `assign` is the `=` or `:` between a name and its value; `opener` is `(`.
-* The rules in a Go struct tag, as in `validate:"min=1,oneof=a b"`, are
-  tokens like any others.
+* The table says that the name of the element itself means no bound: `limit: int = 10`
+  is a default. So do `default` and calls that take the default first, such as
+  `Field`, `Query` and `Body`.
 -/
 
 namespace Nasca.Constraint
@@ -40,7 +77,8 @@ namespace Nasca.Constraint
 inductive Token where
   | literal (text : Nat)
   | number (value : Nat)
-  | word (text : Nat)
+  | member (texts : List Nat)
+  | label (text : Nat)
   | renamed
   | assign
   | opener
@@ -61,20 +99,20 @@ def given : List Token → Bool
   | .assign :: .number _ :: _ => true
   | _ => false
 
-/-- Whether a member called `text` stands for the value of that name.
-`renamed` says that the token before was `Token.renamed`. -/
-def member (text : Nat) : (renamed : Bool) → List Token → Bool
+/-- Whether a member that is sent as `text` stands for that value. `renamed`
+says that the token before was `Token.renamed`. -/
+def stands (text : Nat) : (renamed : Bool) → List Token → Bool
   | _, [] => false
-  | _, .renamed :: rest => member text true rest
-  | renamed, .word word :: rest =>
-    (!renamed && word == text && !given rest) || member text false rest
-  | _, _ :: rest => member text false rest
+  | _, .renamed :: rest => stands text true rest
+  | renamed, .member texts :: rest =>
+    (!renamed && texts.contains text && !given rest) || stands text false rest
+  | _, _ :: rest => stands text false rest
 
 /-- Whether the span shows that `value` is allowed. -/
 def valueAnchors (value : Value) (tokens : List Token) : Bool :=
   match value with
   | .number value => tokens.contains (.number value)
-  | .text text => tokens.contains (.literal text) || member text false tokens
+  | .text text => tokens.contains (.literal text) || stands text false tokens
 
 /-! ## Bounds -/
 
@@ -90,15 +128,15 @@ def allows (meanings : Meanings) (keyword : Nat) : Option Nat → Bool
     | some keywords => keywords.contains keyword
 
 /-- Whether the span shows `value` where it can be the bound `keyword`. `label`
-is the word that the last two tokens put on the next one. -/
+is the one that the last two tokens put on the next one. -/
 def boundAnchors (meanings : Meanings) (keyword value : Nat) :
     (label : Option Nat) → List Token → Bool
   | _, [] => false
   | label, .number number :: rest =>
     (number == value && allows meanings keyword label) ||
       boundAnchors meanings keyword value none rest
-  | _, .word word :: .assign :: rest => boundAnchors meanings keyword value (some word) rest
-  | _, .word word :: .opener :: rest => boundAnchors meanings keyword value (some word) rest
+  | _, .label label :: .assign :: rest => boundAnchors meanings keyword value (some label) rest
+  | _, .label label :: .opener :: rest => boundAnchors meanings keyword value (some label) rest
   | _, _ :: rest => boundAnchors meanings keyword value none rest
 
 /-! ## What is kept -/
@@ -117,153 +155,217 @@ def written {α : Type} (nullable : Bool) (values : List α) : List (Option α) 
 
 /-! ## Values: what the anchor shows -/
 
-theorem member_sound {text : Nat} : ∀ {tokens : List Token} {renamed : Bool},
-    member text renamed tokens = true →
-      ∃ before after, tokens = before ++ .word text :: after ∧ given after = false := by
+/-- A member that is sent as `text`, where neither an attribute before it nor a
+value after it says otherwise. `renamed` is about the token before `tokens`. -/
+def Stands (text : Nat) (renamed : Bool) (tokens : List Token) : Prop :=
+  ∃ before texts after, tokens = before ++ .member texts :: after ∧ text ∈ texts ∧
+    given after = false ∧ (before = [] → renamed = false) ∧
+    ∀ start, before ≠ start ++ [.renamed]
+
+theorem stands_later {text : Nat} {renamed : Bool} {token : Token} {rest : List Token}
+    (h : Stands text (token == .renamed) rest) : Stands text renamed (token :: rest) := by
+  obtain ⟨before, texts, after, rfl, hmem, hgiven, first, last⟩ := h
+  refine ⟨token :: before, texts, after, rfl, hmem, hgiven, by simp, ?_⟩
+  intro start heq
+  match start with
+  | [] =>
+    simp only [List.nil_append, List.cons.injEq] at heq
+    simpa [heq.1] using first heq.2
+  | _ :: start =>
+    simp only [List.cons_append, List.cons.injEq] at heq
+    exact last start heq.2
+
+theorem stands_earlier {text : Nat} {renamed : Bool} {token : Token} {rest : List Token}
+    (h : Stands text renamed (token :: rest)) :
+    (∃ texts, token = .member texts ∧ text ∈ texts ∧ given rest = false ∧ renamed = false) ∨
+      Stands text (token == .renamed) rest := by
+  obtain ⟨before, texts, after, heq, hmem, hgiven, first, last⟩ := h
+  match before with
+  | [] =>
+    simp only [List.nil_append, List.cons.injEq] at heq
+    exact .inl ⟨texts, heq.1, hmem, heq.2 ▸ hgiven, first rfl⟩
+  | _ :: before =>
+    simp only [List.cons_append, List.cons.injEq] at heq
+    obtain ⟨rfl, rfl⟩ := heq
+    refine .inr ⟨before, texts, after, rfl, hmem, hgiven, ?_, ?_⟩
+    · rintro rfl
+      simpa using last []
+    · intro start h
+      exact last (token :: start) (by simp [h])
+
+theorem stands_iff {text : Nat} : ∀ {tokens : List Token} {renamed : Bool},
+    stands text renamed tokens = true ↔ Stands text renamed tokens := by
   intro tokens
   induction tokens with
-  | nil => intro renamed h; simp [member] at h
+  | nil => intro renamed; simp [stands, Stands]
   | cons token rest ih =>
-    intro renamed h
-    have later : ∀ {renamed : Bool}, member text renamed rest = true →
-        ∃ before after, token :: rest = before ++ .word text :: after ∧ given after = false := by
-      intro renamed h
-      obtain ⟨before, after, heq, hgiven⟩ := ih h
-      exact ⟨token :: before, after, by simp [heq], hgiven⟩
-    cases token with
-    | word word =>
-      simp only [member, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
-      rcases h with ⟨⟨_, rfl⟩, hgiven⟩ | h
-      · exact ⟨[], rest, rfl, hgiven⟩
-      · exact later h
-    | _ => simp only [member] at h; exact later h
+    intro renamed
+    constructor
+    · intro h
+      cases token with
+      | member texts =>
+        simp only [stands, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+          List.contains_iff_mem] at h
+        rcases h with ⟨⟨hrenamed, hmem⟩, hgiven⟩ | h
+        · exact ⟨[], texts, rest, rfl, hmem, hgiven, fun _ => hrenamed, by simp⟩
+        · exact stands_later (ih.mp h)
+      | _ => simp only [stands] at h; exact stands_later (ih.mp h)
+    · intro h
+      rcases stands_earlier h with ⟨texts, rfl, hmem, hgiven, rfl⟩ | h
+      · simp [stands, hmem, hgiven]
+      · replace h := ih.mpr h
+        clear ih
+        cases token <;> simp only [stands, Bool.or_eq_true] <;> first | exact h | exact .inr h
 
-/-- A text is anchored only by a literal that spells it, or by a member of that
-name that the code gives no other value. -/
-theorem text_anchor_sound {text : Nat} {tokens : List Token}
-    (h : valueAnchors (.text text) tokens = true) :
-    .literal text ∈ tokens ∨
-      ∃ before after, tokens = before ++ .word text :: after ∧ given after = false := by
-  simp only [valueAnchors, Bool.or_eq_true, List.contains_iff_mem] at h
-  exact h.imp id member_sound
+/-- A text is shown by a literal that spells it, or by a member that is sent as
+that text and that the code gives no other value or name, and by nothing else. -/
+theorem text_anchors_iff {text : Nat} {tokens : List Token} :
+    valueAnchors (.text text) tokens = true ↔
+      .literal text ∈ tokens ∨ Stands text false tokens := by
+  simp [valueAnchors, stands_iff]
 
-theorem number_anchor_iff {value : Nat} {tokens : List Token} :
+theorem number_anchors_iff {value : Nat} {tokens : List Token} :
     valueAnchors (.number value) tokens = true ↔ .number value ∈ tokens := by
   simp [valueAnchors]
 
-/-- The literal of a member anchors, whatever the member is called. -/
-theorem literal_anchors {text : Nat} {tokens : List Token} (h : .literal text ∈ tokens) :
-    valueAnchors (.text text) tokens = true := by
-  simp [valueAnchors, h]
-
 /-- `fast = "Extreme Speed"` does not show the value `fast`. -/
 theorem given_member_does_not_anchor {name text : Nat} (h : text ≠ name) :
-    valueAnchors (.text name) [.word name, .assign, .literal text] = false := by
-  simp [valueAnchors, member, given, Ne.symm h]
+    valueAnchors (.text name) [.member [name], .assign, .literal text] = false := by
+  simp [valueAnchors, stands, given, Ne.symm h]
 
 /-- Nor does `#[serde(rename = "finished")] Done` show `Done`. -/
 theorem renamed_member_does_not_anchor {name text : Nat} (h : text ≠ name) :
-    valueAnchors (.text name) [.literal text, .renamed, .word name] = false := by
-  simp [valueAnchors, member, Ne.symm h]
+    valueAnchors (.text name) [.literal text, .renamed, .member [name]] = false := by
+  simp [valueAnchors, stands, Ne.symm h]
 
-/-- A member that stands alone, as in `enum Speed { FAST, SLOW }`, does. -/
-theorem plain_member_anchors {name : Nat} {rest : List Token} (h : given rest = false) :
-    valueAnchors (.text name) (.word name :: rest) = true := by
-  simp [valueAnchors, member, h]
+/-- `Active = 1` in Rust and C# still shows `Active`. -/
+theorem discriminant_keeps_the_name (name number : Nat) :
+    valueAnchors (.text name) [.member [name], .symbol, .number number] = true := by
+  simp [valueAnchors, stands, given]
 
 /-! ## Bounds: what the anchor shows -/
 
 /-- The tokens that put a label on the next one. -/
 def Marks (mark : Token) : Prop := mark = .assign ∨ mark = .opener
 
-/-- `value` is written where it can be the bound: the word that labels it, if
-there is one, can mean `keyword`. `label` is on the first token. -/
+/-- `value` is written where it can be the bound: its label, if there is one, can
+mean `keyword`. `label` is the one on the first token. -/
 def Shown (meanings : Meanings) (keyword value : Nat) (label : Option Nat)
     (tokens : List Token) : Prop :=
   ∃ before after, tokens = before ++ .number value :: after ∧
     (before = [] → allows meanings keyword label = true) ∧
-    ∀ start word mark, Marks mark → before = start ++ [.word word, mark] →
-      allows meanings keyword (some word) = true
+    ∀ start name mark, Marks mark → before = start ++ [.label name, mark] →
+      allows meanings keyword (some name) = true
 
-theorem shown_after_label {meanings : Meanings} {keyword value word : Nat} {label : Option Nat}
-    {mark : Token} {rest : List Token} (hmark : Marks mark)
-    (h : Shown meanings keyword value (some word) rest) :
-    Shown meanings keyword value label (.word word :: mark :: rest) := by
-  obtain ⟨before, after, rfl, first, last⟩ := h
-  refine ⟨.word word :: mark :: before, after, rfl, by simp, ?_⟩
-  intro start word' mark' hmark' heq
-  match start, before with
-  | [], [] =>
-    simp only [List.nil_append, List.cons.injEq, Token.word.injEq] at heq
-    exact heq.1 ▸ first rfl
-  | [], _ :: _ => simp at heq
-  | [_], [] => simp at heq
-  | [_], [_] =>
-    simp only [List.cons_append, List.nil_append, List.cons.injEq] at heq
-    rcases hmark with rfl | rfl <;> simp at heq
-  | [_], _ :: _ :: _ => simp at heq
-  | _ :: _ :: start, before =>
-    simp only [List.cons_append, List.cons.injEq] at heq
-    exact last start word' mark' hmark' heq.2.2
+theorem shown_label_iff {meanings : Meanings} {keyword value name : Nat} {label : Option Nat}
+    {mark : Token} {rest : List Token} (hmark : Marks mark) :
+    Shown meanings keyword value label (.label name :: mark :: rest) ↔
+      Shown meanings keyword value (some name) rest := by
+  constructor
+  · rintro ⟨before, after, heq, first, last⟩
+    match before with
+    | [] => simp at heq
+    | [_] =>
+      simp only [List.cons_append, List.nil_append, List.cons.injEq] at heq
+      rcases hmark with rfl | rfl <;> simp at heq
+    | _ :: _ :: before =>
+      simp only [List.cons_append, List.cons.injEq] at heq
+      obtain ⟨rfl, rfl, rfl⟩ := heq
+      refine ⟨before, after, rfl, ?_, ?_⟩
+      · rintro rfl
+        exact last [] name mark hmark rfl
+      · intro start name' mark' hmark' h
+        exact last (.label name :: mark :: start) name' mark' hmark' (by simp [h])
+  · rintro ⟨before, after, rfl, first, last⟩
+    refine ⟨.label name :: mark :: before, after, rfl, by simp, ?_⟩
+    intro start name' mark' hmark' heq
+    match start, before with
+    | [], [] =>
+      simp only [List.nil_append, List.cons.injEq, Token.label.injEq] at heq
+      exact heq.1 ▸ first rfl
+    | [], _ :: _ => simp at heq
+    | [_], [] => simp at heq
+    | [_], [_] =>
+      simp only [List.cons_append, List.nil_append, List.cons.injEq] at heq
+      rcases hmark with rfl | rfl <;> simp at heq
+    | [_], _ :: _ :: _ => simp at heq
+    | _ :: _ :: start, before =>
+      simp only [List.cons_append, List.cons.injEq] at heq
+      exact last start name' mark' hmark' heq.2.2
 
-theorem shown_after_other {meanings : Meanings} {keyword value : Nat} {label : Option Nat}
+theorem shown_other_iff {meanings : Meanings} {keyword value : Nat} {label : Option Nat}
     {token : Token} {rest : List Token}
-    (other : ∀ word mark more, Marks mark → token = .word word → rest ≠ mark :: more)
-    (h : Shown meanings keyword value none rest) :
-    Shown meanings keyword value label (token :: rest) := by
-  obtain ⟨before, after, rfl, _, last⟩ := h
-  refine ⟨token :: before, after, rfl, by simp, ?_⟩
-  intro start word mark hmark heq
-  match start with
-  | [] =>
-    simp only [List.nil_append, List.cons.injEq] at heq
-    obtain ⟨rfl, rfl⟩ := heq
-    exact absurd rfl (other word mark _ hmark rfl)
-  | _ :: start =>
-    simp only [List.cons_append, List.cons.injEq] at heq
-    exact last start word mark hmark heq.2
-
-/-- A bound is anchored only by its own number, and only where the word that
-labels the number can mean that bound. -/
-theorem bound_anchor_sound {meanings : Meanings} {keyword value : Nat}
-    (label : Option Nat) (tokens : List Token)
-    (h : boundAnchors meanings keyword value label tokens = true) :
-    Shown meanings keyword value label tokens := by
-  fun_induction boundAnchors meanings keyword value label tokens with
-  | case1 => cases h
-  | case2 label number rest ih =>
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-    rcases h with ⟨rfl, hallows⟩ | h
+    (other : ∀ name mark more, Marks mark → token = .label name → rest ≠ mark :: more) :
+    Shown meanings keyword value label (token :: rest) ↔
+      (token = .number value ∧ allows meanings keyword label = true) ∨
+        Shown meanings keyword value none rest := by
+  constructor
+  · rintro ⟨before, after, heq, first, last⟩
+    match before with
+    | [] =>
+      simp only [List.nil_append, List.cons.injEq] at heq
+      exact .inl ⟨heq.1, first rfl⟩
+    | _ :: before =>
+      simp only [List.cons_append, List.cons.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      refine .inr ⟨before, after, rfl, fun _ => rfl, ?_⟩
+      intro start name mark hmark h
+      exact last (token :: start) name mark hmark (by simp [h])
+  · rintro (⟨rfl, hallows⟩ | ⟨before, after, rfl, _, last⟩)
     · exact ⟨[], rest, rfl, fun _ => hallows, by simp⟩
-    · exact shown_after_other (by simp) (ih h)
-  | case3 _ word rest ih => exact shown_after_label (.inl rfl) (ih h)
-  | case4 _ word rest ih => exact shown_after_label (.inr rfl) (ih h)
-  | case5 _ token rest _ assign opener ih =>
-    refine shown_after_other ?_ (ih h)
-    rintro word mark more (rfl | rfl) rfl rfl
-    · exact assign word more rfl rfl
-    · exact opener word more rfl rfl
+    · refine ⟨token :: before, after, rfl, by simp, ?_⟩
+      intro start name mark hmark heq
+      match start with
+      | [] =>
+        simp only [List.nil_append, List.cons.injEq] at heq
+        obtain ⟨rfl, rfl⟩ := heq
+        exact absurd rfl (other name mark _ hmark rfl)
+      | _ :: start =>
+        simp only [List.cons_append, List.cons.injEq] at heq
+        exact last start name mark hmark heq.2
+
+/-- A bound is shown by its own number where the label of the number can mean
+that bound, and by nothing else. -/
+theorem bound_anchors_iff {meanings : Meanings} {keyword value : Nat}
+    (label : Option Nat) (tokens : List Token) :
+    boundAnchors meanings keyword value label tokens = true ↔
+      Shown meanings keyword value label tokens := by
+  fun_induction boundAnchors meanings keyword value label tokens with
+  | case1 => simp [Shown]
+  | case2 label number rest ih => rw [shown_other_iff (by simp)]; simp [ih]
+  | case3 _ name rest ih => rw [shown_label_iff (.inl rfl), ih]
+  | case4 _ name rest ih => rw [shown_label_iff (.inr rfl), ih]
+  | case5 _ token rest number assign opener ih =>
+    rw [shown_other_iff ?_, ih]
+    · constructor
+      · exact .inr
+      · rintro (⟨h, _⟩ | h)
+        · exact absurd h (number value)
+        · exact h
+    · rintro name mark more (rfl | rfl) rfl rfl
+      · exact assign name more rfl rfl
+      · exact opener name more rfl rfl
 
 /-- `gt=0` shows no `minimum`, and `default=10` no bound. -/
 theorem other_label_does_not_anchor {meanings : Meanings} {keyword value label : Nat}
     {keywords : List Nat} (known : meanings.lookup label = some keywords)
     (other : keyword ∉ keywords) (start : Option Nat) :
-    boundAnchors meanings keyword value start [.word label, .assign, .number value] = false ∧
-      boundAnchors meanings keyword value start [.word label, .opener, .number value] = false := by
+    boundAnchors meanings keyword value start [.label label, .assign, .number value] = false ∧
+      boundAnchors meanings keyword value start [.label label, .opener, .number value] = false := by
   simp [boundAnchors, allows, known, other]
 
 /-- `ge=1` shows a `minimum`, whatever comes after it. -/
 theorem own_label_anchors {meanings : Meanings} {keyword value label : Nat}
     {keywords : List Nat} (known : meanings.lookup label = some keywords)
     (own : keyword ∈ keywords) (start : Option Nat) (rest : List Token) :
-    boundAnchors meanings keyword value start (.word label :: .assign :: .number value :: rest)
+    boundAnchors meanings keyword value start (.label label :: .assign :: .number value :: rest)
       = true := by
   simp [boundAnchors, allows, known, own]
 
 /-- A label that the table does not have excludes nothing. -/
 theorem unknown_label_anchors {meanings : Meanings} {keyword value label : Nat}
     (unknown : meanings.lookup label = none) (start : Option Nat) (rest : List Token) :
-    boundAnchors meanings keyword value start (.word label :: .opener :: .number value :: rest)
+    boundAnchors meanings keyword value start (.label label :: .opener :: .number value :: rest)
       = true := by
   simp [boundAnchors, allows, unknown]
 
@@ -281,24 +383,21 @@ theorem keptValues_none {α : Type} {values : List (α × Bool)} {value : α}
     rw [List.all_eq_false]; exact ⟨_, h, by simp⟩
   simp [keptValues, this]
 
-/-- Only what was verified is kept. -/
-theorem kept_verified {α : Type} {values bounds : List (α × Bool)} {item : α}
-    (h : item ∈ keptValues values ∨ item ∈ keptBounds bounds) :
-    (item, true) ∈ values ∨ (item, true) ∈ bounds := by
-  rcases h with h | h
-  · left
-    unfold keptValues at h
-    split at h
-    · rename_i all
-      obtain ⟨⟨kept, verified⟩, hmem, rfl⟩ := List.mem_map.mp h
-      have : verified = true := List.all_eq_true.mp all _ hmem
-      simpa [this] using hmem
-    · cases h
-  · right
+/-- An `enum` has only verified values. -/
+theorem keptValues_verified {α : Type} {values : List (α × Bool)} {value : α}
+    (h : value ∈ keptValues values) : (value, true) ∈ values := by
+  unfold keptValues at h
+  split at h
+  · rename_i all
     obtain ⟨⟨kept, verified⟩, hmem, rfl⟩ := List.mem_map.mp h
-    obtain ⟨hmem, hverified⟩ := List.mem_filter.mp hmem
-    simp only at hverified
-    simpa [hverified] using hmem
+    have : verified = true := List.all_eq_true.mp all _ hmem
+    simpa [this] using hmem
+  · cases h
+
+/-- A bound stays exactly when it was verified. -/
+theorem keptBounds_iff {α : Type} {bounds : List (α × Bool)} {bound : α} :
+    bound ∈ keptBounds bounds ↔ (bound, true) ∈ bounds := by
+  simp [keptBounds]
 
 /-! ## What the contract accepts -/
 
