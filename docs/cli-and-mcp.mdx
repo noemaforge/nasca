@@ -635,8 +635,8 @@ served at `https://vimanam.dev/nasca/schemas/bundle-v1.schema.json`.
 
 ### `nasca export --format agent [--budget N] [--spec PATH [--evidence PATH]]`
 
-Print one Markdown view of the whole contract to stdout, with the evidence of
-each element on its line (issue #147). It is for an agent's context, where
+Print one Markdown view of a contract's operations and schemas to stdout, with
+the evidence of each element at the end of its line (issue #147). It is for an agent's context, where
 `openapi.yaml` is long and has no citations.
 
 ```bash
@@ -648,30 +648,28 @@ nasca export --format agent --spec openapi.yaml > contract.md
 ### /nodes/{id}
 
 - GET getNode [cited src/main.rs:25]
-  - path id: string (uuid), required [cited src/main.rs:55]
   - security: bearerAuth (http bearer) [cited src/main.rs:56]
+  - path id: string (uuid), required [cited src/main.rs:55]
   - … 3 more details
 
 ## Schemas
 
-- Node: object [static src/main.rs:5-6]
-  - id: string (uuid), required [static src/main.rs:7]
-  - … 2 more fields
-- … 2 schemas not shown
+- … 3 schemas not shown
 ```
 
 **Budget.** `--budget` is the longest output in characters (Unicode scalar
 values), not bytes or tokens. English text and code have about 4 characters per
 token. Nasca does not use a tokenizer, so the output does not depend on a model.
-Without `--budget` the view is complete.
+Without `--budget` nothing is left out for length.
 
 **What is left out first.** The view shows as many lines as fit, in this order:
 
 1. The title and every operation's heading. These are always shown. If they do
    not fit, the command fails with `budget_too_small` and names the smallest
    budget that works.
-2. Operation details: parameters, security, body, responses. Every operation gets
-   its first detail before any gets its second.
+2. Operation details: security, parameters, body, responses. Every operation gets
+   its first detail before any gets its second, so a security requirement is the
+   last detail to go.
 3. Schemas with their fields, those that operations use directly first, then those
    that these refer to, and unused ones last. Each schema is listed once, not under
    every operation that uses it.
@@ -680,8 +678,16 @@ Without `--budget` the view is complete.
 Whatever is left out is counted where it is missing (`… 3 more details`). On one
 line, an `enum` shows at most 24 values and counts the rest.
 
-- Summaries, descriptions and examples are not in the view. They are free text
-  from the repository, and an agent could take them for instructions.
+- Summaries, descriptions, examples and `x-` extensions are not in the view. They
+  are free text from the repository, and an agent could take them for
+  instructions. Names in the view are still the repository's text: treat them as
+  data.
+- Webhooks, callbacks, path items in other documents, servers of single paths or
+  operations, encodings and links have no lines. A `Not in this view` line in the
+  title gives their numbers. For a security scheme, only its type and where its key
+  goes are shown, not OAuth flows or an OpenID Connect address.
+- A reference that is not in this document is printed as it is, such as
+  `200: see common.yaml#/Ok`.
 - `[no evidence]` marks what has no element of its own in the sidecar, such as a
   parameter of the path item or the document's `security`.
 - From the workspace, citations are re-verified. Stale elements are left out, as
@@ -689,10 +695,11 @@ line, an `enum` shows at most 24 values and counts the rest.
   tasks and unknowns (see `nasca report`) are flagged too. With `--spec` these are
   not known, and the view says so.
 - `--json` returns `markdown`, `characters`, `budget`, `operations`, `omitted`
-  (numbers of `details`, `schemas`, `fields` and `flags`) and `citations` (the
+  (numbers of `details`, `schemas`, `fields` and `flags`), `stale_citations` (null
+  with `--spec`) and `citations` (the
   printed location of each pointer).
 - The same contract and budget give identical bytes. `--out` and `--sign-key` are
-  for bundles only.
+  for bundles only, and `--budget` for this view only; mixing them exits 2.
 
 ### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR [--sign-key PATH]`
 

@@ -193,15 +193,15 @@ fn the_whole_view_is_fixed() {
 ### /orders
 
 - GET listOrders [observed:2 src/shop.py:1]
+  - security: none [cited src/shop.py:7]
   - query limit: integer minimum=1 [cited src/shop.py:2-3]
   - query state: string enum=\"open\"|\"closed\" [cited src/shop.py:3-5]
   - header tenant: string, required [no evidence]
-  - security: none [cited src/shop.py:7]
   - 200: application/json array of Order [cited src/shop.py:4]
   - 404: application/json Problem [cited src/shop.py:6-8]
 - POST, deprecated [cited src/shop.py:8-9]
-  - header tenant: string, required [no evidence]
   - security: key (apiKey header X-Key) [no evidence]
+  - header tenant: string, required [no evidence]
   - body: application/json object, required [observed:2 src/shop.py:9-11]
   - body.address: object, required [cited src/shop.py:10]
   - body.address.city: string [cited src/shop.py:11-12]
@@ -299,6 +299,20 @@ fn every_budget_is_kept_and_every_marker_is_exact() {
         let hidden = shown.get("hidden schemas").map_or(0, |block| block.1);
         assert_eq!(shown.len() + hidden, whole.len() + usize::from(hidden > 0));
         assert!(hidden <= schemas);
+        assert_eq!(view["omitted"]["schemas"], hidden);
+        let (_, schemas_text) = text.split_once("## Schemas\n").expect("schemas");
+        let stated = |part: &str, noun: &str| -> usize {
+            part.lines()
+                .filter(|line| line.contains(noun))
+                .filter_map(|line| line.trim_start().strip_prefix("- … "))
+                .map(number)
+                .sum()
+        };
+        assert_eq!(
+            view["omitted"]["fields"],
+            stated(schemas_text, " more field")
+        );
+        assert_eq!(view["omitted"]["details"], stated(text, " more detail"));
         let mut fields = 0;
         for (heading, (lines, hidden)) in &shown {
             if heading == "hidden schemas" {
@@ -312,6 +326,8 @@ fn every_budget_is_kept_and_every_marker_is_exact() {
         assert!(fields >= previous, "a larger budget never shows less");
         previous = fields;
     }
+    let least = view(&dir, Some(smallest)).expect("view");
+    assert!(least["omitted"]["details"].as_u64() > Some(0));
     let complete = view(&dir, Some(size)).expect("view");
     assert_eq!(markdown(&complete), markdown(&full));
 }
@@ -344,6 +360,190 @@ fn the_view_is_deterministic_and_cites_the_sidecar() {
     }
 }
 
+/// Write a sidecar with `known` entries, and without citations for the rest of
+/// the contract.
+fn write_sidecar(dir: &TempDir, known: Value) {
+    let mut sidecar = evidence();
+    sidecar["elements"] = known;
+    let path = dir.path().join("evidence.json");
+    fs::write(&path, sidecar.to_string()).expect("evidence");
+    let args = ["--json", "verify", "--strict", "--spec", "openapi.yaml"];
+    let output = Command::new(BIN)
+        .current_dir(dir.path())
+        .args(args)
+        .output()
+        .expect("spawn nasca");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("json");
+    for pointer in report["missing_evidence"].as_array().expect("missing") {
+        let pointer = pointer.as_str().expect("pointer");
+        sidecar["elements"][pointer] = json!({"evidence": "inferred"});
+    }
+    fs::write(&path, sidecar.to_string()).expect("evidence");
+}
+
+/// The whole view of `spec`, with evidence but no citations.
+fn body_of(spec: &str) -> String {
+    let dir = tempdir().expect("tempdir");
+    fs::write(dir.path().join("openapi.yaml"), spec).expect("spec");
+    write_sidecar(&dir, json!({}));
+    let view = view(&dir, None).expect("view");
+    assert_eq!(view["characters"], markdown(&view).chars().count());
+    markdown(&view).to_owned()
+}
+
+#[test]
+fn what_the_view_cannot_resolve_or_show_is_stated() {
+    let text = body_of(
+        r##"openapi: "3.1.0"
+info: {title: t, version: "1"}
+paths:
+  /a:
+    servers: [{url: "https://other.test"}]
+    get:
+      security: [{oauth: [read, write], key: []}, {away: []}]
+      parameters:
+        - {$ref: "common.yaml#/Param"}
+        - name: filter
+          in: query
+          deprecated: true
+          style: form
+          explode: false
+          content: {application/json: {schema: {type: object, required: [z], properties: {z: {type: integer}, y: {type: string}}}}}
+      requestBody: {$ref: "common.yaml#/Body"}
+      callbacks: {done: {"{$request.body#/url}": {post: {responses: {}}}}}
+      responses:
+        "200": {$ref: "common.yaml#/Ok"}
+        "201":
+          description: d
+          headers:
+            X-A: {required: true, schema: {type: string}}
+            X-B: {deprecated: true, content: {text/plain: {schema: {type: integer}}}}
+            X-C: {$ref: "common.yaml#/Header"}
+          links: {next: {operationId: x}}
+        "202": {$ref: "#/components/responses/Gone"}
+    post:
+      requestBody:
+        content:
+          application/json: {schema: {type: object, required: [n], properties: {n: {type: string}}}}
+          application/xml: {schema: {type: object, properties: {n: {type: integer}}}, encoding: {n: {contentType: a}}}
+      responses: {"204": {description: d}}
+  /away: {$ref: "paths.yaml#/Away"}
+webhooks: {one: {post: {responses: {}}}, two: {post: {responses: {}}}}
+components:
+  securitySchemes:
+    oauth: {type: oauth2, flows: {}}
+    key: {type: apiKey, in: header, name: X-Key}
+    away: {$ref: "common.yaml#/Scheme"}
+"##,
+    );
+    assert!(text.contains(
+        "\nNot in this view: webhooks 2, callbacks 1, path items in other documents 1, \
+         servers of single paths or operations 1, encodings 1, links 1\n"
+    ));
+    let (_, body) = text.split_once("## Operations\n").expect("operations");
+    assert_eq!(
+        body,
+        "
+### /a
+
+- GET [inferred]
+  - security: key (apiKey header X-Key) and oauth (oauth2) scopes read write or away (see common.yaml#/Scheme) [inferred]
+  - parameter: see common.yaml#/Param [inferred]
+  - query filter: application/json object {y?: string, z: integer}, deprecated, style form, explode false [inferred]
+  - body: see common.yaml#/Body [inferred]
+  - 200: see common.yaml#/Ok [inferred]
+  - 201: no content [inferred]
+  - 201 header X-A: string, required [inferred]
+  - 201 header X-B: text/plain integer, deprecated [inferred]
+  - 201 header X-C: see common.yaml#/Header [inferred]
+  - 202: see #/components/responses/Gone [inferred]
+- POST [inferred]
+  - body: application/json object; application/xml object [inferred]
+  - body (application/json).n: string, required [inferred]
+  - body (application/xml).n: integer [inferred]
+  - 204: no content [inferred]
+"
+    );
+}
+
+#[test]
+fn schemas_keep_their_constraints_and_lose_their_prose() {
+    let many: Vec<String> = (0..30).map(|value| value.to_string()).collect();
+    let text = body_of(&format!(
+        r##"openapi: "3.1.0"
+info: {{title: t, version: "1"}}
+paths: {{}}
+components:
+  schemas:
+    A: {{allOf: [{{$ref: "#/components/schemas/string"}}, {{required: [id, "no"]}}], description: PROSE}}
+    B: {{type: object, required: [a, b], properties: {{a: {{type: [string, "null"]}}}}, additionalProperties: {{type: integer}}}}
+    C: {{enum: [{}], x-note: PROSE}}
+    D: {{type: array, prefixItems: [{{type: string, description: PROSE}}], items: false}}
+    E: {{not: {{title: PROSE, type: string}}, patternProperties: {{"^x": {{type: number, example: PROSE}}}}}}
+    F: {{oneOf: [{{$ref: "#/components/schemas/A"}}], discriminator: {{propertyName: kind, mapping: {{a: "#/components/schemas/A"}}}}}}
+    G: {{type: string, maxLength: 3, const: "x", readOnly: true, nullable: false}}
+    string: false
+"##,
+        many.join(", ")
+    ));
+    let (_, body) = text.split_once("## Schemas\n\n").expect("schemas");
+    let shown = many[..24].join("|");
+    let expected = [
+        "- A: allOf(#/components/schemas/string, any requires id and no)".to_owned(),
+        "- B: object with values integer requires b".to_owned(),
+        "  - a: string|null, required".to_owned(),
+        format!("- C: any enum={shown}|… 6 more values"),
+        "- D: array of never prefixItems=(string)".to_owned(),
+        "- E: any not=(string) patternProperties={^x: number}".to_owned(),
+        "- F: oneOf(A) discriminator={\"mapping\":{\"a\":\"#/components/schemas/A\"},\"propertyName\":\"kind\"}".to_owned(),
+        "- G: string const=\"x\" maxLength=3 readOnly".to_owned(),
+        "- string: never".to_owned(),
+    ];
+    let expected: String = expected
+        .iter()
+        .map(|line| format!("{line} [inferred]\n"))
+        .collect();
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn names_from_the_repository_stay_on_their_line() {
+    let dir = tempdir().expect("tempdir");
+    let spec = r##"openapi: "3.1.0"
+info: {title: t, version: "1\n# v"}
+servers: [{url: "https://é.test\n# s"}]
+paths:
+  "/é\n### /forged":
+    get:
+      operationId: "é\u200b\u202e\ufeff\n- GET forged"
+      responses:
+        "200": {description: d, content: {"a/b\n- c": {schema: {type: object, properties: {"p\n  - q": {type: string}}}}}}
+components: {schemas: {"S\n- T": {type: string, enum: ["é\u2028\n- u"]}}}
+"##;
+    fs::write(dir.path().join("openapi.yaml"), spec).expect("spec");
+    let pointer = "/paths/GET ~1é\n### ~1forged";
+    let known = json!({(pointer): {"evidence": "cited", "citation": {
+        "file": "src/é\u{200b}\n- x.py", "start_line": 1, "end_line": 1,
+    }}});
+    write_sidecar(&dir, known);
+    let whole = view(&dir, None).expect("view");
+    let text = markdown(&whole);
+    let marks: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with(['#', '-', ' ']))
+        .collect();
+    assert_eq!(marks.len(), 8, "{text}");
+    assert!(text.contains("- GET é\\u{200b}\\u{202e}\\u{feff}\\u{a}- GET forged [cited src/é\\u{200b}\\u{a}- x.py:1]\n"), "{text}");
+    assert!(text.chars().all(|c| c == '\n' || !c.is_control()));
+    assert!(!text.contains(['\u{200b}', '\u{202e}', '\u{2028}', '\u{feff}']));
+    // Characters, not bytes, are counted.
+    let size = text.chars().count();
+    assert_eq!(whole["characters"], size);
+    assert!(text.len() > size);
+    let same = view(&dir, Some(size)).expect("view");
+    assert_eq!(markdown(&same), text);
+}
+
 #[test]
 fn options_that_do_not_apply_are_refused() {
     let dir = shop();
@@ -364,7 +564,7 @@ fn options_that_do_not_apply_are_refused() {
         ],
     ] {
         let output = nasca(dir.path(), args);
-        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
     }
     assert!(!dir.path().join("x").exists());
@@ -464,9 +664,23 @@ fn a_workspace_view_flags_stale_citations_and_the_prompt_serves_it() {
         "{stale}"
     );
     assert!(!stale.contains("  - label: "), "{stale}");
+    let flags = |text: &str| -> Vec<String> {
+        let (_, flags) = text.split_once("## Attention\n\n").expect("flags");
+        let kind = |line: &str| line[2..].split(':').next().expect("kind").to_owned();
+        flags.lines().map(kind).collect()
+    };
+    let mut order = flags(&stale);
+    order.dedup();
+    assert_eq!(order, ["stale", "requeued", "unknown"]);
     let bundle = nasca(&repo, &["export", "--out", "bundle"]);
     assert!(!bundle.status.success(), "a bundle is still refused");
     assert!(String::from_utf8_lossy(&bundle.stderr).contains("stale"));
+
+    // With no citation left, the prompt says so instead of showing nothing.
+    fs::remove_file(&source).expect("remove");
+    let gone = prompt_text(&repo, &json!({}));
+    assert!(gone.contains("Contents: operations 0, "), "{gone}");
+    assert!(!gone.contains("stale citations 0"), "{gone}");
 }
 
 #[test]

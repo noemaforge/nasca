@@ -32,6 +32,11 @@ const SCHEMA_PREFIX: &str = "#/components/schemas/";
 /// very long one would hide everything after it.
 const MAX_ENUM_VALUES: usize = 24;
 
+/// Words that a type uses, which a schema's name could be taken for.
+const TYPE_WORDS: [&str; 9] = [
+    "any", "array", "boolean", "integer", "never", "null", "number", "object", "string",
+];
+
 /// The view of a contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentView {
@@ -45,6 +50,8 @@ pub struct AgentView {
     pub operations: usize,
     /// What the view leaves out.
     pub omitted: Omitted,
+    /// Stale citations, when the contract comes from a workspace.
+    pub stale_citations: Option<usize>,
     /// The printed locations by element pointer, as `file:start-end`.
     pub citations: BTreeMap<String, String>,
 }
@@ -361,6 +368,7 @@ fn view(
         budget,
         operations: operations.len(),
         omitted,
+        stale_citations: attention.map(|attention| attention.stale.len()),
         citations: citations(&contract, &entries, count).into_iter().collect(),
         markdown: out,
     })
@@ -437,6 +445,10 @@ impl Writer<'_> {
             let _ = writeln!(out, "Servers: {}", printable(&servers.join(", ")));
         }
         let _ = writeln!(out, "Contents: operations {operations}, schemas {schemas}");
+        let absent = self.absent();
+        if !absent.is_empty() {
+            let _ = writeln!(out, "Not in this view: {}", absent.join(", "));
+        }
         match attention {
             Some(attention) => {
                 let _ = writeln!(
@@ -450,9 +462,70 @@ impl Writer<'_> {
             None => out.push_str("Attention: not known without the workspace\n"),
         }
         out.push_str(
-            "Each line ends with its evidence: [grade file:line]. An operation without a security line states none. A name such as `Item` in a type is a schema below.\n\n## Operations\n",
+            "A line of the contract ends with its evidence: [grade file:line]. An operation with neither a security line nor a `more details` line states no security. A name such as `Item` in a type is a schema below.\n\n## Operations\n",
         );
         out
+    }
+
+    /// Parts of the contract that have no lines here, with their numbers.
+    fn absent(&self) -> Vec<String> {
+        let size = |value: Option<&Value>| match value {
+            Some(Value::Object(members)) => members.len(),
+            Some(Value::Array(items)) => items.len(),
+            _ => 0,
+        };
+        let paths = || {
+            self.document
+                .get("paths")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(serde_json::Map::values)
+                .map(|item| resolve_local_ref(self.document, item, 0))
+        };
+        let operations = contract_operations(self.document);
+        let mut encodings = 0;
+        let mut links = 0;
+        for operation in &operations {
+            let request = operation.body.get("requestBody").into_iter();
+            let responses = operation.body.get("responses").and_then(Value::as_object);
+            for object in request.chain(responses.into_iter().flat_map(serde_json::Map::values)) {
+                let object = resolve_local_ref(self.document, object, 0);
+                links += size(object.get("links"));
+                let content = object.get("content").and_then(Value::as_object);
+                encodings += content
+                    .into_iter()
+                    .flat_map(serde_json::Map::values)
+                    .map(|media| size(media.get("encoding")))
+                    .sum::<usize>();
+            }
+        }
+        [
+            ("webhooks", size(self.document.get("webhooks"))),
+            (
+                "callbacks",
+                operations
+                    .iter()
+                    .map(|operation| size(operation.body.get("callbacks")))
+                    .sum(),
+            ),
+            (
+                "path items in other documents",
+                paths().filter(|item| unresolved(item).is_some()).count(),
+            ),
+            (
+                "servers of single paths or operations",
+                paths()
+                    .chain(operations.iter().map(|operation| operation.body))
+                    .map(|value| size(value.get("servers")))
+                    .sum(),
+            ),
+            ("encodings", encodings),
+            ("links", links),
+        ]
+        .into_iter()
+        .filter(|(_, number)| *number > 0)
+        .map(|(name, number)| format!("{name} {number}"))
+        .collect()
     }
 
     fn operations(&self) -> Vec<Section> {
@@ -488,25 +561,8 @@ impl Writer<'_> {
 
     fn details(&self, base: &str, body: &Value, path_parameters: Option<&Value>) -> Vec<Text> {
         let mut lines = Vec::new();
-        for (parameter, own_index) in
-            crate::export::indexed_parameters(self.document, body, path_parameters)
-        {
-            let resolved = resolve_local_ref(self.document, &parameter, 0);
-            let text = |key: &str| resolved.get(key).and_then(Value::as_str).unwrap_or("?");
-            let mut line = format!("{} {}", text("in"), text("name"));
-            if let Some(schema) = resolved.get("schema") {
-                let _ = write!(line, ": {}", type_text(schema, false));
-            } else if let Some(content) = content_text(resolved) {
-                let _ = write!(line, ": {content}");
-            }
-            line.push_str(presence(resolved));
-            let pointer = match own_index {
-                Some(index) => append_token(&append_token(base, "parameters"), &index.to_string()),
-                // A parameter of the path item is not an element with evidence.
-                None => String::new(),
-            };
-            lines.push(self.cited("  ", &line, &pointer));
-        }
+        // Security comes first, because a shortened view that hides it misleads
+        // most.
         if let Some(security) = body.get("security").filter(|value| !value.is_null()) {
             let line = format!("security: {}", self.security_text(security));
             lines.push(self.cited("  ", &line, &append_token(base, "security")));
@@ -518,14 +574,37 @@ impl Writer<'_> {
             let line = format!("security: {}", self.security_text(security));
             lines.push(self.cited("  ", &line, ""));
         }
+        for (parameter, own_index) in
+            crate::export::indexed_parameters(self.document, body, path_parameters)
+        {
+            let resolved = resolve_local_ref(self.document, &parameter, 0);
+            let text = |key: &str| resolved.get(key).and_then(Value::as_str).unwrap_or("?");
+            let mut line = format!("{} {}", text("in"), text("name"));
+            if let Some(reference) = unresolved(resolved) {
+                line = format!("parameter: {reference}");
+            } else if let Some(schema) = resolved.get("schema") {
+                let _ = write!(line, ": {}", type_text(schema, false));
+            } else if let Some(content) = content_text(resolved, false) {
+                let _ = write!(line, ": {content}");
+            }
+            line.push_str(&traits(resolved));
+            let pointer = match own_index {
+                Some(index) => append_token(&append_token(base, "parameters"), &index.to_string()),
+                // A parameter of the path item is not an element with evidence.
+                None => String::new(),
+            };
+            lines.push(self.cited("  ", &line, &pointer));
+        }
         if let Some(request) = body.get("requestBody").filter(|value| !value.is_null()) {
             let pointer = append_token(base, "requestBody");
             let resolved = resolve_local_ref(self.document, request, 0);
             let mut line = format!(
                 "body: {}",
-                content_text(resolved).unwrap_or_else(|| "no content".to_owned())
+                unresolved(resolved)
+                    .or_else(|| content_text(resolved, true))
+                    .unwrap_or_else(|| "no content".to_owned())
             );
-            line.push_str(presence(resolved));
+            line.push_str(&traits(resolved));
             lines.push(self.cited("  ", &line, &pointer));
             self.content_fields(&mut lines, "body", &pointer, resolved);
         }
@@ -533,7 +612,9 @@ impl Writer<'_> {
         for (status, response) in responses.into_iter().flatten() {
             let pointer = append_token(&append_token(base, "responses"), status);
             let resolved = resolve_local_ref(self.document, response, 0);
-            let content = content_text(resolved).unwrap_or_else(|| "no content".to_owned());
+            let content = unresolved(resolved)
+                .or_else(|| content_text(resolved, true))
+                .unwrap_or_else(|| "no content".to_owned());
             lines.push(self.cited("  ", &format!("{status}: {content}"), &pointer));
             self.content_fields(&mut lines, status, &pointer, resolved);
             let headers = resolved.get("headers").and_then(Value::as_object);
@@ -543,8 +624,12 @@ impl Writer<'_> {
                 let mut line = format!("{status} header {name}");
                 if let Some(schema) = header.get("schema") {
                     let _ = write!(line, ": {}", type_text(schema, true));
+                } else if let Some(text) =
+                    unresolved(header).or_else(|| content_text(header, false))
+                {
+                    let _ = write!(line, ": {text}");
                 }
-                line.push_str(presence(header));
+                line.push_str(&traits(header));
                 lines.push(self.cited("  ", &line, &header_pointer));
                 if let Some(schema) = header.get("schema") {
                     self.fields(
@@ -562,9 +647,15 @@ impl Writer<'_> {
     /// The fields of schemas written inside an operation.
     fn content_fields(&self, lines: &mut Vec<Text>, name: &str, pointer: &str, object: &Value) {
         let content = object.get("content").and_then(Value::as_object);
-        for media in content.into_iter().flat_map(serde_json::Map::values) {
+        let several = content.is_some_and(|content| content.len() > 1);
+        for (media_type, media) in content.into_iter().flatten() {
             if let Some(schema) = media.get("schema") {
-                self.fields(lines, name, pointer, schema);
+                let prefix = if several {
+                    format!("{name} ({media_type})")
+                } else {
+                    name.to_owned()
+                };
+                self.fields(lines, &prefix, pointer, schema);
             }
         }
     }
@@ -646,6 +737,9 @@ impl Writer<'_> {
     fn scheme_text(&self, name: &str) -> Option<String> {
         let schemes = self.document.pointer("/components/securitySchemes")?;
         let scheme = resolve_local_ref(self.document, schemes.get(name)?, 0);
+        if let Some(reference) = unresolved(scheme) {
+            return Some(reference);
+        }
         let parts: Vec<&str> = ["type", "scheme", "in", "name"]
             .into_iter()
             .filter_map(|key| scheme.get(key)?.as_str())
@@ -761,22 +855,41 @@ fn schema_name(reference: &str) -> Option<String> {
     (!token.contains('/')).then(|| unescape_token(token).ok())?
 }
 
-fn presence(object: &Value) -> &'static str {
-    if object.get("required") == Some(&Value::Bool(true)) {
-        ", required"
-    } else {
-        ""
-    }
+/// Where an object is described, when it is not in this document.
+fn unresolved(object: &Value) -> Option<String> {
+    let reference = object.get("$ref")?;
+    Some(match reference.as_str() {
+        Some(reference) => format!("see {reference}"),
+        None => format!("see {reference}"),
+    })
 }
 
-/// Media types and their schemas, or nothing without content.
-fn content_text(object: &Value) -> Option<String> {
+/// What a parameter, header or body states beside its type.
+fn traits(object: &Value) -> String {
+    let mut text = String::new();
+    for key in ["required", "deprecated", "allowEmptyValue", "allowReserved"] {
+        if object.get(key) == Some(&Value::Bool(true)) {
+            let _ = write!(text, ", {key}");
+        }
+    }
+    if let Some(style) = object.get("style").and_then(Value::as_str) {
+        let _ = write!(text, ", style {style}");
+    }
+    if let Some(Value::Bool(explode)) = object.get("explode") {
+        let _ = write!(text, ", explode {explode}");
+    }
+    text
+}
+
+/// Media types and their schemas, or nothing without content. `listed` is as
+/// for [`type_text`].
+fn content_text(object: &Value, listed: bool) -> Option<String> {
     let content = object.get("content")?.as_object()?;
     let media: Vec<String> = content
         .iter()
         .map(|(name, media)| match media.get("schema") {
             None => name.clone(),
-            Some(schema) => format!("{name} {}", type_text(schema, true)),
+            Some(schema) => format!("{name} {}", type_text(schema, listed)),
         })
         .collect();
     (!media.is_empty()).then(|| media.join("; "))
@@ -792,7 +905,9 @@ fn type_text(schema: &Value, listed: bool) -> String {
     };
     let mut parts: Vec<String> = Vec::new();
     if let Some(reference) = members.get("$ref").and_then(Value::as_str) {
-        parts.push(schema_name(reference).unwrap_or_else(|| reference.to_owned()));
+        // A schema with the name of a type keeps its full reference.
+        let name = schema_name(reference).filter(|name| !TYPE_WORDS.contains(&name.as_str()));
+        parts.push(name.unwrap_or_else(|| reference.to_owned()));
     }
     let types: Vec<&str> = match members.get("type") {
         Some(Value::String(one)) => vec![one],
@@ -855,12 +970,52 @@ fn type_text(schema: &Value, listed: bool) -> String {
     for (key, value) in members {
         match key.as_str() {
             // Shown above or by the lines of the fields.
-            "$ref" | "type" | "items" | "properties" | "required" | "oneOf" | "anyOf" | "allOf" => {
+            "$ref" | "type" | "items" | "properties" | "oneOf" | "anyOf" | "allOf" => {}
+            // Names without a property here, as in `allOf: [Base, {required: [id]}]`.
+            "required" if value.is_array() => {
+                let names: Vec<&str> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|name| !properties.is_some_and(|known| known.contains_key(*name)))
+                    .collect();
+                if !names.is_empty() {
+                    let _ = write!(text, " requires {}", names.join(" and "));
+                }
             }
             // Prose.
             "summary" | "description" | "title" | "example" | "examples" | "externalDocs"
-            | "$comment" | "$schema" | "$id" | "x-evidence" => {}
+            | "$comment" | "$schema" | "$id" => {}
+            _ if key.starts_with("x-") => {}
             "additionalProperties" if value.is_object() => {}
+            // Schemas, which can hold prose of their own.
+            "not"
+            | "if"
+            | "then"
+            | "else"
+            | "contains"
+            | "propertyNames"
+            | "unevaluatedItems"
+            | "unevaluatedProperties"
+            | "additionalItems"
+            | "contentSchema" => {
+                let _ = write!(text, " {key}=({})", type_text(value, false));
+            }
+            "prefixItems" if value.is_array() => {
+                let items = value.as_array().into_iter().flatten();
+                let items: Vec<String> = items.map(|item| type_text(item, false)).collect();
+                let _ = write!(text, " {key}=({})", items.join(", "));
+            }
+            "patternProperties" | "dependentSchemas" | "$defs" | "definitions"
+                if value.is_object() =>
+            {
+                let members = value.as_object().into_iter().flatten();
+                let members: Vec<String> = members
+                    .map(|(name, schema)| format!("{name}: {}", type_text(schema, false)))
+                    .collect();
+                let _ = write!(text, " {key}={{{}}}", members.join(", "));
+            }
             "format" if value.is_string() => {
                 let _ = write!(text, " ({})", value.as_str().unwrap_or_default());
             }

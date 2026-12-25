@@ -2045,7 +2045,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 }
                 None => crate::export::ExportSource::Workspace(repo),
             };
-            let usage = |message: &str| CliError::new("invalid_arguments", message);
+            let usage = |message: &str| CliError::with_exit_code("usage_error", message, 2);
             if args.format == ExportFormat::Agent {
                 if out.is_some() || args.sign_key.is_some() {
                     return Err(usage(
@@ -2068,7 +2068,9 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             if args.budget.is_some() {
                 return Err(usage("--budget is for --format agent"));
             }
-            let out = out.ok_or_else(|| usage("a bundle needs --out DIR"))?;
+            let out = out.ok_or_else(|| {
+                usage("the following required argument was not provided: --out <DIR>")
+            })?;
             let key = args
                 .sign_key
                 .as_deref()

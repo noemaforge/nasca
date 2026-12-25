@@ -34,8 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `formal/NascaProofs/BundleTrust.lean`.
 
 - `nasca export --format agent [--budget N]` prints one Markdown view of the
-  contract with evidence and `file:line` on every line, at most `N` characters
-  long (issue #147). Operations are always listed, and markers count exactly what
+  contract's operations and schemas, each with its evidence and `file:line`, at
+  most `N` characters long (issue #147). Operations are always listed, and markers count exactly what
   is left out. The `nasca_spec_repo` MCP prompt ends with the same view when the
   workspace has verified operations, and takes a `budget` argument. The rules are
   modelled and proved in `formal/NascaProofs/Context.lean`.
