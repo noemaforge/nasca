@@ -27,6 +27,7 @@ mod tests {
         ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, claim_status,
         first_symbol_hit, summarize, symbol_scan_eligible,
     };
+    use crate::core::constraint;
     use crate::core::context::{self, Block, Contract, Group, Line};
     use crate::core::discovery::{
         Candidate, DiscoveredRoute, DiscoverySource, GateStatus, Method, RouteKey, Transport,
@@ -84,6 +85,7 @@ mod tests {
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
     const SCHEMA_INLINE_JSON: &str = include_str!("../../formal/oracle/SchemaInline.json");
+    const CONSTRAINT_JSON: &str = include_str!("../../formal/oracle/Constraint.json");
     const PARAM_KEY_JSON: &str = include_str!("../../formal/oracle/ParamKey.json");
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
     const LOCK_JSON: &str = include_str!("../../formal/oracle/Lock.json");
@@ -260,6 +262,28 @@ mod tests {
             param_key::Token::Binder(parse_u64s(names))
         } else {
             param_key::Token::Opener(expect_u64(get(object, "opener", context), context))
+        }
+    }
+
+    fn parse_constraint_token(value: &Value) -> constraint::Token {
+        use constraint::Token;
+        let context = "Constraint token";
+        match value.as_str() {
+            Some("renamed") => Token::Renamed,
+            Some("assign") => Token::Assign,
+            Some("opener") => Token::Opener,
+            Some("symbol") => Token::Symbol,
+            Some(other) => panic!("unknown Constraint token {other}"),
+            None => {
+                let (kind, id) = expect_object(value, context).iter().next().expect(context);
+                match kind.as_str() {
+                    "literal" => Token::Literal(expect_u64(id, context)),
+                    "number" => Token::Number(expect_u64(id, context)),
+                    "label" => Token::Label(expect_u64(id, context)),
+                    "member" => Token::Member(parse_vec(id, context, |id| expect_u64(id, context))),
+                    other => panic!("unknown Constraint token {other}"),
+                }
+            }
         }
     }
 
@@ -3222,6 +3246,79 @@ mod tests {
                     Value::clone,
                 ),
 
+                // Constraint
+                ("Constraint", "value_anchors" | "bound_anchors") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| parse_vec(value, "Constraint span", parse_constraint_token),
+                    |tokens| {
+                        if rust_name == "value_anchors" {
+                            use constraint::Value::{Number, Text};
+                            [Text(1), Text(2), Number(1)]
+                                .iter()
+                                .map(|value| constraint::value_anchors(*value, &tokens))
+                                .collect::<Value>()
+                        } else {
+                            let meanings = |label| -> Option<&'static [u64]> {
+                                match label {
+                                    1 => Some(&[0, 1]),
+                                    2 => Some(&[1]),
+                                    3 => Some(&[]),
+                                    _ => None,
+                                }
+                            };
+                            [0, 1]
+                                .iter()
+                                .map(|keyword| {
+                                    constraint::bound_anchors(meanings, *keyword, 1, &tokens)
+                                })
+                                .collect::<Value>()
+                        }
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("Constraint", "kept_values" | "kept_bounds") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        parse_vec(value, "Constraint claims", |claim| {
+                            (
+                                expect_u64(&claim[0], "Constraint value"),
+                                expect_bool(&claim[1], "Constraint verified"),
+                            )
+                        })
+                    },
+                    |claims| {
+                        if rust_name == "kept_values" {
+                            json!(constraint::kept_values(&claims))
+                        } else {
+                            json!(constraint::kept_bounds(&claims))
+                        }
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("Constraint", "written") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        (
+                            expect_bool(&value["nullable"], "Constraint nullable"),
+                            parse_u64s(&value["values"]),
+                        )
+                    },
+                    |(nullable, values)| {
+                        let values: Vec<u64> = values.into_iter().collect();
+                        json!(constraint::written(nullable, &values))
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+
                 // SchemaInline
                 ("SchemaInline", "align" | "replaced") => replay(
                     model,
@@ -3726,6 +3823,12 @@ mod tests {
     }
 
     #[test]
+    fn replays_constraint_oracle_vectors() {
+        let (functions, cases) = replay_model("Constraint", CONSTRAINT_JSON);
+        assert_eq!((functions, cases), (5, 9972));
+    }
+
+    #[test]
     fn replays_schema_inline_oracle_vectors() {
         let (functions, cases) = replay_model("SchemaInline", SCHEMA_INLINE_JSON);
         assert_eq!((functions, cases), (3, 4850));
@@ -3744,7 +3847,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_100_function_entries_and_43121_cases() {
+    fn oracle_files_contain_all_105_function_entries_and_53093_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3765,6 +3868,7 @@ mod tests {
             ("BundleTrust", BUNDLE_TRUST_JSON, 4, 4299),
             ("Context", CONTEXT_JSON, 6, 4132),
             ("SchemaInline", SCHEMA_INLINE_JSON, 3, 4850),
+            ("Constraint", CONSTRAINT_JSON, 5, 9972),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3778,7 +3882,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 100);
-        assert_eq!(total_cases, 43121);
+        assert_eq!(total_functions, 105);
+        assert_eq!(total_cases, 53093);
     }
 }

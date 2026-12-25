@@ -47,7 +47,7 @@ Members:
 * Java, Kotlin and C#: the name. This is lenient where the span does not show
   what decides otherwise: C# sends the number unless a converter is set, and a
   Java enum may have a `@JsonValue` outside the span.
-* Swift: the name, for an enum of strings. In `case done = "finished"` the value
+* Swift: the name, unless the span shows an enum of something else than strings. In `case done = "finished"` the value
   follows the member.
 * TypeScript, Go, PHP and other languages: a `symbol`.
 * `renamed` stands right before a member with a wire name of its own, as with
@@ -77,7 +77,8 @@ Labels:
   the span shows a numeric field and a `literal` otherwise.
 * A label that means no bound stands for a default or a clamp: `default`; calls
   that take the default first, such as `Field`, `Query`, `Body` and `unwrap_or`;
-  the operand after `||`, `??` or Python's `or`; the variable that is declared
+  a number that is the whole operand after `||`, `??` or Python's `or`, not one
+  that is compared, as in `x < 1 || 100 < x`; the variable that is declared
   for the element, or a variable of the element's own name, where it is given a
   value; and a `min` or `max` that computes, as in `limit.min(100)` or
   `Math.min(100, limit)`. An element called `max` still has the bound of a callee
