@@ -18,6 +18,8 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Bundle.json`
 - `formal/oracle/ProbeReplay.json`
 - `formal/oracle/ParamKey.json`
+- `formal/oracle/Lock.json`
+- `formal/oracle/BundleTrust.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -146,3 +148,9 @@ T2.7 decoder must map:
   `accesses` (53 lookups, helpers, fallbacks and near misses in 3 locations) and
   `anchors` (each of them alone and after another, for every name and both
   answers of the older rule).
+- **Lock**: `writeLock` and `checkLock` (every pairing of 18 lockfiles, 18 states
+  of the working files, and `--locked`), `exitCode`, `combinedExit`.
+- **BundleTrust**: `mismatched` and `extra` (every pairing of 27 directories),
+  `judge` (3 manifests, 7 signatures, 5 trusted-key lists, 27 directories), and
+  `exitCode`. A signature is valid when it equals a sum over the key and the whole
+  manifest body.

@@ -9,7 +9,8 @@ versioned structural fingerprint document (`"fingerprint": 1`) produced by
 
 `bundle-v1.schema.json` is the JSON Schema (Draft 2020-12) for `manifest.json`,
 `source-map.json` and `operations.json` in the bundle that `nasca export` writes
-(issue #136). It is validated in `tests/issue136.rs`.
+(issues #136 and #146). It is validated in `tests/issue136.rs` and
+`tests/issue146.rs`.
 
 The fingerprint schema:
 

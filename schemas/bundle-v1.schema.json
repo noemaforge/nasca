@@ -36,7 +36,8 @@
         "commit",
         "generated_at",
         "spec_sha256",
-        "evidence_sha256"
+        "evidence_sha256",
+        "files"
       ],
       "properties": {
         "$schema": {
@@ -81,6 +82,41 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
           "description": "SHA-256 of the bundled evidence.json."
+        },
+        "files": {
+          "type": "object",
+          "description": "SHA-256 of every file of the bundle except manifest.json, by path.",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "algorithm",
+            "key_id",
+            "value"
+          ],
+          "description": "Signature over the bytes of manifest.json without this member. Absent when the bundle is not signed.",
+          "properties": {
+            "algorithm": {
+              "const": "ed25519"
+            },
+            "key_id": {
+              "type": "string",
+              "pattern": "^ed25519:[0-9a-f]{16}$",
+              "description": "First 16 hexadecimal digits of the SHA-256 of the public key."
+            },
+            "value": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$"
+            }
+          }
         }
       }
     },

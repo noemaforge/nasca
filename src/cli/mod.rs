@@ -45,7 +45,9 @@
 //!   `--from` remain exit `2`.
 //! - `3`/`4`/`5` — `nasca changes --profile port` gate failures (structural
 //!   drift, missing evidence, fingerprint skew); the report is printed without
-//!   an error envelope.
+//!   an error envelope. `verify` and `check` use the same codes when the
+//!   contract, its evidence or the fingerprint version differs from
+//!   `nasca.lock`.
 //!
 //! `doctor`, `verify-citations`, and port-profile `changes` are commands that
 //! can exit nonzero without an error envelope: `doctor` prints its full report

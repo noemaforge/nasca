@@ -19,6 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and described by `schemas/bundle-v1.schema.json`. What a bundle may claim is
   modelled and proved in `formal/NascaProofs/Bundle.lean`.
 
+- `nasca lock` pins the contract, its evidence and the fingerprint version in
+  `nasca.lock` (issue #146). `nasca verify` and `nasca check` enforce the file
+  when it exists and exit `3`, `4` or `5` on drift; `--locked` also fails when it
+  does not exist. The evidence hash leaves out the sidecar's `provenance`, so
+  assembling an unchanged contract is not drift.
+
+- Signed bundles (issue #146). `nasca export` and `nasca port brief` take
+  `--sign-key`, `nasca keygen` makes a key, and `nasca verify --bundle` accepts a
+  bundle only when a trusted key signed it and no file was changed, added or
+  removed. Manifests now list the SHA-256 of every file. `docs/cli-and-mcp.mdx`
+  states what a signature does and does not protect. The rules are modelled and
+  proved in `formal/NascaProofs/Lock.lean` and
+  `formal/NascaProofs/BundleTrust.lean`.
+
 - Probe replay for ports (issue #142). `nasca port check-plan` rejects a probe plan
   that uses an operation, parameter, status or body missing from the port's
   contract, and names the step. `nasca port compare-probes` compares the latest

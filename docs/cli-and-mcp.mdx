@@ -464,7 +464,117 @@ details: task id, target key, pointer, element kind, drop reason, optional
 citation, old/new bounded snippets, and for `dependencyStale` the optional
 `dependency` object plus `dependency_reason`).
 
-### `nasca export [--spec PATH [--evidence PATH]] --out DIR`
+### `nasca lock [--spec PATH] [--evidence PATH]`
+
+Pin the contract in `nasca.lock` at the repository root, and commit that file
+(issue #146). The port gate compares a contract across space, between two
+repositories. The lockfile pins one across time, between commits.
+
+```bash
+nasca lock                        # openapi.yaml and evidence.json in --repo
+nasca lock --spec api/openapi.yaml
+```
+
+```json
+{
+  "format_version": "1.0",
+  "spec": { "path": "openapi.yaml", "sha256": "…" },
+  "evidence": { "path": "evidence.json", "content_sha256": "…" },
+  "fingerprint_version": 1,
+  "commit": "…",
+  "nasca_version": "0.7.0"
+}
+```
+
+When `nasca.lock` exists, `nasca verify` (in every mode but `--bundle`) and
+`nasca check` compare the files it names, whichever files the command itself
+reads. A difference fails the command, also when the command's own findings are
+only reported:
+
+| Exit | Meaning |
+| --- | --- |
+| `3` | The contract differs or cannot be read. |
+| `4` | The evidence differs, or cannot be read as JSON. |
+| `5` | This Nasca uses another fingerprint version. |
+| `1` | `nasca.lock` cannot be used, or `--locked` was given and there is none. |
+
+The highest of `5`, `4` and `3` wins, and every difference is listed. A lock
+failure takes precedence over the command's own exit code. With `--json` the
+report has a `lock` member. When SARIF goes to stdout, a failure is printed to
+stderr; lock failures have no SARIF results.
+
+- **Use `--locked` in CI.** Without it, deleting `nasca.lock` turns the check off.
+- `sha256` is the hash of the file. `content_sha256` leaves out the sidecar's
+  `provenance` (time, commit and Nasca version), which changes each time the
+  contract is assembled. So assembling an unchanged contract is not drift, and an
+  edit to `provenance` alone is not noticed. It is the SHA-256 of the remaining
+  JSON, compact and with sorted keys.
+- `commit` and `nasca_version` are recorded for people and never compared.
+- After an intended change, run `nasca lock` again and commit the result.
+- The MCP tools do not compare the lockfile.
+
+### `nasca keygen --out PATH`
+
+Make an ed25519 key for signing bundles. The secret key goes to a new file that
+only its owner can read; keep it out of version control. The command prints the
+public key as an entry for the consumer's `nasca-keys.toml`.
+
+### `nasca verify --bundle DIR [--trusted-keys PATH]`
+
+Check a bundle from `nasca export` or `nasca port brief` that was signed with
+`--sign-key`. No workspace or source is needed.
+
+```bash
+nasca keygen --out ~/secrets/nasca.key
+nasca export --out nasca-contract --sign-key ~/secrets/nasca.key
+nasca verify --bundle nasca-contract --trusted-keys nasca-keys.toml
+```
+
+```toml
+# nasca-keys.toml, committed in the consuming repository
+[[key]]
+public_key = "…"          # 64 hexadecimal digits
+comment = "release 2027"  # optional
+```
+
+`--trusted-keys` defaults to `nasca-keys.toml` in `--repo`. The exit code is `0`
+only for `accepted`:
+
+| Verdict | Meaning |
+| --- | --- |
+| `accepted` | A trusted key signed the manifest, and the directory holds exactly the files it lists. |
+| `contents` | A trusted key signed the manifest, but files were changed, added or removed. They are named. |
+| `badSignature` | The signature is not valid for the key it names. |
+| `unknownKey` | The key is not in the trusted-key file. |
+| `unsigned` | The manifest has no signature. |
+
+A key id is `ed25519:` and the first 16 digits of the SHA-256 of the public key.
+Nasca computes it, so the key file does not state it. A key listed twice is an
+error.
+
+**Rotation.** Add the new key to `nasca-keys.toml`, sign with it, and remove the
+old key when no bundle signed with it is in use.
+
+**What is signed.** The bytes of `manifest.json` without its `signature` member:
+two-space JSON, members in a fixed order, and a final newline. The manifest lists
+the SHA-256 of every other file. A manifest in any other form is refused, also
+when a newer Nasca wrote it.
+
+**What this protects.** A bundle that was changed after export, or replaced by one
+that the signer did not make, is refused.
+
+**What it does not protect.**
+
+- A stolen signing key, or an attacker who can change the consumer's trusted keys.
+- An older bundle, or one for another repository, by the same signer: it is
+  genuine. Compare the printed repository and commit with what you expect.
+- The time between checking and use. Check the copy that you use.
+- Whether the contract is right. The signature says who exported it.
+
+`nasca changes --briefs DIR` does not check signatures; run `nasca verify --bundle`
+first.
+
+### `nasca export [--spec PATH [--evidence PATH]] --out DIR [--sign-key PATH]`
 
 Write a contract bundle that can be used without Nasca, a workspace, or the
 source checkout (issue #136):
@@ -472,7 +582,8 @@ source checkout (issue #136):
 ```text
 nasca-contract/
   README.md         how to use the bundle, and what is not in it
-  manifest.json     versions, repo name, commit, assembly time, SHA-256 hashes
+  manifest.json     versions, repo name, commit, assembly time, SHA-256 of every
+                    other file, and the signature, if any
   openapi.yaml      the contract
   evidence.json     the evidence sidecar
   source-map.json   pointer -> element_kind, grade, file, start_line, end_line
@@ -506,6 +617,7 @@ nasca export --spec openapi.yaml --evidence evidence.json --out nasca-contract
   document's `security`, unless it states its own (`[]` included). `security` is
   null only when neither states one. Evidence covers operations and components,
   so inherited parameters and document security have no pointer.
+- `--sign-key` signs the manifest; see `nasca verify --bundle`.
 - The output directory must be new or empty. Exporting the same pair twice gives
   identical bytes. Two exports of an unchanged workspace differ only in
   `generated_at` and the evidence hash that covers it.
@@ -514,7 +626,7 @@ The JSON files follow
 [`schemas/bundle-v1.schema.json`](https://github.com/noemaforge/nasca/blob/main/schemas/bundle-v1.schema.json),
 served at `https://vimanam.dev/nasca/schemas/bundle-v1.schema.json`.
 
-### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR`
+### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR [--sign-key PATH]`
 
 Generate a deterministic, self-contained porting bundle from the current
 workspace. The command re-verifies the stored fragments and uses the same

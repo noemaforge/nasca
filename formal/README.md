@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, and ParamKey. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, and BundleTrust. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -60,6 +60,8 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
 | `NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare (issue #142) — mirrors `src/core/probe_replay.rs`. |
 | `NascaProofs/ParamKey.lean` | Which key a handler reads a parameter by, as opposed to the variable that holds it (issue #162) — mirrors `src/core/param_key.rs`. |
+| `NascaProofs/Lock.lean` | When a contract still matches its lockfile (issue #146) — mirrors `src/core/lock.rs`. |
+| `NascaProofs/BundleTrust.lean` | When a signed bundle is accepted (issue #146) — mirrors `src/core/bundle_trust.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -82,7 +84,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(363 in total), including all supporting lemmas, and
+(392 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -288,6 +290,34 @@ refusal.
 | `other_locations_do_not_count` | A header lookup neither anchors nor refuses a query parameter. |
 | Supporting lemmas (`reads_iff`, `holds_iff`, `access_has_form`, `afterOpening_mem`, `labelledKey_spelled`, `readKey_spelled`, `accesses_suffix`, `walk_append`) | Used above; all are audited. |
 
+### `Lock.lean` (`src/core/lock.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `matched_iff` / `locked_pass_is_pinned` | A lock matches exactly when the contract, the evidence and the fingerprint version are the pinned ones. With `--locked`, exit 0 means that. |
+| `exit_zero_iff` / `invalid_lock_fails` / `missing_file_fails` | The only other way to pass is to have no lockfile and not to ask for one. A broken lockfile or a missing file never passes. |
+| `mem_drifts` / `drifted_reports_all` | Every difference is reported, and nothing else is. |
+| `drift_exit_priority` | Exit 5 for the fingerprint version, else 4 for the evidence, else 3 for the contract. |
+| `written_lock_matches` / `writeLock_isSome_iff` | A contract matches the lock just written over it, and a lock is written only when both files exist. |
+| `provenance_is_not_compared` | The commit and Nasca version in the lockfile never decide the outcome. |
+| `combinedExit_eq_zero_iff` | Neither the lock's failure nor the command's own is hidden. |
+| `drifts_eq_nil_iff` | Used above; audited. |
+
+### `BundleTrust.lean` (`src/core/bundle_trust.rs`)
+
+Whether a signature is valid is a parameter of the model. ed25519 and SHA-256 are
+trusted, not proved.
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `accepted_iff` / `exit_zero_iff` | A bundle is accepted, and exits 0, exactly when a trusted key's signature over the manifest is valid and the directory holds the listed files. |
+| `accepted_directory_was_signed` | If a trusted key validates only what its owner signed, the files of an accepted directory are exactly the signed ones. |
+| `tampered_directory_is_refused` / `difference_is_reported` | Changing, adding or removing a file refuses the bundle, and names the key id and the file. |
+| `contents_verdict_is_authenticated` | Files are compared only under a manifest that a trusted key signed. |
+| `unsigned_is_refused` / `unknown_key_is_refused` / `shared_id_is_not_trusted` | No signature, an untrusted key id, and an id that two keys share are refused. |
+| `added_key_keeps_verdicts` / `retired_key_accepts_nothing` | Rotation: trusting a new key changes nothing for the others, and nothing is accepted under a removed id. |
+| Supporting lemmas (`trustedKey_mem`, `digestOf_eq_none_iff`, `digestOf_of_mem`, `digestOf_eq_some_mem`, `contents_agree_iff`) | Used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -342,7 +372,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, and `ParamKey` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, and `BundleTrust` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

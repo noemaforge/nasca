@@ -41,7 +41,7 @@ def directories : List (List File) :=
   let choices (name : Nat) : List (List File) := [[], [⟨name, 10⟩], [⟨name, 11⟩]]
   (choices 1).flatMap fun a => (choices 2).flatMap fun b => (choices 3).map fun c => a ++ b ++ c
 
-def valid (key : Nat) (body : Body) (value : Nat) : Bool := 
+def valid (key : Nat) (body : Body) (value : Nat) : Bool :=
   value == key + body.rest + (body.files.map fun file => file.name * file.digest).sum
 
 /-- Key 1 has number 100, key 2 has number 200. In the last list, two keys

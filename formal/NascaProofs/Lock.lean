@@ -9,7 +9,9 @@ opaque `Nat`s; hashing, parsing the lockfile and reading files stay in Rust.
 The contract digest is of the file's bytes. The evidence digest is of the
 sidecar without its `provenance` object: assembling writes the time, the commit
 and the Nasca version there, so with it an unchanged contract would drift each
-time it is assembled.
+time it is assembled. An edit to `provenance` alone is therefore not drift.
+A contract that cannot be read, and a sidecar that cannot be read or is not
+strict JSON, count as files that do not exist.
 -/
 
 namespace Nasca.Lock
@@ -26,7 +28,7 @@ structure Lock where
   deriving DecidableEq, Repr
 
 /-- The files being checked, and the fingerprint version of the running
-Nasca. `none` is a file that does not exist. -/
+Nasca. `none` is a file that does not exist or cannot be read. -/
 structure Working where
   spec : Option Nat
   evidence : Option Nat

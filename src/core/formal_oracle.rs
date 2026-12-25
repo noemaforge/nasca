@@ -18,6 +18,7 @@ mod tests {
         Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
         operation_pointers, orphans, source_map,
     };
+    use crate::core::bundle_trust::{self as trust_core, Body, TrustedKey, Verdict, judge};
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -40,6 +41,10 @@ mod tests {
         model_is_structural_field,
     };
     use crate::core::lexical::{Family, family_of, scan_text};
+    use crate::core::lock::{
+        self as lock_core, Drift, Lock, LockState, Outcome, Working, check_lock, combined_exit,
+        write_lock,
+    };
     use crate::core::merge::{
         AssembledSpec, Pointer, PointerEntry, SidecarEntry, SpecElement, admissible_entry,
         assemble_spec, canonicalize, claim_lt, insert_entry, kind_rank, merge_entry, ref_rank,
@@ -78,6 +83,144 @@ mod tests {
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
     const PARAM_KEY_JSON: &str = include_str!("../../formal/oracle/ParamKey.json");
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
+    const LOCK_JSON: &str = include_str!("../../formal/oracle/Lock.json");
+    const BUNDLE_TRUST_JSON: &str = include_str!("../../formal/oracle/BundleTrust.json");
+
+    fn parse_lock_version(value: &Value) -> u32 {
+        u32::try_from(expect_u64(value, "Lock version")).expect("Lock version")
+    }
+
+    fn parse_lock(value: &Value) -> Lock<u64> {
+        Lock {
+            spec: expect_u64(&value["spec"], "Lock.spec"),
+            evidence: expect_u64(&value["evidence"], "Lock.evidence"),
+            fingerprint_version: parse_lock_version(&value["fingerprintVersion"]),
+            commit: parse_nullable_u64(&value["commit"], "Lock.commit"),
+            nasca_version: expect_u64(&value["nascaVersion"], "Lock.nascaVersion"),
+        }
+    }
+
+    fn encode_lock(lock: &Lock<u64>) -> Value {
+        json!({
+            "spec": lock.spec,
+            "evidence": lock.evidence,
+            "fingerprintVersion": lock.fingerprint_version,
+            "commit": lock.commit,
+            "nascaVersion": lock.nasca_version,
+        })
+    }
+
+    fn parse_working(value: &Value) -> Working<u64> {
+        Working {
+            spec: parse_nullable_u64(&value["spec"], "Working.spec"),
+            evidence: parse_nullable_u64(&value["evidence"], "Working.evidence"),
+            fingerprint_version: parse_lock_version(&value["fingerprintVersion"]),
+        }
+    }
+
+    fn parse_lock_state(value: &Value) -> LockState<u64> {
+        match value.as_str() {
+            Some("absent") => LockState::Absent,
+            Some("invalid") => LockState::Invalid,
+            _ => LockState::Present(parse_lock(&value[1])),
+        }
+    }
+
+    fn parse_drift(value: &Value) -> Drift {
+        match value.as_str() {
+            Some("fingerprintVersion") => Drift::FingerprintVersion,
+            Some("evidence") => Drift::Evidence,
+            Some("spec") => Drift::Spec,
+            _ => panic!("unknown drift {value}"),
+        }
+    }
+
+    fn parse_outcome(value: &Value) -> Outcome {
+        match value.as_str() {
+            Some("notLocked") => Outcome::NotLocked,
+            Some("matched") => Outcome::Matched,
+            Some("missingLock") => Outcome::MissingLock,
+            Some("invalidLock") => Outcome::InvalidLock,
+            _ => {
+                assert_eq!(value[0], "drifted");
+                let mut drifts = vec![parse_drift(&value[1])];
+                drifts.extend(parse_vec(&value[2], "Lock drifts", parse_drift));
+                Outcome::Drifted(drifts)
+            }
+        }
+    }
+
+    fn encode_outcome(outcome: &Outcome) -> Value {
+        let name = |drift: &Drift| match drift {
+            Drift::FingerprintVersion => "fingerprintVersion",
+            Drift::Evidence => "evidence",
+            Drift::Spec => "spec",
+        };
+        match outcome {
+            Outcome::NotLocked => json!("notLocked"),
+            Outcome::Matched => json!("matched"),
+            Outcome::MissingLock => json!("missingLock"),
+            Outcome::InvalidLock => json!("invalidLock"),
+            Outcome::Drifted(drifts) => {
+                let names: Vec<_> = drifts.iter().map(name).collect();
+                json!(["drifted", names[0], names[1..]])
+            }
+        }
+    }
+
+    fn parse_files(value: &Value) -> BTreeMap<u64, u64> {
+        let files = expect_array(value, "BundleTrust files");
+        let map: BTreeMap<u64, u64> = files
+            .iter()
+            .map(|file| {
+                (
+                    expect_u64(&file["name"], "BundleTrust name"),
+                    expect_u64(&file["digest"], "BundleTrust digest"),
+                )
+            })
+            .collect();
+        assert_eq!(map.len(), files.len(), "file names are unique");
+        map
+    }
+
+    fn encode_verdict(verdict: &Verdict<u64, u64>) -> Value {
+        match verdict {
+            Verdict::Unsigned => json!("unsigned"),
+            Verdict::UnknownKey(id) => json!(["unknownKey", id]),
+            Verdict::BadSignature(id) => json!(["badSignature", id]),
+            Verdict::Contents {
+                key_id,
+                mismatched,
+                extra,
+            } => json!(["contents", key_id, mismatched, extra]),
+            Verdict::Accepted(id) => json!(["accepted", id]),
+        }
+    }
+
+    fn parse_verdict(value: &Value) -> Verdict<u64, u64> {
+        let id = || expect_u64(&value[1], "BundleTrust key id");
+        match value[0].as_str() {
+            Some("unknownKey") => Verdict::UnknownKey(id()),
+            Some("badSignature") => Verdict::BadSignature(id()),
+            Some("contents") => Verdict::Contents {
+                key_id: id(),
+                mismatched: parse_u64s(&value[2]),
+                extra: parse_u64s(&value[3]),
+            },
+            Some("accepted") => Verdict::Accepted(id()),
+            _ => {
+                assert_eq!(value, "unsigned");
+                Verdict::Unsigned
+            }
+        }
+    }
+
+    /// Validity in the vectors: the value is the key, `rest`, and every listed
+    /// `name * digest` added up.
+    fn sum_is_valid(key: &u64, body: &Body<u64, u64, u64>, value: &u64) -> bool {
+        let files: u64 = body.files.iter().map(|(name, digest)| name * digest).sum();
+        *value == key + body.rest + files
+    }
 
     fn parse_segments(value: &Value) -> Vec<Segment<u64>> {
         parse_vec(value, "ProbeReplay path", |segment| {
@@ -2626,6 +2769,126 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // Lock
+                ("Lock", "write_lock") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        (
+                            parse_working(&value["working"]),
+                            parse_nullable_u64(&value["commit"], "writeLock.commit"),
+                            expect_u64(&value["nascaVersion"], "writeLock.nascaVersion"),
+                        )
+                    },
+                    |(working, commit, version)| write_lock(&working, commit, version),
+                    |value| (!value.is_null()).then(|| parse_lock(value)),
+                    |lock| lock.as_ref().map_or(Value::Null, encode_lock),
+                ),
+                ("Lock", "check_lock") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        (
+                            expect_bool(&value["required"], "checkLock.required"),
+                            parse_lock_state(&value["file"]),
+                            parse_working(&value["working"]),
+                        )
+                    },
+                    |(required, state, working)| check_lock(required, &state, &working),
+                    parse_outcome,
+                    encode_outcome,
+                ),
+                ("Lock", "exit_code") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_outcome,
+                    |outcome| lock_core::exit_code(&outcome),
+                    |value| i32::try_from(expect_u64(value, "Lock exit")).expect("exit code"),
+                    |code| json!(code),
+                ),
+                ("Lock", "combined_exit") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        (
+                            i32::try_from(expect_u64(&value["own"], "Lock own")).expect("own"),
+                            parse_outcome(&value["outcome"]),
+                        )
+                    },
+                    |(own, outcome)| combined_exit(own, &outcome),
+                    |value| i32::try_from(expect_u64(value, "Lock exit")).expect("exit code"),
+                    |code| json!(code),
+                ),
+
+                // BundleTrust
+                ("BundleTrust", "mismatched" | "extra") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        (
+                            parse_files(&value["listed"]),
+                            parse_files(&value["directory"]),
+                        )
+                    },
+                    |(listed, directory)| {
+                        if rust_name == "extra" {
+                            trust_core::extra(&listed, &directory)
+                        } else {
+                            trust_core::mismatched(&listed, &directory)
+                        }
+                    },
+                    parse_u64s,
+                    |names| json!(names),
+                ),
+                ("BundleTrust", "judge") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let signature = &value["signature"];
+                        (
+                            Body {
+                                files: parse_files(&value["files"]),
+                                rest: expect_u64(&value["rest"], "judge.rest"),
+                            },
+                            (!signature.is_null()).then(|| trust_core::Signature {
+                                key_id: expect_u64(&signature["keyId"], "judge.keyId"),
+                                value: expect_u64(&signature["value"], "judge.value"),
+                            }),
+                            parse_vec(&value["trusted"], "judge.trusted", |entry| TrustedKey {
+                                id: expect_u64(&entry["id"], "judge.id"),
+                                key: expect_u64(&entry["key"], "judge.key"),
+                            }),
+                            parse_files(&value["directory"]),
+                        )
+                    },
+                    |(body, signature, trusted, directory)| {
+                        judge(
+                            sum_is_valid,
+                            &trusted,
+                            &body,
+                            signature.as_ref(),
+                            &directory,
+                        )
+                    },
+                    parse_verdict,
+                    encode_verdict,
+                ),
+                ("BundleTrust", "exit_code") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_verdict,
+                    |verdict| trust_core::exit_code(&verdict),
+                    |value| i32::try_from(expect_u64(value, "verdict exit")).expect("exit code"),
+                    |code| json!(code),
+                ),
+
                 // ParamKey
                 ("ParamKey", "read_key") => replay(
                     model,
@@ -3103,6 +3366,18 @@ mod tests {
     }
 
     #[test]
+    fn replays_lock_oracle_vectors() {
+        let (functions, cases) = replay_model("Lock", LOCK_JSON);
+        assert_eq!((functions, cases), (4, 748));
+    }
+
+    #[test]
+    fn replays_bundle_trust_oracle_vectors() {
+        let (functions, cases) = replay_model("BundleTrust", BUNDLE_TRUST_JSON);
+        assert_eq!((functions, cases), (4, 4299));
+    }
+
+    #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
         assert_eq!((functions, cases), (7, 719));
@@ -3115,7 +3390,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_82_function_entries_and_28152_cases() {
+    fn oracle_files_contain_all_90_function_entries_and_33199_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3132,6 +3407,8 @@ mod tests {
             ("Bundle", BUNDLE_JSON, 7, 719),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
             ("ParamKey", PARAM_KEY_JSON, 3, 14709),
+            ("Lock", LOCK_JSON, 4, 748),
+            ("BundleTrust", BUNDLE_TRUST_JSON, 4, 4299),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3145,7 +3422,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 82);
-        assert_eq!(total_cases, 28152);
+        assert_eq!(total_functions, 90);
+        assert_eq!(total_cases, 33199);
     }
 }

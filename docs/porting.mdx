@@ -73,6 +73,12 @@ bundle holds locations, not source text, and says nothing about behaviour. Its
 `openapi.yaml` and `evidence.json` can be used as the `--spec-a` side of the gate
 in step 4. See [`nasca export`](./cli-and-mcp.mdx) for the file formats.
 
+If the bundle or the briefs travel to another repository or a CI job, sign them
+with `--sign-key` and let the receiver run `nasca verify --bundle DIR` first. An
+agent that trusts a brief otherwise has no way to tell that it was edited. See
+[`nasca verify --bundle`](./cli-and-mcp.mdx) for keys and for what a signature does
+not protect.
+
 ## 2. Port and self-test
 
 Implement `getNode` in the target language without changing `getNode`, `Node`,

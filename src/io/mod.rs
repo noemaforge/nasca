@@ -13,4 +13,5 @@ pub mod probe_runner;
 pub mod program_path;
 pub mod sha256;
 pub mod store;
+pub mod strict_json;
 pub mod vimanam;

@@ -27,6 +27,7 @@ use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_t
 use crate::io::probe_plan::{GeneratedProbeStep, generate_probe_plan};
 use crate::io::probe_runner::ProbeError;
 use crate::io::sha256::sha256_hex;
+use crate::signing::{ManifestSignature, SecretKey, SigningError, list_files, sign};
 
 /// Port brief bundle format version.
 pub const BRIEF_VERSION: u32 = 1;
@@ -87,6 +88,13 @@ pub struct BriefManifest {
     pub spec_sha256: String,
     /// Selected operations in deterministic `(method, path)` order.
     pub operations: Vec<ManifestOperation>,
+    /// SHA-256 of every file of the bundle but this one, by path. Empty in
+    /// bundles written by Nasca 0.7 and earlier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+    /// Signature over the manifest without this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<ManifestSignature>,
 }
 
 impl BriefManifest {
@@ -785,6 +793,8 @@ pub struct BriefOptions {
     pub operations: Vec<String>,
     /// Embed generated per-operation probe steps.
     pub probe_steps: bool,
+    /// Secret key file to sign the manifest with.
+    pub sign_key: Option<PathBuf>,
 }
 
 /// Successful brief generation summary.
@@ -833,6 +843,8 @@ pub enum BriefError {
     DanglingRef { pointer: String, target: String },
     /// Probe steps were requested but no generated step names the operation.
     MissingProbeStep { operation: String },
+    /// The signing key cannot be read.
+    Signing(SigningError),
 }
 
 impl BriefError {
@@ -851,6 +863,7 @@ impl BriefError {
             Self::MissingSource { .. } => "missing_brief_evidence",
             Self::DanglingRef { .. } => "dangling_ref",
             Self::MissingProbeStep { .. } => "probe_error",
+            Self::Signing(err) => err.code(),
         }
     }
 }
@@ -862,6 +875,7 @@ impl fmt::Display for BriefError {
             Self::Yaml(message) => write!(f, "could not decode canonical in-memory OpenAPI: {message}"),
             Self::Probe(err) => write!(f, "could not generate probe steps: {err}"),
             Self::Io(err) => write!(f, "{err}"),
+            Self::Signing(err) => write!(f, "{err}"),
             Self::Output { path, message } => {
                 write!(f, "cannot write port briefs to {}: {message}", path.display())
             }
@@ -900,6 +914,7 @@ impl std::error::Error for BriefError {
             Self::App(err) => Some(err),
             Self::Probe(err) => Some(err),
             Self::Io(err) => Some(err),
+            Self::Signing(err) => Some(err),
             _ => None,
         }
     }
@@ -919,9 +934,18 @@ impl From<ProbeError> for BriefError {
 
 /// Generate and write briefs for the workspace at `repo`.
 pub fn run(repo: &Path, options: &BriefOptions) -> Result<BriefResult, BriefError> {
+    let key = options
+        .sign_key
+        .as_deref()
+        .map(SecretKey::read)
+        .transpose()
+        .map_err(BriefError::Signing)?;
     let app = App::open(repo)?;
     let input = app.verified_contract_for_brief()?;
-    let bundle = generate(&input, &options.operations, options.probe_steps)?;
+    let mut bundle = generate(&input, &options.operations, options.probe_steps)?;
+    if let Some(key) = &key {
+        sign(&mut bundle.manifest, key);
+    }
     let files = bundle.files().len();
     let shared_schemas = bundle.shared_schemas.len();
     bundle.write_to(&options.out)?;
@@ -1111,12 +1135,17 @@ pub fn generate(
                 pointer: operation.pointer.clone(),
             })
             .collect(),
+        files: BTreeMap::new(),
+        signature: None,
     };
-    Ok(BriefBundle {
+    let mut bundle = BriefBundle {
         manifest,
         operations,
         shared_schemas,
-    })
+    };
+    let files = bundle.files();
+    list_files(&mut bundle.manifest, &files);
+    Ok(bundle)
 }
 
 fn assign_unique_slugs(operations: &mut [(ManifestOperation, &OperationFingerprint)]) {

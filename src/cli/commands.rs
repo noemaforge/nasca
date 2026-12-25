@@ -166,6 +166,11 @@ pub enum Command {
     /// `--evidence`/`--strict`) checks an emitted `openapi.yaml` +
     /// `evidence.json` pair against the checkout without opening a workspace.
     Verify(VerifyArgs),
+    /// Pin the contract and its evidence in `nasca.lock`, which `verify` and
+    /// `check` then enforce.
+    Lock(LockArgs),
+    /// Make an ed25519 key for signing bundles.
+    Keygen(KeygenArgs),
     /// Emit OpenAPI 3.1 `openapi.yaml` + `evidence.json` from verified fragments.
     Assemble(AssembleArgs),
     /// Run `vimanam surface` hygiene checks and enqueue requeue tasks.
@@ -467,6 +472,10 @@ pub struct ExportArgs {
     /// Evidence sidecar of --spec (default: sibling `evidence.json`).
     #[arg(long = "evidence", value_name = "PATH", requires = "spec")]
     pub evidence: Option<PathBuf>,
+
+    /// Sign the manifest with this secret key file (see `nasca keygen`).
+    #[arg(long = "sign-key", value_name = "PATH")]
+    pub sign_key: Option<PathBuf>,
 }
 
 /// Arguments for `nasca port`.
@@ -527,6 +536,10 @@ pub struct PortBriefArgs {
     /// New or empty output directory for the port brief bundle.
     #[arg(long = "out", value_name = "DIR", required = true)]
     pub out: PathBuf,
+
+    /// Sign the manifest with this secret key file (see `nasca keygen`).
+    #[arg(long = "sign-key", value_name = "PATH")]
+    pub sign_key: Option<PathBuf>,
 }
 
 /// Task-kind filter accepted by `nasca next --kind`.
@@ -630,6 +643,25 @@ pub struct VerifyArgs {
     #[arg(long = "strict", requires = "spec")]
     pub strict: bool,
 
+    /// Fail when the repository has no `nasca.lock`. An existing lockfile is
+    /// always enforced.
+    #[arg(long = "locked")]
+    pub locked: bool,
+
+    /// Verify a bundle directory written by `nasca export` or
+    /// `nasca port brief`: its signature and every file. Needs no workspace.
+    #[arg(
+        long = "bundle",
+        value_name = "DIR",
+        conflicts_with_all = ["policy", "spec", "locked", "sarif"]
+    )]
+    pub bundle: Option<PathBuf>,
+
+    /// Public keys to trust for --bundle (default: `nasca-keys.toml` in the
+    /// repository).
+    #[arg(long = "trusted-keys", value_name = "PATH", requires = "bundle")]
+    pub trusted_keys: Option<PathBuf>,
+
     /// Write the findings as SARIF 2.1.0 to PATH (`-` = stdout, which
     /// suppresses the ordinary report on stdout). Stale citations become
     /// `nasca/stale/*` results, portable coverage problems
@@ -641,6 +673,26 @@ pub struct VerifyArgs {
         default_missing_value = "-"
     )]
     pub sarif: Option<PathBuf>,
+}
+
+/// Arguments for `nasca lock`.
+#[derive(Debug, Args)]
+pub struct LockArgs {
+    /// OpenAPI document to pin (default: `openapi.yaml` in the repository).
+    #[arg(long = "spec", value_name = "PATH")]
+    pub spec: Option<PathBuf>,
+
+    /// Evidence sidecar to pin (default: `evidence.json` next to the spec).
+    #[arg(long = "evidence", value_name = "PATH")]
+    pub evidence: Option<PathBuf>,
+}
+
+/// Arguments for `nasca keygen`.
+#[derive(Debug, Args)]
+pub struct KeygenArgs {
+    /// New file for the secret key. An existing file is never replaced.
+    #[arg(long = "out", value_name = "PATH", required = true)]
+    pub out: PathBuf,
 }
 
 /// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`.
@@ -844,6 +896,11 @@ pub struct AssembleArgs {
 /// Arguments for `nasca check [--spec PATH] [--vimanam PATH]`.
 #[derive(Debug, Args)]
 pub struct CheckArgs {
+    /// Fail when the repository has no `nasca.lock`. An existing lockfile is
+    /// always enforced.
+    #[arg(long = "locked")]
+    pub locked: bool,
+
     /// Spec file to check (relative to the repository root unless absolute).
     /// Defaults to `<repo>/openapi.yaml`, assembled on demand when missing.
     #[arg(long = "spec", value_name = "PATH")]
@@ -1542,98 +1599,57 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Verify(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            validate_sarif_stdout(args.sarif.as_deref(), json)?;
-            let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
-            if let Some(spec) = &args.spec {
-                let evidence = args
-                    .evidence
-                    .clone()
-                    .unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
-                let report = crate::standalone::run(&crate::standalone::StandaloneOptions {
-                    spec: spec.clone(),
-                    evidence,
-                    repo: repo.clone(),
-                    strict: args.strict,
-                })
-                .map_err(|err| CliError::new("standalone_verify_error", err.to_string()))?;
-                if !sarif_stdout {
-                    if json {
-                        print_json(&report)?;
-                    } else {
-                        print_standalone_human(&report)?;
-                    }
-                }
-                if let Some(path) = &args.sarif {
-                    let findings = SarifFinding::all_from_standalone(&report);
-                    write_sarif(&findings, &repo, path, json)?;
+            if let Some(bundle) = &args.bundle {
+                let keys = args
+                    .trusted_keys
+                    .unwrap_or_else(|| repo.join(crate::signing::TRUSTED_KEYS_FILENAME));
+                let report =
+                    crate::signing::verify_bundle(bundle, &keys).map_err(signing_cli_error)?;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    write_stdout(&report.render())?;
                 }
                 return Ok(report.exit_code);
             }
-            match &args.policy {
-                Some(policy_path) => {
-                    let (policy, path) =
-                        PolicyConfig::load(&repo, Some(policy_path)).map_err(policy_cli_error)?;
-                    let app = App::open(&repo)?;
-                    let verify = app.verify()?;
-                    let report = app.report()?;
-                    let metrics = PolicyMetrics::from_report(&report, verify.stale.len());
-                    let policy_report =
-                        evaluate_policy(&repo, &policy, args.baseline.as_deref(), metrics)?;
-                    if !sarif_stdout {
-                        if json {
-                            print_json(&policy_report)?;
-                        } else {
-                            print_policy_human(&policy_report, &path)?;
-                        }
-                    }
-                    if let Some(sarif) = &args.sarif {
-                        let mut findings: Vec<SarifFinding> = verify
-                            .stale
-                            .iter()
-                            .map(|stale| SarifFinding::from_stale(stale, false))
-                            .collect();
-                        findings.extend(
-                            verify
-                                .observed_resets
-                                .iter()
-                                .map(SarifFinding::from_observed_reset),
-                        );
-                        findings.extend(
-                            policy_report
-                                .violations
-                                .iter()
-                                .map(SarifFinding::from_policy_violation),
-                        );
-                        write_sarif(&findings, &repo, sarif, json)?;
-                    }
-                    if !policy_report.passed {
-                        return Ok(1);
-                    }
-                }
-                None => {
-                    let result = run_verify(&repo)?;
-                    if !sarif_stdout {
-                        if json {
-                            print_json(&result)?;
-                        } else {
-                            print_verify_human(&result)?;
-                        }
-                    }
-                    if let Some(sarif) = &args.sarif {
-                        let mut findings: Vec<SarifFinding> = result
-                            .stale
-                            .iter()
-                            .map(|stale| SarifFinding::from_stale(stale, false))
-                            .collect();
-                        findings.extend(
-                            result
-                                .observed_resets
-                                .iter()
-                                .map(SarifFinding::from_observed_reset),
-                        );
-                        write_sarif(&findings, &repo, sarif, json)?;
-                    }
-                }
+            let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
+            return with_lock(&repo, args.locked, json, sarif_stdout, |lock| {
+                run_verify_command(&repo, &args, json, lock)
+            });
+        }
+        Command::Lock(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let lock = crate::lock::write(&repo, args.spec.as_deref(), args.evidence.as_deref())
+                .map_err(|err| CliError::new(err.code(), err.to_string()))?;
+            if json {
+                print_json(&lock)?;
+            } else {
+                write_stdout(&format!(
+                    "wrote {}: {} and {}\n",
+                    repo.join(crate::lock::LOCK_FILENAME).display(),
+                    lock.spec.path,
+                    lock.evidence.path
+                ))?;
+            }
+        }
+        Command::Keygen(args) => {
+            let key = crate::signing::SecretKey::generate(&args.out).map_err(signing_cli_error)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "secret_key_file": args.out,
+                    "key_id": key.id(),
+                    "public_key": key.public_key(),
+                }))?;
+            } else {
+                write_stdout(&format!(
+                    "wrote the secret key {} to {}; keep it out of version control\n\n\
+                     To trust it, add this to {} in the consuming repository:\n\n\
+                     [[key]]\npublic_key = \"{}\"\n",
+                    key.id(),
+                    args.out.display(),
+                    crate::signing::TRUSTED_KEYS_FILENAME,
+                    key.public_key()
+                ))?;
             }
         }
         Command::VerifyCitations(args) => {
@@ -1810,32 +1826,10 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Check(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            validate_sarif_stdout(args.sarif.as_deref(), json)?;
-            let mut options = VimanamOptions::default();
-            if let Some(spec) = args.spec {
-                options = options.with_spec(spec);
-            }
-            if let Some(vimanam) = args.vimanam {
-                options = options.with_binary(vimanam);
-            }
-            let app = App::open(&repo)?;
-            let result = app.check(&options)?;
             let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
-            if !sarif_stdout {
-                if json {
-                    print_json(&result)?;
-                } else {
-                    print_check_human(&result)?;
-                }
-            }
-            if let Some(sarif) = &args.sarif {
-                let findings: Vec<SarifFinding> = result
-                    .findings
-                    .iter()
-                    .map(|finding| SarifFinding::from_hygiene_finding(finding, None))
-                    .collect();
-                write_sarif(&findings, &repo, sarif, json)?;
-            }
+            return with_lock(&repo, args.locked, json, sarif_stdout, |lock| {
+                run_check_command(&repo, &args, json, lock)
+            });
         }
         Command::RegisterRoute(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
@@ -2034,10 +2028,17 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     (crate::export::ExportSource::Workspace(repo), out)
                 }
             };
-            let result = crate::export::run(&source, &out).map_err(|err| match err {
-                crate::export::ExportError::App(err) => CliError::from(err),
-                other => CliError::new(other.code(), other.to_string()),
-            })?;
+            let key = args
+                .sign_key
+                .as_deref()
+                .map(crate::signing::SecretKey::read)
+                .transpose()
+                .map_err(signing_cli_error)?;
+            let result =
+                crate::export::run(&source, &out, key.as_ref()).map_err(|err| match err {
+                    crate::export::ExportError::App(err) => CliError::from(err),
+                    other => CliError::new(other.code(), other.to_string()),
+                })?;
             if json {
                 print_json(&result)?;
             } else {
@@ -2084,6 +2085,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         out,
                         operations: args.operations,
                         probe_steps: args.probe_steps,
+                        sign_key: args.sign_key,
                     };
                     let result = crate::brief::run(&repo, &options).map_err(|err| match err {
                         crate::brief::BriefError::App(err) => CliError::from(err),
@@ -2526,6 +2528,199 @@ fn read_fragment_input(file: &Path) -> Result<String, CliError> {
 }
 
 /// Write pretty JSON plus a newline to stdout.
+fn signing_cli_error(err: crate::signing::SigningError) -> CliError {
+    CliError::new(err.code(), err.to_string())
+}
+
+/// Compare `nasca.lock` before running a command, since `check` can assemble a
+/// missing contract, and combine the two results. JSON reports carry the lock
+/// report as `lock`.
+fn with_lock(
+    repo: &Path,
+    required: bool,
+    json: bool,
+    sarif_stdout: bool,
+    command: impl FnOnce(Option<&crate::lock::LockReport>) -> Result<i32, CliError>,
+) -> Result<i32, CliError> {
+    let Some(lock) = crate::lock::check(repo, required) else {
+        return command(None);
+    };
+    match command(Some(&lock)) {
+        Ok(own) => {
+            if sarif_stdout {
+                if lock.exit_code != 0 {
+                    eprint!("{}", lock.render());
+                }
+            } else if !json {
+                write_stdout(&lock.render())?;
+            }
+            Ok(lock.combined_exit(own))
+        }
+        Err(mut err) => {
+            if lock.exit_code != 0 {
+                err.message = format!("{}\n{}", err.message, lock.render().trim_end());
+            }
+            Err(err)
+        }
+    }
+}
+
+/// A report, with the lock report beside it when there is one.
+fn print_json_with_lock<T: Serialize>(
+    value: &T,
+    lock: Option<&crate::lock::LockReport>,
+) -> Result<(), CliError> {
+    #[derive(Serialize)]
+    struct Locked<'a, T> {
+        #[serde(flatten)]
+        report: &'a T,
+        lock: &'a crate::lock::LockReport,
+    }
+    match lock {
+        Some(lock) => print_json(&Locked {
+            report: value,
+            lock,
+        }),
+        None => print_json(value),
+    }
+}
+
+fn run_verify_command(
+    repo: &Path,
+    args: &VerifyArgs,
+    json: bool,
+    lock: Option<&crate::lock::LockReport>,
+) -> Result<i32, CliError> {
+    validate_sarif_stdout(args.sarif.as_deref(), json)?;
+    let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
+    if let Some(spec) = &args.spec {
+        let evidence = args
+            .evidence
+            .clone()
+            .unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
+        let report = crate::standalone::run(&crate::standalone::StandaloneOptions {
+            spec: spec.clone(),
+            evidence,
+            repo: repo.to_path_buf(),
+            strict: args.strict,
+        })
+        .map_err(|err| CliError::new("standalone_verify_error", err.to_string()))?;
+        if !sarif_stdout {
+            if json {
+                print_json_with_lock(&report, lock)?;
+            } else {
+                print_standalone_human(&report)?;
+            }
+        }
+        if let Some(path) = &args.sarif {
+            let findings = SarifFinding::all_from_standalone(&report);
+            write_sarif(&findings, repo, path, json)?;
+        }
+        return Ok(report.exit_code);
+    }
+    match &args.policy {
+        Some(policy_path) => {
+            let (policy, path) =
+                PolicyConfig::load(repo, Some(policy_path)).map_err(policy_cli_error)?;
+            let app = App::open(repo)?;
+            let verify = app.verify()?;
+            let report = app.report()?;
+            let metrics = PolicyMetrics::from_report(&report, verify.stale.len());
+            let policy_report = evaluate_policy(repo, &policy, args.baseline.as_deref(), metrics)?;
+            if !sarif_stdout {
+                if json {
+                    print_json_with_lock(&policy_report, lock)?;
+                } else {
+                    print_policy_human(&policy_report, &path)?;
+                }
+            }
+            if let Some(sarif) = &args.sarif {
+                let mut findings: Vec<SarifFinding> = verify
+                    .stale
+                    .iter()
+                    .map(|stale| SarifFinding::from_stale(stale, false))
+                    .collect();
+                findings.extend(
+                    verify
+                        .observed_resets
+                        .iter()
+                        .map(SarifFinding::from_observed_reset),
+                );
+                findings.extend(
+                    policy_report
+                        .violations
+                        .iter()
+                        .map(SarifFinding::from_policy_violation),
+                );
+                write_sarif(&findings, repo, sarif, json)?;
+            }
+            if !policy_report.passed {
+                return Ok(1);
+            }
+        }
+        None => {
+            let result = run_verify(repo)?;
+            if !sarif_stdout {
+                if json {
+                    print_json_with_lock(&result, lock)?;
+                } else {
+                    print_verify_human(&result)?;
+                }
+            }
+            if let Some(sarif) = &args.sarif {
+                let mut findings: Vec<SarifFinding> = result
+                    .stale
+                    .iter()
+                    .map(|stale| SarifFinding::from_stale(stale, false))
+                    .collect();
+                findings.extend(
+                    result
+                        .observed_resets
+                        .iter()
+                        .map(SarifFinding::from_observed_reset),
+                );
+                write_sarif(&findings, repo, sarif, json)?;
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn run_check_command(
+    repo: &Path,
+    args: &CheckArgs,
+    json: bool,
+    lock: Option<&crate::lock::LockReport>,
+) -> Result<i32, CliError> {
+    validate_sarif_stdout(args.sarif.as_deref(), json)?;
+    let mut options = VimanamOptions::default();
+    if let Some(spec) = args.spec.clone() {
+        options = options.with_spec(spec);
+    }
+    if let Some(vimanam) = args.vimanam.clone() {
+        options = options.with_binary(vimanam);
+    }
+    let app = App::open(repo)?;
+    let result = app.check(&options)?;
+    let sarif_stdout = sarif_writes_stdout(args.sarif.as_deref());
+    if !sarif_stdout {
+        if json {
+            print_json_with_lock(&result, lock)?;
+        } else {
+            print_check_human(&result)?;
+        }
+    }
+    if let Some(sarif) = &args.sarif {
+        let findings: Vec<SarifFinding> = result
+            .findings
+            .iter()
+            .map(|finding| SarifFinding::from_hygiene_finding(finding, None))
+            .collect();
+        write_sarif(&findings, repo, sarif, json)?;
+    }
+    Ok(0)
+}
+
 fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
     let rendered = serde_json::to_string_pretty(value)?;
     write_stdout(&format!("{rendered}\n"))

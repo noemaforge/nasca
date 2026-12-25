@@ -8,6 +8,7 @@
 
 pub mod brief;
 pub mod bundle;
+pub mod bundle_trust;
 pub mod citation;
 pub mod claim_scan;
 pub mod dependency;
@@ -17,6 +18,7 @@ pub mod fingerprint;
 pub mod formal_oracle;
 pub mod fragment;
 pub mod lexical;
+pub mod lock;
 pub mod merge;
 pub mod param_key;
 pub mod param_source;

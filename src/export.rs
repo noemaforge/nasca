@@ -29,6 +29,7 @@ use crate::fingerprint::fingerprint;
 use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::pointer::{STATIC_FALLBACK_POINTER, route_pointer};
 use crate::io::sha256::sha256_hex;
+use crate::signing::{ManifestSignature, SecretKey, list_files, manifest_json, sign};
 use crate::standalone::{EvidenceCitation, StandaloneError, contract_elements, load_sidecar};
 
 /// Version of the bundle's own files, `MAJOR.MINOR`.
@@ -76,6 +77,11 @@ pub struct BundleManifest {
     pub spec_sha256: String,
     /// SHA-256 of the bundled `evidence.json`.
     pub evidence_sha256: String,
+    /// SHA-256 of every file of the bundle but this one, by name.
+    pub files: BTreeMap<String, String>,
+    /// Signature over the manifest without this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<ManifestSignature>,
 }
 
 /// One element of `source-map.json`. The location is absent when the evidence
@@ -251,13 +257,21 @@ impl std::error::Error for ExportError {
     }
 }
 
-/// Build a bundle and write it to a new or empty directory.
+/// Build a bundle, sign it when a key is given, and write it to a new or empty
+/// directory.
 ///
 /// # Errors
 ///
 /// See [`ExportError`].
-pub fn run(source: &ExportSource, out: &Path) -> Result<ExportResult, ExportError> {
-    let bundle = build(source)?;
+pub fn run(
+    source: &ExportSource,
+    out: &Path,
+    key: Option<&SecretKey>,
+) -> Result<ExportResult, ExportError> {
+    let mut bundle = build(source)?;
+    if let Some(key) = key {
+        sign(&mut bundle.manifest, key);
+    }
     let files = bundle.files();
     write_new_dir(out, &files).map_err(ExportError::Output)?;
     Ok(ExportResult {
@@ -384,8 +398,10 @@ fn from_documents(
         generated_at: provenance.map(|provenance| provenance.generated_at),
         spec_sha256: sha256_hex(openapi.as_bytes()),
         evidence_sha256: sha256_hex(evidence.as_bytes()),
+        files: BTreeMap::new(),
+        signature: None,
     };
-    Ok(Bundle {
+    let mut bundle = Bundle {
         operations: index_operations(&contract, operations, &rows),
         source_map: SourceMap {
             schema: BUNDLE_SCHEMA_URL.to_owned(),
@@ -408,7 +424,10 @@ fn from_documents(
         manifest,
         openapi,
         evidence,
-    })
+    };
+    let files = bundle.files();
+    list_files(&mut bundle.manifest, &files);
+    Ok(bundle)
 }
 
 /// One operation of the contract document.
@@ -567,10 +586,16 @@ impl Bundle {
         BTreeMap::from([
             ("README.md".to_owned(), self.readme()),
             (EVIDENCE_FILENAME.to_owned(), self.evidence.clone()),
-            ("manifest.json".to_owned(), pretty(&self.manifest)),
+            ("manifest.json".to_owned(), manifest_json(&self.manifest)),
             (OPENAPI_FILENAME.to_owned(), self.openapi.clone()),
-            ("operations.json".to_owned(), pretty(&self.operations)),
-            ("source-map.json".to_owned(), pretty(&self.source_map)),
+            (
+                "operations.json".to_owned(),
+                manifest_json(&self.operations),
+            ),
+            (
+                "source-map.json".to_owned(),
+                manifest_json(&self.source_map),
+            ),
         ])
     }
 
@@ -587,11 +612,12 @@ impl Bundle {
              | `evidence.json` | The evidence grade and citation of every element. |\n\
              | `source-map.json` | Contract pointer to file, lines, kind and grade. |\n\
              | `operations.json` | Each operation with its pointers, schemas and wire shapes. |\n\
-             | `manifest.json` | Versions, source commit, and SHA-256 of the contract and evidence. |\n\
+             | `manifest.json` | Versions, source commit, SHA-256 of every other file, and the signature, if any. |\n\
              \n\
              ## How to use it\n\
              \n\
-             1. Check `spec_sha256` and `evidence_sha256` in `manifest.json`.\n\
+             1. Check the bundle: `nasca verify --bundle DIR` checks the signature and every\n\
+             \x20  file. Without a signature, compare the files with `files` in `manifest.json`.\n\
              2. Pick an operation in `operations.json`.\n\
              3. Look up each of its `pointers` in `source-map.json` to find the lines of the\n\
              \x20  original source, at the source commit, that state it.\n\
@@ -614,10 +640,4 @@ impl Bundle {
             self.source_map.elements.len(),
         )
     }
-}
-
-fn pretty<T: Serialize>(value: &T) -> String {
-    let mut json = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_owned());
-    json.push('\n');
-    json
 }
