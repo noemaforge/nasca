@@ -398,6 +398,30 @@ impl Context {
     }
 }
 
+/// Whether a group starts with the method as an enum case and then the path, and
+/// goes on as a declaration does: `b.add(.Get, "/nodes", 0)` or
+/// `app.on(.GET, "/nodes") { ... }`. A second literal after the path may be
+/// more of the path, so it refuses. A qualified name does not count, because
+/// `requestMatchers(HttpMethod.GET, "/nodes", ...)` declares no route.
+fn enum_form(method: u64, path: u64, context: Context, body: &[Token]) -> bool {
+    match body {
+        [
+            Token::Scope,
+            Token::Word(named),
+            Token::Comma,
+            Token::Literal(text, _),
+            rest @ ..,
+        ] => {
+            *named == Some(method)
+                && *text == path
+                && !extended(rest)
+                && !matches!(rest, [Token::Comma, Token::Literal(..), ..])
+                && (further_argument(rest) || context.owns_block(after_group(rest)))
+        }
+        _ => false,
+    }
+}
+
 /// A group, given what precedes it.
 fn group_matches(
     labelled_only: bool,
@@ -406,7 +430,7 @@ fn group_matches(
     context: Context,
     body: &[Token],
 ) -> bool {
-    path_argument(path, body)
+    let declares = path_argument(path, body)
         && match context.head {
             Some(named) => {
                 !labelled_only
@@ -417,7 +441,8 @@ fn group_matches(
                         || context.owns_block(after_group(body)))
             }
             None => method_argument(labelled_only, method, body),
-        }
+        };
+    declares || (!labelled_only && context.head.is_none() && enum_form(method, path, context, body))
 }
 
 /// Whether something after the path of a call without parentheses shows that

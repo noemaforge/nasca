@@ -38,6 +38,8 @@ pub enum Syntax {
     Php,
     /// Ruby.
     Ruby,
+    /// Blood. Only its header calls are known.
+    Blood,
 }
 
 impl Syntax {
@@ -45,7 +47,7 @@ impl Syntax {
     const fn newline_ends(self) -> bool {
         matches!(
             self,
-            Self::Go | Self::JavaScript | Self::Python | Self::Ruby | Self::Kotlin
+            Self::Go | Self::JavaScript | Self::Python | Self::Ruby | Self::Kotlin | Self::Blood
         )
     }
 
@@ -405,7 +407,7 @@ fn records(syntax: Syntax) -> &'static [Record] {
                 ]
             }
         }
-        Syntax::Java => &[],
+        Syntax::Java | Syntax::Blood => &[],
     }
 }
 
@@ -419,7 +421,7 @@ const fn getters(syntax: Syntax) -> &'static [&'static str] {
         Syntax::Rust => &["get", "query"],
         Syntax::Ruby => &["fetch", "require"],
         Syntax::Csharp => &["TryGetValue"],
-        Syntax::Java => &[],
+        Syntax::Java | Syntax::Blood => &[],
     }
 }
 
@@ -541,7 +543,7 @@ fn annotations(syntax: Syntax) -> (&'static [Record], &'static [&'static str]) {
             },
             &["alias"],
         ),
-        Syntax::Rust | Syntax::Go | Syntax::Ruby => (&[], &[]),
+        Syntax::Rust | Syntax::Go | Syntax::Ruby | Syntax::Blood => (&[], &[]),
     }
 }
 
@@ -1166,4 +1168,164 @@ pub fn anchors(
         .map(|lexeme| ids.token(lexeme))
         .collect();
     param_key::anchors(&forms, location as u64, ids.id(name), identifier, &tokens)
+}
+
+/// The calls that set a header of the response, in their first argument. A call
+/// on a receiver that may as well be an outgoing request is left out.
+const fn header_setters(syntax: Syntax) -> &'static [&'static str] {
+    match syntax {
+        Syntax::Go => &[
+            ". Header ( ) . Set (",
+            ". Header ( ) . Add (",
+            // Gin.
+            "c . Header (",
+            "ctx . Header (",
+        ],
+        Syntax::JavaScript => &[
+            "res . set (",
+            "res . header (",
+            "res . append (",
+            "res . setHeader (",
+            "res . appendHeader (",
+            "res . headers . set (",
+            "res . headers . append (",
+            "response . set (",
+            "response . header (",
+            "response . append (",
+            "response . setHeader (",
+            "response . appendHeader (",
+            "response . headers . set (",
+            "response . headers . append (",
+            // Fastify, Hono, Koa.
+            "reply . header (",
+            "c . header (",
+            "ctx . set (",
+        ],
+        Syntax::Python => &["response . headers . append (", "response . set_header ("],
+        // Actix.
+        Syntax::Rust => &[". insert_header ( (", ". append_header ( ("],
+        Syntax::Java => &[
+            "response . setHeader (",
+            "response . addHeader (",
+            "res . setHeader (",
+            "res . addHeader (",
+            "resp . setHeader (",
+            "resp . addHeader (",
+            // Spring, JAX-RS.
+            "ResponseEntity . ok ( ) . header (",
+            "Response . ok ( ) . header (",
+        ],
+        Syntax::Kotlin => &[
+            "response . setHeader (",
+            "response . addHeader (",
+            "ResponseEntity . ok ( ) . header (",
+            // Ktor.
+            "call . response . header (",
+            "call . response . headers . append (",
+        ],
+        Syntax::Csharp => &[
+            "Response . Headers . Append (",
+            "Response . Headers . Add (",
+        ],
+        Syntax::Php => &[
+            "response . header (",
+            "response ( ) . header (",
+            "response . headers . set (",
+        ],
+        Syntax::Ruby => &["response . set_header (", "response . add_header ("],
+        Syntax::Blood => &[". with_header (", ". with_added_header ("],
+    }
+}
+
+/// The calls that read a request's header, other than those of [`forms`].
+const fn request_header_calls(syntax: Syntax) -> &'static [&'static str] {
+    match syntax {
+        Syntax::Go => &[". Request . Header . Get ("],
+        // A handler's `HeaderMap`. A response's is `headers()`.
+        Syntax::Rust => &["headers . get ("],
+        Syntax::Blood => &[
+            "req . header (",
+            "request . header (",
+            "request_header ( _ , _ ,",
+            "api_key_header ( _ , _ ,",
+        ],
+        _ => &[],
+    }
+}
+
+/// The calls of [`calls`] whose receiver may be another service's response.
+/// They read a parameter, but do not show that a route reads a credential.
+const fn any_receiver(syntax: Syntax) -> &'static [&'static str] {
+    match syntax {
+        Syntax::Go => &[". Header . Get ("],
+        Syntax::Java | Syntax::Kotlin => &[". getHeader ("],
+        _ => &[],
+    }
+}
+
+/// What a call that names a header does with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderUse {
+    /// Sets it on the response.
+    Set,
+    /// Reads it from the request.
+    Read,
+}
+
+/// Whether comment-stripped `text` has a call that uses the header `name` in
+/// this way, or `other`, the answer of the older rule, holds. Header names are
+/// compared without regard to case.
+#[must_use]
+pub fn header_anchors(
+    syntax: Syntax,
+    text: &str,
+    literals: &[LiteralSpan],
+    name: &str,
+    header_use: HeaderUse,
+    other: bool,
+) -> bool {
+    let raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    let mut ids = Ids {
+        ids: BTreeMap::new(),
+        fold: true,
+    };
+    let location = ParameterLocation::Header as u64;
+    let call = |ids: &mut Ids, opening: &str| Form {
+        opening: ids.opening(opening),
+        shape: Shape::Argument,
+        location,
+        annotates: false,
+    };
+    // Each use has a table of its own, so that setting a header is never
+    // evidence of reading it.
+    let table = match header_use {
+        HeaderUse::Set => header_setters(syntax)
+            .iter()
+            .map(|opening| call(&mut ids, opening))
+            .collect(),
+        HeaderUse::Read => {
+            let any: Vec<Vec<Pattern>> = any_receiver(syntax)
+                .iter()
+                .map(|opening| ids.opening(opening))
+                .collect();
+            let mut table = forms(syntax, &raw, &mut ids);
+            table.retain(|form| !any.contains(&form.opening));
+            table.extend(
+                request_header_calls(syntax)
+                    .iter()
+                    .map(|opening| call(&mut ids, opening)),
+            );
+            if matches!(syntax, Syntax::Java | Syntax::Kotlin) {
+                for request in ["request", "req", "httpRequest", "servletRequest"] {
+                    table.push(call(&mut ids, &format!("{request} . getHeader (")));
+                }
+            }
+            table
+        }
+    };
+    let tokens: Vec<Token> = classify(syntax, &raw)
+        .iter()
+        .map(|lexeme| ids.token(lexeme))
+        .collect();
+    param_key::key_anchors(&table, location, ids.id(name), other, &tokens)
 }

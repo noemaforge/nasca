@@ -379,6 +379,25 @@ pub struct SchemaShape {
 }
 
 impl SchemaShape {
+    /// Every direct subschema, whatever keyword holds it.
+    pub(crate) fn children(&self) -> impl Iterator<Item = &Self> {
+        let additional = match &self.additional_properties {
+            Some(AdditionalProperties::Schema(schema)) => Some(schema.as_ref()),
+            _ => None,
+        };
+        self.items
+            .as_deref()
+            .into_iter()
+            .chain(self.not.as_deref())
+            .chain(additional)
+            .chain(self.properties.values())
+            .chain(self.pattern_properties.values())
+            .chain(&self.one_of)
+            .chain(&self.any_of)
+            .chain(&self.all_of)
+            .chain(&self.prefix_items)
+    }
+
     fn bounds_value(&self) -> BTreeMap<&'static str, Value> {
         let mut bounds = BTreeMap::new();
         let fields: [(&'static str, Option<&Value>); 11] = [

@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
 use crate::core::brief::{acceptance_checklist, reference_closure};
 use crate::core::fragment::{Citation, SchemaFragment};
+use crate::core::schema_places::reference_names;
 use crate::fingerprint::{
     FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
     ResponseFingerprint, SchemaShape, fingerprint,
@@ -1633,19 +1634,19 @@ pub fn operation_schema_closure(
 ) -> BTreeSet<String> {
     let mut roots = BTreeSet::new();
     for parameter in &operation.parameters {
-        collect_shape_refs(&parameter.schema, &mut roots);
+        collect_shape_refs(&parameter.schema, &document.schemas, &mut roots);
     }
     if let Some(body) = &operation.request_body {
         for schema in body.content.values() {
-            collect_shape_refs(schema, &mut roots);
+            collect_shape_refs(schema, &document.schemas, &mut roots);
         }
     }
     for response in &operation.responses {
         for schema in response.headers.values() {
-            collect_shape_refs(schema, &mut roots);
+            collect_shape_refs(schema, &document.schemas, &mut roots);
         }
         for schema in response.content.values() {
-            collect_shape_refs(schema, &mut roots);
+            collect_shape_refs(schema, &document.schemas, &mut roots);
         }
     }
     let mut closure = BTreeSet::new();
@@ -1656,30 +1657,61 @@ pub fn operation_schema_closure(
         }
         if let Some(schema) = document.schemas.get(&name) {
             let mut refs = BTreeSet::new();
-            collect_shape_refs(schema, &mut refs);
+            collect_shape_refs(schema, &document.schemas, &mut refs);
             pending.extend(refs);
         }
     }
     closure
 }
 
-fn collect_shape_refs(schema: &SchemaShape, refs: &mut BTreeSet<String>) {
+fn collect_shape_refs(
+    schema: &SchemaShape,
+    declared: &BTreeMap<String, SchemaShape>,
+    refs: &mut BTreeSet<String>,
+) {
     if let Some(reference) = &schema.reference
         && let Some(name) = reference.strip_prefix(SCHEMA_REF_PREFIX)
         && let Ok(name) = unescape_token(name)
     {
         refs.insert(name);
     }
-    if let Some(items) = &schema.items {
-        collect_shape_refs(items, refs);
+    // Names that are not whole references: in a longer one, in a keyword that the
+    // fingerprint keeps as it is written, or in a discriminator's mapping.
+    if let Some(reference) = &schema.reference {
+        refs.extend(reference_names(reference).filter(|name| declared.contains_key(name)));
     }
-    for property in schema.properties.values() {
-        collect_shape_refs(property, refs);
+    for value in schema.unsupported.values().chain(&schema.discriminator) {
+        collect_mentions(value, declared, refs);
     }
-    if let Some(crate::fingerprint::AdditionalProperties::Schema(schema)) =
-        &schema.additional_properties
-    {
-        collect_shape_refs(schema, refs);
+    // What lies beyond the depth limit is unknown, so it may be any schema.
+    if schema.truncated.is_some() {
+        refs.extend(declared.keys().cloned());
+    }
+    for child in schema.children() {
+        collect_shape_refs(child, declared, refs);
+    }
+}
+
+fn collect_mentions(
+    value: &Value,
+    declared: &BTreeMap<String, SchemaShape>,
+    refs: &mut BTreeSet<String>,
+) {
+    match value {
+        Value::String(text) => {
+            refs.extend(reference_names(text).filter(|name| declared.contains_key(name)));
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_mentions(item, declared, refs);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_mentions(item, declared, refs);
+            }
+        }
+        _ => {}
     }
 }
 

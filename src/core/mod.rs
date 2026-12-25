@@ -29,3 +29,5 @@ pub mod probe;
 pub mod probe_replay;
 pub mod repo_scope;
 pub mod route_anchor;
+pub mod schema_inline;
+pub mod schema_places;

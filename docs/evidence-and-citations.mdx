@@ -528,6 +528,26 @@ Some correct spellings are refused, because they look like a renamed value:
 
 Cite the line that reads the parameter itself.
 
+**A response header is also anchored by the call that sets it.** The name is the
+call's first argument, a whole string literal, compared without regard to case:
+
+| Language | Calls |
+| --- | --- |
+| Go | `w.Header().Set(...)`, `w.Header().Add(...)`, Gin's `c.Header(...)` |
+| JavaScript, TypeScript | `res.set`, `res.header`, `res.append`, `res.setHeader`, `res.headers.set` and `.append`, the same on `response`; `reply.header`, `c.header`, `ctx.set` |
+| Python | `response.headers.append(...)`, `response.set_header(...)` |
+| Rust | Actix's `.insert_header((...))` and `.append_header((...))` |
+| Java, Kotlin | `setHeader` and `addHeader` on `response` (in Java, also `res` and `resp`), `ResponseEntity.ok().header(...)`, JAX-RS's `Response.ok().header(...)`, Ktor's `call.response.header(...)` |
+| C# | `Response.Headers.Append(...)`, `Response.Headers.Add(...)` |
+| PHP | `$response->header(...)`, `response()->header(...)`, `$response->headers->set(...)` |
+| Ruby | `response.set_header(...)`, `response.add_header(...)` |
+| Blood | `.with_header(...)`, `.with_added_header(...)` |
+
+A call that sets a header of an outgoing request, such as Go's
+`req.Header.Set(...)`, does not count. Neither does an assignment such as
+`response.headers["Retry-After"] = "1"`, which reads like a lookup in a client's
+response.
+
 For schema elements, the identifier is derived from the canonical pointer:
 the schema name for the declaration, each property name, and for array item
 schemas the nearest property/schema/header/response/parameter/security-scheme
@@ -567,6 +587,17 @@ names (`get_current_user`, `OAuth2PasswordBearer`, ...), and Go accepts
 `AuthMiddleware`, `RequireAuth`, `ValidateToken`, `ParseToken`, `BearerToken`,
 and `JWTMiddleware`. Ordinary log or error strings mentioning these words
 never anchor.
+
+For an `api_key` scheme, a call that reads the key's header from the request is
+evidence too. The header is the draft's `header_name`, or its `name` without one.
+In a guard called `hasPasscode`, cite the line
+`return r.Header.Get("X-Passcode") == key`. The calls are the header lookups of
+[parameters](#field-parameter-header-and-ref-identifiers), and in Blood
+`req.header("...")`. A read from another service's response, such as
+`resp.Header.Get(...)`, does not count.
+
+This shows that the code reads the header, not that the route refuses a request
+without it. Check the guard when you review the contract.
 
 #### `Description` parent gating
 

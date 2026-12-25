@@ -37,9 +37,15 @@ bounds the nesting.
 * A `discriminator` gives schema names a meaning on the wire, in the schema that
   has it and in those that extend it. If either contract has one, Rust does not
   align them.
+* The fingerprint keeps only a digest of what lies beyond its depth limit, so
+  the names in there are unknown. If either contract has such a schema, or a
+  reference whose name cannot be read, Rust does not align them.
 * Rust may give up in more cases, such as after a fixed number of schemas. The
   contracts are then compared as they were written.
 * Both contracts are reduced to the operations of a brief before the alignment.
+  Every schema that a remaining one reaches, through any subschema or mention,
+  remains too, on both sides if either reaches it. Otherwise the alignment would
+  take a name that only one side declares for one that neither does.
 
 Outside the model: how a difference is worded and where it points.
 -/

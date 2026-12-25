@@ -33,6 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proved in `formal/NascaProofs/Lock.lean` and
   `formal/NascaProofs/BundleTrust.lean`.
 
+- The port gate accepts a port that writes out the schemas that the original
+  refers to, if they say the same (issue #190). A schema that differs, a rename
+  and a `$ref` that the port does not declare are still reported. The rules are
+  modelled and proved in `formal/NascaProofs/SchemaInline.lean`.
+
+- `nasca register-route` accepts a route whose method is an enum case, such as
+  Blood's `b.add(.Get, "/nodes", 0)` (issue #191).
+
+- The security of an `api_key` route may cite the call that reads the key's
+  header, whatever the guard is called (issue #192).
+
+- A response header may cite the call that sets it, such as Go's
+  `w.Header().Set("Retry-After", "1")` or Blood's `with_header` (issue #193).
+
 - `nasca export --format agent [--budget N]` prints one Markdown view of the
   contract's operations and schemas, each with its evidence and `file:line`, at
   most `N` characters long (issue #147). Operations are always listed, and markers count exactly what

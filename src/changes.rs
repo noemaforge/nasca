@@ -66,6 +66,7 @@ use crate::core::port_gate::{
     PortEvidence, PortFlags, classify_delta, decide_gate, evidence_gap, evidence_missing_fails,
     skew_accepted, skew_fails, uncovered,
 };
+use crate::core::schema_places::align_fingerprints;
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
@@ -1556,7 +1557,16 @@ fn build_port_report(
     let mut missing = 0usize;
     let mut changed = 0usize;
     let mut drift_failed = false;
-    let deltas = diff_fingerprints(&from_fingerprint, &to_fingerprint);
+    // A port in a language without an adapter writes out the schemas that the
+    // original refers to, so a reference and an inline schema are compared by
+    // what they say (issue #190).
+    let aligned = align_fingerprints(&from_fingerprint, &to_fingerprint);
+    let (from_schemas, to_schemas) = aligned
+        .as_ref()
+        .map_or((&from_fingerprint, &to_fingerprint), |(from, to)| {
+            (from, to)
+        });
+    let deltas = diff_fingerprints(from_schemas, to_schemas);
     for delta in deltas {
         let decision = classify_delta(flags, delta.class);
         let grade = decision.grade;

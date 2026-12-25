@@ -58,7 +58,8 @@ def declarations : List Fields := [
   [(1, flat), (2, outer), (3, recursive), (4, .ref 1)],
   [(1, .node 1 [(1, leaf 3)]), (4, .ref 2)],
   [(4, .ref 1), (3, .node 1 [(1, .node 1 [(1, .ref 3)])])],
-  [(2, .node 1 [(1, flat), (2, leaf 3)]), (4, flat)]
+  [(2, .node 1 [(1, flat), (2, leaf 3)]), (4, flat)],
+  [(4, flat)]
 ]
 
 /-- The pairs of declarations that `align` runs on, by position. -/

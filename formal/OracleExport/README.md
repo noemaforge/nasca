@@ -161,4 +161,4 @@ T2.7 decoder must map:
   cost goes up and down with the number, so a longer view can cost less.
 - **SchemaInline**: `align` and `replaced` (every pairing of 16 schemas, for 12
   pairs of declarations, with little fuel and with enough) and `alignContracts`
-  (every pairing of 42 contracts, with and without schemas that a label mentions).
+  (every pairing of 49 contracts, with and without schemas that a label mentions).

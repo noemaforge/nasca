@@ -5942,7 +5942,7 @@ fn build_proposed_elements(
                             pointer,
                             SourceKind::LlmDraft,
                             citation,
-                            AnchorTarget::security(),
+                            security_target(route),
                         )));
                     }
                     ElementKind::Description => {
@@ -7272,6 +7272,17 @@ fn sanitize_excerpt(text: &str) -> String {
     out
 }
 
+/// What the citation of a route's security must show. An API key is sent in the
+/// header that the emitter writes to the contract.
+fn security_target(route: &crate::core::fragment::RouteFragment) -> AnchorTarget {
+    match &route.security {
+        Some(security) if security.scheme == "api_key" => {
+            AnchorTarget::api_key(security.header_name.as_ref().unwrap_or(&security.name))
+        }
+        _ => AnchorTarget::security(),
+    }
+}
+
 /// Rebuild a proposal for a stored kept record that is absent from the
 /// current fragment's flattened proposal list (defensive fallback for old or
 /// hand-edited rows).
@@ -7395,7 +7406,7 @@ fn fallback_proposal(
                     pointer.to_owned(),
                     source_kind,
                     citation,
-                    AnchorTarget::security(),
+                    security_target(route),
                 )),
                 ElementKind::Description => ProposedElement::Description {
                     pointer: pointer.to_owned(),
