@@ -7465,16 +7465,19 @@ pub(crate) fn constraint_source(source: &str, language: AnchorLanguage) -> Strin
     // What to leave out of a `cfg_attr`, from the last part to the first.
     let mut parts: Vec<(usize, usize)> = Vec::new();
     while at < bytes.len() {
+        while parts.pop_if(|(start, _)| *start < at).is_some() {}
         let blank = if let Some((_, end)) = parts.pop_if(|(start, _)| *start == at) {
             Some(end)
         } else if rust && source[at..].starts_with("//") || !rust && bytes[at] == b'#' {
             Some(line_end(at))
         } else if rust && bytes[at] == b'#' {
             rust_attribute(source, at).and_then(|(name, end)| {
-                let end = end.unwrap_or_else(|| line_end(at));
-                if name == "cfg_attr" {
+                if name == "cfg_attr"
+                    && let Some(end) = end
+                {
                     parts = conditional_parts(source, at, end);
                 }
+                let end = end.unwrap_or_else(|| line_end(at));
                 if !parts.is_empty() {
                     return None;
                 }
@@ -7534,6 +7537,10 @@ fn conditional_parts(source: &str, start: usize, end: usize) -> Vec<(usize, usiz
             at = next.max(next_char_boundary(source, at));
             continue;
         }
+        if let Some(next) = line_comment_end(source, at) {
+            at = next;
+            continue;
+        }
         let length = source[at..last].find(|c| !word(c)).unwrap_or(last - at);
         if length == 0 {
             at = next_char_boundary(source, at);
@@ -7553,6 +7560,10 @@ fn conditional_parts(source: &str, start: usize, end: usize) -> Vec<(usize, usiz
         while at < last {
             if let Some(next) = skip_string_literal_at(source, at, AnchorLanguage::Rust) {
                 at = next.max(next_char_boundary(source, at));
+                continue;
+            }
+            if let Some(next) = line_comment_end(source, at) {
+                at = next;
                 continue;
             }
             match source.as_bytes()[at] {
@@ -7578,6 +7589,12 @@ fn conditional_parts(source: &str, start: usize, end: usize) -> Vec<(usize, usiz
     parts
 }
 
+/// The end of the line when a `//` comment starts at `at`.
+fn line_comment_end(source: &str, at: usize) -> Option<usize> {
+    let rest = source[at..].strip_prefix("//")?;
+    Some(rest.find('\n').map_or(source.len(), |end| at + 2 + end))
+}
+
 /// The name of the attribute at `at` and where it ends, if it does.
 fn rust_attribute(source: &str, at: usize) -> Option<(&str, Option<usize>)> {
     let inner = source[at + 1..].strip_prefix('!').is_some();
@@ -7591,6 +7608,10 @@ fn rust_attribute(source: &str, at: usize) -> Option<(&str, Option<usize>)> {
     while next < source.len() {
         if let Some(end) = skip_string_literal_at(source, next, AnchorLanguage::Rust) {
             next = end.max(next + 1);
+            continue;
+        }
+        if let Some(end) = line_comment_end(source, next) {
+            next = end;
             continue;
         }
         match source.as_bytes()[next] {

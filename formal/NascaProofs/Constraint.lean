@@ -102,7 +102,9 @@ Labels:
   or an argument `max`. So do examples, and calls whose number bounds nothing,
   such as `parseInt(x, 10)` or `HTTPException(400)`; every number of a list
   behind such a label has it too, as in `examples=[50]`. A list or an object that
-  describes the element itself, as in `limit: { max: [100, "too big"] }`, does not.
+  describes the element itself, as in `limit: { max: [100, "too big"] }`, does not;
+  its first number has the label in front of it, here `max`. Ruby's
+  `[limit, 100].min` is a clamp.
 -/
 
 namespace Nasca.Constraint

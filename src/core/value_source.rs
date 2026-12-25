@@ -73,23 +73,34 @@ pub fn pattern_anchors(
     let groups = Groups::new(&raws);
     let flagged = |at: usize| has_flag(&raws, &groups, at);
     (0..raws.len()).any(|at| match &raws[at] {
-        Raw::Text(own) => {
-            let own = plain(own);
-            // PHP writes the delimiters into the string: `"/^a$/"`.
-            // Laravel puts it among other rules: `"required|regex:/^a$/"`.
-            let rule = own
-                .split_once("regex:")
-                .map_or(own.as_str(), |(_, own)| own);
-            let inner = rule
-                .strip_prefix('/')
-                .filter(|_| language == Language::Php)
-                .and_then(|own| own.rsplit_once('/'))
-                .filter(|(_, flags)| !changes_matches(flags.split('|').next().unwrap_or("")))
-                .map(|(own, _)| own);
-            (own == pattern || inner == Some(pattern.as_str())) && !flagged(at)
+        Raw::Text(raw) => {
+            let own = plain(raw);
+            let inner = (language == Language::Php)
+                .then(|| php_pattern(raw).map(plain))
+                .flatten();
+            (own == pattern || inner.as_ref() == Some(&pattern)) && !flagged(at)
         }
         _ => false,
     })
+}
+
+/// The expression between the delimiters that PHP writes into the string, as in
+/// `"/^a$/"`, or in Laravel's `"required|regex:/^a$/"`. `None` with a flag.
+fn php_pattern(text: &str) -> Option<&str> {
+    let rule = text
+        .match_indices("regex:")
+        .map(|(at, _)| at)
+        // `not_regex:` says the opposite.
+        .find(|at| *at == 0 || text[..*at].ends_with('|'))
+        .map_or(text, |at| &text[at + "regex:".len()..]);
+    let own = rule.strip_prefix('/')?;
+    let end = own
+        .match_indices('/')
+        .map(|(at, _)| at)
+        .find(|at| !own[..*at].ends_with('\\'))?;
+    let flags = own[end + 1..].split('|').next()?;
+    let known = flags.chars().all(|c| c.is_ascii_alphabetic());
+    (known && !changes_matches(flags)).then(|| &own[..end])
 }
 
 /// Words that change what a regular expression matches.
@@ -112,30 +123,49 @@ fn has_flag(raws: &[Raw<'_>], groups: &Groups, at: usize) -> bool {
         Some(open) => groups.partner[open].unwrap_or(raws.len()),
         // The span may start inside the call.
         None => (at + 1..raws.len())
-            .find(|at| raws[*at].is(")") || (raws[*at] == Raw::Newline && !raws[*at - 1].is(",")))
+            .find(|at| {
+                let goes_on = groups.parent[*at].is_none() && raws[*at - 1].is(",");
+                raws[*at].is(")") || (raws[*at] == Raw::Newline && !goes_on)
+            })
             .unwrap_or(raws.len()),
     };
-    let named = raws[at..end].windows(2).any(|raws| match raws[1] {
-        Raw::Word(word) => {
-            raws[0].is(".") && matches!(word, "I" | "M" | "S" | "X")
-                || FLAGS.contains(&normalized(word).as_str())
-        }
-        _ => false,
-    });
-    if named {
+    let named = |from: usize, end: usize| {
+        (from + 1..end).any(|at| match raws[at] {
+            Raw::Word(word) => {
+                raws[at - 1].is(".") && matches!(word, "I" | "M" | "S" | "X")
+                    || FLAGS.contains(&normalized(word).as_str())
+                        // Another key of an object that is no call.
+                        && (open.is_some() || !raws.get(at + 1).is_some_and(|raw| raw.is(":")))
+            }
+            _ => false,
+        })
+    };
+    if named(open.unwrap_or(at), end) {
+        return true;
+    }
+    // `"^a$".toRegex(RegexOption.IGNORE_CASE)`
+    let mut chained = (at + 1..raws.len()).filter(|at| raws[*at] != Raw::Newline);
+    if let (Some(dot), Some(word), Some(call)) = (chained.next(), chained.next(), chained.next())
+        && raws[dot].is(".")
+        && raws[word].is_word("toRegex")
+        && named(call, groups.partner[call].unwrap_or(raws.len()))
+    {
         return true;
     }
     // `new RegExp("^a$", "i")`, but not `.regex(/^a$/, "mix")`
-    let constructs = open.is_none_or(|open| {
-        open.checked_sub(1).is_some_and(|callee| {
-            matches!(raws[callee], Raw::Word(word)
-                if word == "new" || normalized(word).ends_with("regexp"))
-        })
+    let constructs = groups.parent[at].is_none_or(|open| {
+        raws[open].is("(")
+            && open.checked_sub(1).is_some_and(|callee| {
+                matches!(raws[callee], Raw::Word(word)
+                    if matches!(word, "new" | "matches" | "Matches")
+                        || normalized(word).ends_with("regexp"))
+            })
     });
     let mut after = raws[at + 1..end].iter().filter(|raw| **raw != Raw::Newline);
     if constructs
         && after.next().is_some_and(|raw| raw.is(","))
         && matches!(after.next(), Some(Raw::Text(flags)) if changes_matches(flags))
+        && !after.next().is_some_and(|raw| raw.is(":"))
     {
         return true;
     }
@@ -631,9 +661,10 @@ fn unescaped(language: Language, content: &str, plain: bool) -> String {
 }
 
 /// Words that are no value, so that a `-` after them is a sign.
-const KEYWORDS: [&str; 18] = [
-    "return", "case", "if", "elif", "unless", "while", "until", "when", "not", "in", "and", "or",
-    "is", "assert", "guard", "yield", "then", "else",
+const KEYWORDS: [&str; 24] = [
+    "between", "BETWEEN", "AND", "OR", "NOT", "IN", "return", "case", "if", "elif", "unless",
+    "while", "until", "when", "not", "in", "and", "or", "is", "assert", "guard", "yield", "then",
+    "else",
 ];
 
 fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<'a>> {
@@ -904,8 +935,14 @@ impl Members {
         rules: Option<&[String]>,
     ) {
         // `@JsonValue` or `@get:JsonValue`, but not an import of it.
-        let all_renamed = (1..raws.len()).any(|at| {
-            raws[at].is_word("JsonValue") && (raws[at - 1].is("@") || raws[at - 1].is(":"))
+        let all_renamed = (1..raws.len()).any(|mut at| {
+            if !raws[at].is_word("JsonValue") {
+                return false;
+            }
+            while at >= 2 && raws[at - 1].is(".") {
+                at -= 2;
+            }
+            at >= 1 && (raws[at - 1].is("@") || raws[at - 1].is(":"))
         });
         for item in items {
             let Raw::Word(name) = raws[item.name] else {
@@ -1335,6 +1372,12 @@ impl Lexer<'_, '_> {
                 // What `1024 * 1024` makes is not in the span.
                 Raw::Number(_) if self.is_operand(at) => self.out.push(Token::Symbol),
                 Raw::Number(number) => {
+                    if self.labelled().is_none()
+                        && arguments.is_none()
+                        && let Some(name) = self.distant_label(at)
+                    {
+                        self.label(&name, Token::Assign);
+                    }
                     if self.labelled().is_none() && self.is_excluded(at) {
                         self.label("lt", Token::Assign);
                     }
@@ -1406,16 +1449,25 @@ impl Lexer<'_, '_> {
     /// Whether the numbers in the bracket at `at` are no bounds, as in
     /// `examples=[50]`. `outer` says so of the bracket around it.
     fn excludes(&self, at: usize, outer: bool) -> bool {
+        // Ruby's `[limit, 100].min`
+        let clamp = self.raws[at].is("[")
+            && self.groups.partner[at].is_some_and(|close| {
+                matches!(
+                    self.raws.get(close + 1..close + 3),
+                    Some([dot, Raw::Word("min" | "max")]) if dot.is(".") || dot.is("&.")
+                )
+            });
+        // `min([limit, 100])`
+        if clamp || (outer && at > 0 && self.raws[at - 1].is("(")) {
+            return true;
+        }
         if self.labelled().is_none() {
             return outer;
         }
-        let name = match at.checked_sub(2).map(|name| &self.raws[name]) {
-            Some(Raw::Word(name)) => *name,
-            Some(Raw::Text(name)) => name.as_str(),
-            _ => return outer,
-        };
-        match meaning(&normalized(name)) {
-            Some(bounds) if !self.is_own(name) => bounds.is_empty(),
+        // `None` after a type, as in `limit: list[int] = [50]`.
+        let name = self.name_before(at);
+        match name.and_then(|name| meaning(&normalized(name))) {
+            Some(bounds) if !name.is_some_and(|name| self.is_own(name)) => bounds.is_empty(),
             // `limit = [50]` is a default, but `limit: { max: [50, "too big"] }`
             // describes the element.
             _ => {
@@ -1430,6 +1482,35 @@ impl Lexer<'_, '_> {
                 outer || (list && default)
             }
         }
+    }
+
+    /// The name in front of the mark or bracket that stands before `at`.
+    fn name_before(&self, at: usize) -> Option<&str> {
+        match self.raws.get(at.checked_sub(2)?)? {
+            Raw::Word(name) => Some(name),
+            Raw::Text(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The label of the number at `at` that does not stand right before it: in
+    /// `min: [1, "too small"]`, and in `default: () => 20`.
+    fn distant_label(&self, at: usize) -> Option<String> {
+        let before = |back: usize| at.checked_sub(back).map(|at| &self.raws[at]);
+        let marked = |back: usize| {
+            before(back).is_some_and(|raw| raw.assigns() || raw.is("(") || self.pairs(raw))
+        };
+        let first = before(1)?.is("[") && marked(2);
+        let made = before(1)?.is("=>") && before(2)?.is(")") && before(3)?.is("(") && marked(4);
+        let name = self.name_before(if first {
+            at - 1
+        } else if made {
+            at - 3
+        } else {
+            return None;
+        })?;
+        let bounds = meaning(&normalized(name)).filter(|_| !self.is_own(name))?;
+        (first != bounds.is_empty()).then(|| name.to_owned())
     }
 
     /// Whether the number at `at` is part of a calculation.
@@ -2390,5 +2471,86 @@ mod tests {
             "import a.b.JsonValue\nenum class K { FAST }",
             "FAST"
         ));
+    }
+
+    #[test]
+    fn lists_that_clamp_or_default_are_no_bounds() {
+        for (file, source, value) in [
+            ("a.rb", "limit = [params[:limit].to_i, 100].min", "100"),
+            (
+                "a.rb",
+                "limit = [[params[:limit].to_i, 1].max, 100].min",
+                "100",
+            ),
+            (
+                "a.rb",
+                "limit = [[params[:limit].to_i, 1].max, 100].min",
+                "1",
+            ),
+            (
+                "a.rb",
+                "def limit\n  [params[:limit].to_i, 100].min\nend",
+                "100",
+            ),
+            ("a.py", "limit = min([limit, 100])", "100"),
+            ("a.py", "limit: list[int] = [10, 20]", "20"),
+            ("a.ts", "limit: number[] = [10, 20]", "20"),
+            ("a.ts", "limit: { type: Number, default: () => 20 }", "20"),
+        ] {
+            assert!(!bound(file, source, Maximum, value), "{file}: {source}");
+            assert!(!bound(file, source, Minimum, value), "{file}: {source}");
+        }
+        let source = "limit: { min: [1, 'too small'], max: [100, 'too big'] }";
+        assert!(bound("a.ts", source, Minimum, "1"));
+        assert!(!bound("a.ts", source, Maximum, "1"));
+        assert!(bound("a.ts", source, Maximum, "100"));
+        assert!(!bound("a.ts", source, Minimum, "100"));
+        let source = "limit: { minlength: [2, 'short'], maxlength: [10, 'long'] }";
+        assert!(bound("a.ts", source, MinLength, "2"));
+        assert!(!bound("a.ts", source, MaxLength, "2"));
+        assert!(!bound("a.ts", source, MinLength, "10"));
+        assert!(bound("a.ts", "limit: { len: [2, 10] }", MinLength, "2"));
+        assert!(bound("a.ts", "limit: { len: [2, 10] }", MaxLength, "10"));
+    }
+
+    #[test]
+    fn rules_around_a_pattern_are_read() {
+        let pattern = |file: &str, source: &str| {
+            let id = Constraint::Pattern("^a$".to_owned());
+            anchors(file, source, &["id"], id)
+        };
+        for (file, source) in [
+            ("a.php", "'id' => 'not_regex:/^a$/'"),
+            ("a.php", "'id' => ['not_regex:/^a$/']"),
+            ("a.ts", "validator.matches(id, \"^a$\", \"i\")"),
+            ("a.py", "re.compile(flags=re.I, pattern=r\"^a$\")"),
+            ("a.kt", "\"^a$\"\n  .toRegex(RegexOption.IGNORE_CASE)"),
+        ] {
+            assert!(!pattern(file, source), "{file}: {source}");
+        }
+        for (file, source) in [
+            ("a.php", "'id' => 'regex:/^a$/|mimetypes:image/png'"),
+            ("a.php", "'id' => ['required', 'regex:/^a$/']"),
+            ("a.ts", "{ pattern: \"^a$\",\n  multiline: true }"),
+            ("a.ts", "pattern: \"^a$\",\n  multiline: true"),
+            ("a.ts", "match: [/^a$/, \"mix\"]"),
+            ("a.kt", "\"^a$\".toRegex()"),
+        ] {
+            assert!(pattern(file, source), "{file}: {source}");
+        }
+    }
+
+    #[test]
+    fn comments_inside_attributes_do_not_reach_further() {
+        let source = "#[cfg_attr(x, serde(rename = \"f\"), // serde(rename = \"z\")\n)]\nFast,";
+        assert!(text("a.rs", source, "f"));
+        assert!(!text("a.rs", source, "z"));
+        let source =
+            "#[cfg_attr(x, serde( // )\n rename = \"f\"))]\nFast,\n#[doc = \"late\"]\nSlow,";
+        assert!(text("a.rs", source, "f"));
+        assert!(text("a.rs", source, "Slow"));
+        assert!(!text("a.rs", source, "late"));
+        let named = "enum class K(@com.fasterxml.jackson.annotation.JsonValue val v: String) { FAST(\"f\") }";
+        assert!(!text("A.kt", named, "FAST"));
     }
 }
