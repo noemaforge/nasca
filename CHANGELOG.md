@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nasca verify` with `anchorMismatch`.** `AnchorTarget` gains a `Parameter`
   variant. The rule is modelled and proved in
   `formal/NascaProofs/ParamKey.lean`.
+- A cited span that ends inside a string before a character that is not ASCII, or
+  that has such a character right after a JavaScript regular expression, no longer
+  makes Nasca panic. A route declared after a regular expression is read correctly.
 - `register-route` accepts ordinary route declarations from frameworks without
   an adapter (issue #185): Spring, Rails, Phoenix, Sinatra, Erlang, Zig,
   ASP.NET, Ktor, Laravel and Blood, and Flask's `methods=[...]`. One declaration

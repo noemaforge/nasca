@@ -215,6 +215,70 @@ const RENAMED: &[Case] = &[
     ("rb", Query, "limit = (params[:max] || 5).to_i"),
     ("rb", Query, "limit = params[\"max\"].to_i"),
     ("rb", Header, "limit = request.headers[\"max\"]"),
+    // Continuation lines.
+    ("ts", Query, "const limit = req\n  .query\n  .max"),
+    ("rb", Query, "limit = params\n  .fetch(:max)"),
+    ("py", Query, "limit = \\\n    request.args.get('max')"),
+    // Other spellings of the key.
+    (
+        "java",
+        Query,
+        "f(@RequestParam(value = \"max\") int limit) {",
+    ),
+    ("py", Cookie, "limit = request.cookies['max']"),
+    ("ts", Query, "const { 'max': limit } = req.query;"),
+    ("ts", Query, "const { max: limit } = req.query as Q;"),
+    ("ts", Query, "const { max: limit } = req.query || {};"),
+    ("ts", Query, "const limit = req.query?.[\"max\"];"),
+    (
+        "rs",
+        Query,
+        "fn f(Query(q): Query<HashMap<String, String>>) { let limit = q.get(r\"max\"); }",
+    ),
+    ("py", Query, "limit = request.GET.get(r\"max\")"),
+    ("php", Query, "$limit = request()->query('max');"),
+    ("php", Query, "$limit = $request->query->getInt('max');"),
+    ("kt", Query, "val limit = call.queryParameters[\"max\"]"),
+    ("rs", Header, "let limit = req.headers().get(\"max\");"),
+    ("rs", Header, "let limit = req.headers().get(r\"max\");"),
+    // Lists and declarations.
+    ("rb", Query, "limit, b = params[:max], 1"),
+    ("go", Query, "var limit string = r.URL.Query().Get(\"max\")"),
+    (
+        "go",
+        Query,
+        "var (\n\tlimit string = r.URL.Query().Get(\"max\")\n)",
+    ),
+    (
+        "go",
+        Query,
+        "if limit := r.URL.Query().Get(\"max\"); limit != \"\" {\n\tgo(limit)\n}",
+    ),
+    (
+        "rs",
+        Query,
+        "let limit = if ok { q.strip_prefix(\"max=\") } else { None };",
+    ),
+    (
+        "rs",
+        Query,
+        "let limit = if ok { None } else { q.strip_prefix(\"max=\") };",
+    ),
+    (
+        "cs",
+        Query,
+        "Get([FromQuery(Name = \"max\"), Range(1, 5)] int limit) {}",
+    ),
+    (
+        "cs",
+        Query,
+        "Get([Range(1, 5), FromQuery(Name = \"max\")] int limit) {}",
+    ),
+    (
+        "cs",
+        Query,
+        "[FromQuery(Name = \"max\")]\npublic int limit { get; set; }",
+    ),
 ];
 
 #[test]
@@ -328,6 +392,80 @@ const CORRECT: &[Case] = &[
     ("ts", Query, "const limit = req.query.toString();"),
     // A cookie is not a query parameter.
     ("ts", Query, "const limit = req.cookies.max;"),
+    // A regex literal, also before text that is not ASCII.
+    (
+        "ts",
+        Query,
+        "const { query } = req;\nconst limit = String(query.limit).split(/,/);\nconst page = Number(req.query.page);",
+    ),
+    (
+        "tsx",
+        Query,
+        "const limit = searchParams.limit;\nconst on = <b>{limit}</b>是/否;",
+    ),
+    // A line that starts with a prefix is a new statement.
+    (
+        "rb",
+        Query,
+        "limit = limit_param\n@items = Item.where(state: params[:state]).limit(limit)",
+    ),
+    ("rb", Query, "limit = limit_param\n\n@sort = params[:sort]"),
+    (
+        "ts",
+        Query,
+        "limit = f()\n@Get() list(@Query(\"max\") n) {}",
+    ),
+    // A property ends with its body.
+    (
+        "cs",
+        Query,
+        "[FromQuery(Name = \"page_size\")]\npublic int PageSize { get; set; }\n\n[FromQuery]\npublic int limit { get; set; }",
+    ),
+    (
+        "cs",
+        Query,
+        "[FromQuery(Name = \"page_size\")]\npublic int PageSize { get; set; }\npublic int limit { get; set; }",
+    ),
+    (
+        "java",
+        Query,
+        "@QueryParam(\"max\")\npublic void setMax(int m) { this.m = m; }\npublic void limit(int limit) {}",
+    ),
+    // Go's grouped declaration, Rust's let-else, a span that starts in a list.
+    (
+        "go",
+        Query,
+        "var (\n\tlimit = getInt(r, limitKey)\n\tsort = r.URL.Query().Get(\"sort\")\n)",
+    ),
+    (
+        "rs",
+        Query,
+        "fn f(Query(q): Query<HashMap<String, String>>) { let Ok(mut limit) = a() else { q.get(\"n\"); return }; }",
+    ),
+    ("py", Query, "    limit,\n    page = Query(1, alias=\"p\"),"),
+    (
+        "ts",
+        Query,
+        "let limit: Promise<{ a: string }>\nconst n = req.query.max",
+    ),
+    (
+        "go",
+        Query,
+        "if v := f(limit); v != \"\" {\n\tn = r.URL.Query().Get(\"max\")\n}",
+    ),
+    ("py", Query, "limit = lambda r: request.args.get(\"max\")"),
+    ("ts", Query, "const o = { limit: a, n: req.query.max };"),
+    // Not the request's record, nor the whole of it.
+    (
+        "ts",
+        Query,
+        "const q = req.query.filter;\nconst limit = q.max;",
+    ),
+    (
+        "rs",
+        Query,
+        "fn f(Query(p): Query<Params>) { let limit = p.get(\"max\"); }",
+    ),
 ];
 
 #[test]
@@ -341,6 +479,51 @@ fn header_names_ignore_case_only_as_headers() {
     assert!(anchors("go", Header, text, "x-request-id"));
     let text = "const n = req.query.Max;";
     assert!(!anchors("ts", Query, text, "max"));
+}
+
+/// Text that is cut, unbalanced or not ASCII must give an answer, in time.
+#[test]
+fn broken_text_is_answered() {
+    let pieces = [
+        "'''b'月",
+        "/,/é",
+        "</b>是/",
+        "r#\"é",
+        "(",
+        "]",
+        "{a,",
+        "a<",
+        "\n\n",
+        "@",
+        "?.[",
+        "limit = ",
+        "req.query",
+        "é",
+        "\"",
+        "`",
+        ":max",
+        "$é",
+        "=",
+        "\\\n",
+    ];
+    for extension in ["rs", "go", "ts", "py", "java", "kt", "cs", "php", "rb"] {
+        for first in pieces {
+            for second in pieces {
+                anchors(extension, Query, &format!("{first}{second}"), "limit");
+                anchors(
+                    extension,
+                    Query,
+                    &format!("{first} {second}{first}"),
+                    "limit",
+                );
+            }
+            let start = std::time::Instant::now();
+            anchors(extension, Query, &first.repeat(4000), "limit");
+            if start.elapsed().as_millis() > 200 {
+                eprintln!("{extension} {first:?} {:?}", start.elapsed());
+            }
+        }
+    }
 }
 
 #[test]

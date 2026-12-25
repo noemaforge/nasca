@@ -30,7 +30,8 @@ Openers and forms:
 * `opener 0` is `(`, `opener 1` is `[` and `opener 2` is `{`; `readKey` depends
   on the first two. Openers and closers balance.
 * The brackets of an attribute (`[FromQuery("max")]`, `#[MapQueryParameter]`)
-  are `symbol`, so that `declared` reads past them.
+  and the commas directly inside them are `symbol`, so that `declared` reads
+  past them.
 * The angle brackets of a type and what is between them are left out.
 * A form on a variable, such as `q.Get("max")`, is in the table only for a
   variable that the span binds to exactly the request's record, as in
@@ -52,14 +53,18 @@ Names:
 * Destructuring of exactly a record is written out before anything else:
   `{ max: limit, page = 1, ...rest } = req.query` becomes
   `limit = req.query.max; page = req.query.page`. Defaults and the rest are
-  dropped. Any other destructuring, and a nested pattern, is left as it is; so
+  dropped, and so are a cast and an empty default after the record. Any other
+  destructuring, and a nested pattern, is left as it is; so
   is `const { query } = req`, which gives `query` no form.
 
 Statements:
 
 * `stop` marks `;`, and in Go, JavaScript, TypeScript, Python, Ruby, Kotlin and
   Swift a line end that ends a statement: not when the innermost open group is
-  `(` or `[`, nor where the line continues.
+  `(` or `[`, nor where the line continues. The lines of Go's `var ( ... )` are
+  statements all the same.
+* `stop` also follows the body of a C# or Java member, and stands before the block of
+  Rust's `let ... else`.
 * `stop` also stands for the `:` of a block or a case, and before the `{` that
   opens the body of an `if`, `while`, `for` or `switch` whose head has a binder:
   the names of its head are not bound to its body. A closure's body has none before it.

@@ -794,7 +794,7 @@ fn declared_route_matches(text: &str, method: &str, path: &str, language: Anchor
     };
     let literals: Vec<LiteralSpan> = find_string_spans(text, language)
         .iter()
-        .map(|span| literal_span(text, span.content_start, span.content_end))
+        .map(|span| literal_span(text, *span))
         .collect();
     // Elsewhere `@name` is a variable (Ruby, Perl) or an attribute read (Elixir).
     let annotations = matches!(
@@ -808,20 +808,35 @@ fn declared_route_matches(text: &str, method: &str, path: &str, language: Anchor
     route_anchor::anchor_matches(labelled_only, method, 1, &tokens)
 }
 
-/// The literal around some string content, with its one or three quotes.
-fn literal_span(text: &str, content_start: usize, content_end: usize) -> LiteralSpan {
+/// The literal around some string content, with its one or three quotes. The
+/// content of a JavaScript regex, whose quote is 0, includes its end.
+fn literal_span(text: &str, span: StringSpan) -> LiteralSpan {
+    let StringSpan {
+        content_start,
+        content_end,
+        quote,
+    } = span;
     let bytes = text.as_bytes();
-    let quote = bytes[content_start - 1];
-    let quotes = if content_start >= 3 && bytes[content_start - 3..content_start] == [quote; 3] {
+    let opening = bytes[content_start - 1];
+    let quotes = if content_start >= 3 && bytes[content_start - 3..content_start] == [opening; 3] {
         3
     } else {
         1
     };
+    let mut end = if quote == 0 {
+        content_end
+    } else {
+        (content_end + quotes).min(text.len())
+    };
+    // An unterminated literal has no closing quotes to step over.
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
     LiteralSpan {
         start: content_start - quotes,
         content_start,
         content_end,
-        end: (content_end + quotes).min(text.len()),
+        end,
     }
 }
 
@@ -3272,7 +3287,7 @@ pub fn parameter_anchor_matches_in(
     }
     let literals: Vec<LiteralSpan> = find_string_spans(text, language)
         .iter()
-        .map(|span| literal_span(text, span.content_start, span.content_end))
+        .map(|span| literal_span(text, *span))
         .collect();
     param_source::anchors(syntax, text, &literals, name, location, identifier)
 }
@@ -4226,6 +4241,18 @@ fn skip_string_literal_at(text: &str, idx: usize, language: AnchorLanguage) -> O
 /// quotes) are masked as one span. Unterminated strings extend to the end of
 /// the span (fail closed). Rust lifetimes are never string spans.
 fn find_string_spans(text: &str, language: AnchorLanguage) -> Vec<StringSpan> {
+    let mut spans = scan_string_spans(text, language);
+    // The scanners step over a closing quote that an unterminated literal does
+    // not have, and may stop inside a character.
+    for span in &mut spans {
+        while !text.is_char_boundary(span.content_end) {
+            span.content_end += 1;
+        }
+    }
+    spans
+}
+
+fn scan_string_spans(text: &str, language: AnchorLanguage) -> Vec<StringSpan> {
     if let AnchorLanguage::Other(family) = language {
         return lexical::string_spans(family, text)
             .into_iter()

@@ -77,6 +77,8 @@ enum Raw<'a> {
     /// The arguments of a generic type.
     Generic(&'a str),
     Symbol,
+    /// `@`, `!`, `~`, or an attribute's `[`, which can start a statement.
+    Prefix,
 }
 
 /// Operators that are one symbol, longest first. `->` and `?->` are the scope
@@ -91,11 +93,26 @@ fn is_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// How far a type or a pattern is read ahead, so that text full of openers
+/// takes linear time.
+const LOOKAHEAD: usize = 512;
+
 /// The end of the generic arguments that open at `at`, if that is what `<` is.
 fn generic_end(text: &str, at: usize) -> Option<usize> {
     let mut depth = 0usize;
-    for (offset, c) in text[at..].char_indices() {
+    let mut groups = 0usize;
+    let mut before = ' ';
+    for (offset, c) in text[at..].char_indices().take(LOOKAHEAD) {
+        let last = std::mem::replace(&mut before, c);
         match c {
+            '{' | '(' => groups += 1,
+            '}' | ')' => groups = groups.checked_sub(1)?,
+            '&' if last == '&' => return None,
+            // `Promise<{ a: string; f: () => void }>`
+            ';' | '|' | '=' if groups > 0 => {}
+            '>' if last == '=' => {}
+            '|' => {}
+            _ if c.is_whitespace() => {}
             '<' => depth += 1,
             '>' => {
                 depth -= 1;
@@ -103,7 +120,7 @@ fn generic_end(text: &str, at: usize) -> Option<usize> {
                     return Some(at + offset + 1);
                 }
             }
-            c if is_name(c) || c == ' ' || ",.?&'[]:".contains(c) => {}
+            c if is_name(c) || ",.?&'[]:".contains(c) => {}
             _ => return None,
         }
     }
@@ -138,6 +155,14 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 end += 1;
             }
             let word = &text[at..end];
+            // In r"max" the prefix belongs to the literal.
+            if matches!(syntax, Syntax::Rust | Syntax::Python)
+                && ["r", "b", "u", "f", "br", "rb"].contains(&word.to_ascii_lowercase().as_str())
+                && literals.peek().is_some_and(|literal| literal.start == end)
+            {
+                at = end;
+                continue;
+            }
             // PHP's `$limit` is `limit`, but `$_GET` is a word of its own.
             let plain = word.strip_prefix('$').filter(|name| !name.starts_with('_'));
             tokens.push(Raw::Word(match syntax {
@@ -166,7 +191,9 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
             at = end;
             continue;
         }
-        let (token, len) = if rest.starts_with("?->") {
+        let (token, len) = if rest.starts_with("?.[") || rest.starts_with("?.(") {
+            (None, 2)
+        } else if rest.starts_with("?->") {
             (Some(Raw::Scope), 3)
         } else if ["::", "?.", "&."].iter().any(|op| rest.starts_with(op))
             || (syntax == Syntax::Php && rest.starts_with("->"))
@@ -189,7 +216,7 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 '[' if opens_attribute(syntax, &text[..at], &tokens) => {
                     attributes.push(true);
                     at += 1;
-                    tokens.push(Raw::Symbol);
+                    tokens.push(Raw::Prefix);
                     continue;
                 }
                 '[' => Some(Raw::Opener(BRACKET)),
@@ -197,9 +224,11 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 ')' => Some(Raw::Closer(PAREN)),
                 ']' => Some(Raw::Closer(BRACKET)),
                 '}' => Some(Raw::Closer(BRACE)),
+                // [FromQuery(Name = "max"), Range(1, 5)]
+                ',' if attributes.last() == Some(&true) => Some(Raw::Symbol),
                 ',' => Some(Raw::Comma),
                 ';' => Some(Raw::Semicolon),
-                '\n' => Some(Raw::Newline),
+                '\n' => (tokens.last() != Some(&Raw::Newline)).then_some(Raw::Newline),
                 // A backslash at the end of a line continues it.
                 '\\' if after
                     .trim_start_matches([' ', '\t', '\r'])
@@ -210,6 +239,7 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 }
                 // Kotlin's and TypeScript's `name!`.
                 '!' if text[..at].ends_with(is_name) => None,
+                '@' | '!' | '~' => Some(Raw::Prefix),
                 c if c.is_whitespace() => None,
                 _ => Some(Raw::Symbol),
             };
@@ -252,6 +282,7 @@ fn opens_attribute(syntax: Syntax, before: &str, tokens: &[Raw<'_>]) -> bool {
                         | Raw::Comma
                         | Raw::Semicolon
                         | Raw::Symbol
+                        | Raw::Prefix
                 )
             )
         }
@@ -335,6 +366,7 @@ fn records(syntax: Syntax) -> &'static [Record] {
             const {
                 &[
                     record("request . queryParameters", QUERY),
+                    record("call . queryParameters", QUERY),
                     record("call . parameters", QUERY_OR_PATH),
                     record("request . headers", HEADER),
                     record("request . cookies", COOKIE),
@@ -379,11 +411,13 @@ fn records(syntax: Syntax) -> &'static [Record] {
 const fn getters(syntax: Syntax) -> &'static [&'static str] {
     match syntax {
         Syntax::Go => &["Get"],
-        Syntax::JavaScript | Syntax::Kotlin | Syntax::Php => &["get"],
+        Syntax::JavaScript | Syntax::Kotlin => &["get"],
+        Syntax::Php => &["get", "getInt", "getString", "getBoolean"],
         Syntax::Python => &["get", "getlist"],
         Syntax::Rust => &["get", "query"],
         Syntax::Ruby => &["fetch", "require"],
-        Syntax::Java | Syntax::Csharp => &[],
+        Syntax::Csharp => &["TryGetValue"],
+        Syntax::Java => &[],
     }
 }
 
@@ -426,6 +460,7 @@ fn calls(syntax: Syntax) -> &'static [Record] {
                 &[
                     record(". getParameter (", QUERY),
                     record(". getHeader (", HEADER),
+                    record(". getQueryString (", QUERY),
                     record(". queryParam (", QUERY),
                     record(". pathVariable (", PATH),
                     record(". pathParam (", PATH),
@@ -436,6 +471,11 @@ fn calls(syntax: Syntax) -> &'static [Record] {
             const {
                 &[
                     // Laravel.
+                    record("request . get (", QUERY),
+                    record("request ( ) . query (", QUERY),
+                    record("request ( ) . input (", QUERY),
+                    record("request ( ) . route (", PATH),
+                    record("request ( ) . header (", HEADER),
                     record("request . query (", QUERY),
                     record("request . input (", QUERY),
                     record("request . route (", PATH),
@@ -524,11 +564,15 @@ fn opens(opening: &str, tokens: &[Raw<'_>]) -> Option<usize> {
     Some(len)
 }
 
-/// Whether a value ends here.
+/// Whether a value ends here, apart from a cast or an empty default, as in
+/// `req.query as Q` and `req.query || {}`.
 fn value_ends(rest: &[Raw<'_>]) -> bool {
     matches!(
-        rest.first(),
-        None | Some(Raw::Semicolon | Raw::Newline | Raw::Comma | Raw::Closer(_))
+        rest,
+        [] | [
+            Raw::Semicolon | Raw::Newline | Raw::Comma | Raw::Closer(_) | Raw::Word("as"),
+            ..
+        ] | [Raw::Symbol, Raw::Opener(BRACE), Raw::Closer(BRACE), ..]
     )
 }
 
@@ -575,7 +619,7 @@ fn write_out_destructuring<'a>(syntax: Syntax, tokens: Vec<Raw<'a>>) -> Vec<Raw<
 
 fn written_out<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Option<(Vec<Raw<'a>>, usize)> {
     let mut depth = 0usize;
-    let close = tokens.iter().position(|token| {
+    let close = tokens.iter().take(LOOKAHEAD).position(|token| {
         match token {
             Raw::Opener(_) => depth += 1,
             Raw::Closer(_) => depth -= 1,
@@ -670,6 +714,11 @@ struct Statement<'a> {
     /// In the head of an `if`, `while`, `for` or `switch`: whether it has a
     /// binder.
     head: Option<bool>,
+    /// Whether the statement has had such a head.
+    had_head: bool,
+    /// Whether this is the group of Go's `var (`, whose lines are statements
+    /// that declare.
+    declares: bool,
     /// Where the current value or declaration starts in the output.
     start: usize,
 }
@@ -683,9 +732,17 @@ impl<'a> Statement<'a> {
         }
     }
 
+    /// The next statement of this group.
+    fn next(&self, start: usize) -> Self {
+        Self {
+            declares: self.declares,
+            ..Self::new(self.opener, start)
+        }
+    }
+
     /// Whether statements stand in this group.
     fn holds_statements(&self) -> bool {
-        matches!(self.opener, None | Some(BRACE))
+        self.declares || matches!(self.opener, None | Some(BRACE))
     }
 }
 
@@ -710,6 +767,7 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
                 group.first.get_or_insert(word);
                 if HEADS.contains(&word) {
                     group.head = Some(false);
+                    group.had_head = true;
                 }
                 if syntax == Syntax::Python && word == "lambda" {
                     group.lambdas += 1;
@@ -719,7 +777,7 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
             Raw::Literal(text) => out.push(Lexeme::Literal(text)),
             Raw::Scope => out.push(Lexeme::Scope),
             Raw::Generic(_) => {}
-            Raw::Symbol => out.push(Lexeme::Symbol),
+            Raw::Symbol | Raw::Prefix => out.push(Lexeme::Symbol),
             Raw::Question => {
                 group.conditionals += 1;
                 out.push(Lexeme::Symbol);
@@ -740,7 +798,7 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
                             .is_some_and(|first| PYTHON_BLOCKS.contains(&first))
                 {
                     out.push(Lexeme::Stop);
-                    *group = Statement::new(group.opener, len + 1);
+                    *group = group.next(len + 1);
                 } else {
                     let names = match out.last() {
                         Some(Lexeme::Word(name)) => vec![*name],
@@ -762,33 +820,62 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
                 out.push(Lexeme::Binder(names));
             }
             Raw::Opener(id) => {
-                if id == BRACE && group.head.take() == Some(true) {
+                // let Some(limit) = f() else { ... }
+                let otherwise = syntax == Syntax::Rust
+                    && group.first == Some("let")
+                    && !group.had_head
+                    && out.last() == Some(&Lexeme::Word("else"));
+                if id == BRACE && (group.head.take() == Some(true) || otherwise) {
                     out.push(Lexeme::Stop);
                 }
+                let declares = syntax == Syntax::Go
+                    && id == PAREN
+                    && matches!(out.last(), Some(Lexeme::Word("var" | "const")));
                 out.push(Lexeme::Opener(id));
-                let start = out.len();
-                groups.push(Statement::new(Some(id), start));
+                let mut inner = Statement::new(Some(id), out.len());
+                inner.declares = declares;
+                groups.push(inner);
             }
-            Raw::Closer(_) => {
+            Raw::Closer(id) => {
                 if groups.len() > 1 {
                     groups.pop();
                 }
                 out.push(Lexeme::Closer);
+                // public int PageSize { get; set; } has no other end.
+                let next = tokens[at + 1..].iter().find(|next| **next != Raw::Newline);
+                if matches!(syntax, Syntax::Csharp | Syntax::Java)
+                    && id == BRACE
+                    && matches!(next, Some(Raw::Word(_) | Raw::Prefix))
+                    && let Some(group) = groups.last_mut()
+                    && group.holds_statements()
+                {
+                    out.push(Lexeme::Stop);
+                    *group = group.next(out.len());
+                }
             }
             Raw::Comma => {
                 let holds = group.holds_statements();
                 out.push(Lexeme::Comma);
                 group.typed = None;
                 if !holds {
-                    *group = Statement::new(group.opener, len + 1);
+                    *group = group.next(len + 1);
                 }
             }
             Raw::Semicolon => {
                 out.push(Lexeme::Stop);
                 // Go's `if v := f(); v != ""` is still in the head.
                 let head = group.head;
-                *group = Statement::new(group.opener, len + 1);
+                *group = group.next(len + 1);
                 group.head = head;
+            }
+            // Outside brackets no line of Python ends in a comma, so the span
+            // starts inside a list.
+            Raw::Newline
+                if syntax == Syntax::Python
+                    && group.opener.is_none()
+                    && out.last() == Some(&Lexeme::Comma) =>
+            {
+                *group = group.next(len);
             }
             Raw::Newline => {
                 let counts = if syntax == Syntax::Python {
@@ -798,7 +885,7 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
                 };
                 if syntax.newline_ends() && counts && !continues(syntax, &out, &tokens[at + 1..]) {
                     out.push(Lexeme::Stop);
-                    *group = Statement::new(group.opener, len + 1);
+                    *group = group.next(len + 1);
                 }
             }
         }
@@ -819,17 +906,38 @@ fn continues(syntax: Syntax, before: &[Lexeme<'_>], after: &[Raw<'_>]) -> bool {
                 | Lexeme::Symbol
         )
     );
-    let leading = matches!(
-        after.iter().find(|token| **token != Raw::Newline),
-        Some(Raw::Scope | Raw::Question | Raw::Colon | Raw::Symbol)
-    );
-    // A decorator or a unary operator starts a line in these.
-    open || (leading && !matches!(syntax, Syntax::Python | Syntax::Go))
+    let next = after.iter().find(|token| **token != Raw::Newline);
+    open || match syntax {
+        // An operator at the start of a line is a unary one in these.
+        Syntax::Python | Syntax::Go => false,
+        Syntax::Ruby => next == Some(&Raw::Scope),
+        _ => matches!(
+            next,
+            Some(Raw::Scope | Raw::Question | Raw::Colon | Raw::Symbol)
+        ),
+    }
 }
 
 /// The names that an `=` or `:=` after `out` gives.
 fn targets<'a>(syntax: Syntax, group: &Statement<'a>, out: &[Lexeme<'a>]) -> Vec<&'a str> {
     let declaration = &out[group.start.min(out.len())..];
+    // var limit, err string = f()
+    if syntax == Syntax::Go
+        && let Some(mut rest) = match declaration {
+            [Lexeme::Word("var" | "const"), rest @ ..] => Some(rest),
+            rest => group.declares.then_some(rest),
+        }
+    {
+        let mut names = Vec::new();
+        while let [Lexeme::Word(name), after @ ..] = rest {
+            names.push(*name);
+            match after {
+                [Lexeme::Comma, after @ ..] => rest = after,
+                _ => break,
+            }
+        }
+        return names;
+    }
     match declaration {
         // Some(limit) = f(), Ok(mut limit) = f()
         [before @ .., Lexeme::Closer] if syntax == Syntax::Rust => {

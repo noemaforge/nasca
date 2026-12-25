@@ -510,7 +510,7 @@ it.** `limit := r.URL.Query().Get("max")` is evidence for a query parameter
 `max`, and not for `limit`. Nasca knows the usual lookups of Rust (axum), Go
 (net/http, chi, gorilla, Gin, Echo, Fiber), JavaScript and TypeScript (Express,
 NestJS), Python (FastAPI aliases, Flask, Django), Java and Kotlin (servlets,
-Spring, Ktor), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony) and Ruby (Rails):
+Spring, Ktor), Scala (Play), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony) and Ruby (Rails):
 
 - The key of such a lookup in the parameter's own location anchors.
 - A name that is bound to the result of such a lookup of another key does not. It
@@ -518,11 +518,15 @@ Spring, Ktor), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony) and Ruby (Rails):
   argument or index, as in `queryInt(r, "limit", 20)`.
 - Every other name, and every other language, keeps the rules above.
 
-Two correct spellings are refused, because they look like a renamed value. A
-fallback inside a conversion is one, as in
-`limit = int(limit or q.get("max"))`. The other is a parameter that shares its
-name with a handler or a route entry whose body reads a different key. Cite the
-line that reads the parameter itself.
+Some correct spellings are refused, because they look like a renamed value:
+
+- a fallback inside a conversion, as in `limit = int(limit or q.get("max"))`;
+- a key held in a constant with a fallback to another key, as in
+  `limit = params.get(LIMIT_KEY).or_else(|| params.get("max"))`;
+- a parameter that shares its name with a handler, a route entry or an object
+  whose body reads a different key.
+
+Cite the line that reads the parameter itself.
 
 For schema elements, the identifier is derived from the canonical pointer:
 the schema name for the declaration, each property name, and for array item
