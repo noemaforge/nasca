@@ -13,9 +13,22 @@ every table of forms.
 
 * A key that a form reads anchors the parameter.
 * A name that the code binds to the result of such a lookup does not, unless
-  some lookup reads that name too.
+  some lookup reads that name too, or the name is itself passed as a string, as
+  in `limit = queryInt(r, "limit", 0)` before a fallback to an older key.
 * Any other name is left to the older identifier rule. A typed extractor, a key
   held in a constant or a helper that the table does not know excludes nothing.
+
+What the lexer and the table owe the model:
+
+* A form on a variable, such as `q.Get("max")`, is in the table only for a
+  variable that the span binds to the request's record, as in
+  `q := r.URL.Query()`. On any receiver it would match every map and cache.
+* `binder` carries the names it binds: both of `limit, err := f()`, the inner
+  one of `Some(limit) = f()`, and the one before a type in `limit: T = f()`.
+* Destructuring is written out: `{ max: limit } = req.query` becomes
+  `limit = req.query.max`.
+* `stop` marks a line end that ends a statement, and the `:` of a block or a
+  case. A comparison, an arrow and the `:` of a conditional are `symbol`.
 -/
 
 namespace Nasca.ParamKey
@@ -28,9 +41,9 @@ inductive Token where
   | literal (text : Nat) (stem : Option Nat)
   /-- `.`, `?.`, `::` or `->`. -/
   | scope
-  /-- What gives a name to what follows it: `=`, `:=`, or the `:` of a label or
-  a type annotation. -/
-  | binder
+  /-- What gives `names` to what follows it: `=`, `:=`, or the `:` of a label or
+  a type annotation. The names were `word`s before it. -/
+  | binder (names : List Nat)
   /-- `(`, `[` or `{`, by id. -/
   | opener (id : Nat)
   /-- `)`, `]` or `}`. -/
@@ -100,9 +113,9 @@ def labelledKey (label : Nat) : (start : Bool) → (depth : Nat) → List Token 
   | _, depth + 1, .closer :: rest => labelledKey label false depth rest
   | _, depth, .opener _ :: rest => labelledKey label false (depth + 1) rest
   | _, 0, .comma :: rest => labelledKey label true 0 rest
-  | true, 0, .word name :: .binder :: .literal text stem :: rest =>
+  | true, 0, .word name :: .binder names :: .literal text stem :: rest =>
     if name = label && argumentEnds rest then some text
-    else labelledKey label false 0 (.binder :: .literal text stem :: rest)
+    else labelledKey label false 0 (.binder names :: .literal text stem :: rest)
   | _, depth, _ :: rest => labelledKey label false depth rest
 
 /-- The key after a form's opening, when it is written there as a whole literal
@@ -116,7 +129,8 @@ def readKey : Shape → List Token → Option Nat
   | .record, .opener 1 :: .literal text _ :: .closer :: _ => some text
   | _, _ => none
 
-/-- The words up to the end of the declaration, outside nested groups. -/
+/-- The words of the declaration, outside nested groups, up to its type or
+default. -/
 def declared : (depth : Nat) → List Token → List Nat
   | _, [] => []
   | depth, .opener _ :: rest => declared (depth + 1) rest
@@ -124,6 +138,7 @@ def declared : (depth : Nat) → List Token → List Nat
   | depth + 1, .closer :: rest => declared depth rest
   | 0, .comma :: _ => []
   | 0, .stop :: _ => []
+  | 0, .binder _ :: _ => []
   | 0, .word text :: rest => text :: declared 0 rest
   | depth, _ :: rest => declared depth rest
 
@@ -141,16 +156,21 @@ abbrev Scopes := List (List Nat)
 
 /-- The scopes after `token`. A comma or the end of a statement ends the
 bindings of its own group only: in `let limit = q.map(|v| { log(v); v.max })`
-the whole block is bound to `limit`. -/
+the whole block is bound to `limit`. A name whose own value comes first, as in
+`limit = limit or q.max`, keeps that value, so it is not bound. -/
 def step (scopes : Scopes) (token : Token) (rest : List Token) : Scopes :=
   match token, scopes, rest with
   | .opener _, _, _ => [] :: scopes
   | .closer, _ :: outer, _ => outer
   | .comma, _ :: outer, _ => [] :: outer
   | .stop, _ :: outer, _ => [] :: outer
-  | .word text, own :: outer, .binder :: _ => (text :: own) :: outer
-  | .word text, [], .binder :: _ => [[text]]
+  | .binder names, own :: outer, next => (fresh names next ++ own) :: outer
+  | .binder names, [], next => [fresh names next]
   | _, _, _ => scopes
+where
+  /-- The names whose own value does not come next. -/
+  fresh (names : List Nat) (next : List Token) : List Nat :=
+    names.filter fun name => next.head? != some (.word name)
 
 /-- The lookup that `form` finds at the start of `tokens`. -/
 def accessAt (form : Form) (scopes : Scopes) (tokens : List Token) : Option Access :=
@@ -177,12 +197,22 @@ def reads (name : Nat) (found : List Access) : Bool :=
 def holds (name : Nat) (found : List Access) : Bool :=
   found.any (·.bound.contains name)
 
+/-- Whether `name` is a whole string argument or index somewhere in the span.
+`started` says that an argument starts here. -/
+def passed (name : Nat) : (started : Bool) → List Token → Bool
+  | _, [] => false
+  | started, .literal text _ :: rest =>
+    (started && text == name && argumentEnds rest) || passed name false rest
+  | _, .opener _ :: rest => passed name true rest
+  | _, .comma :: rest => passed name true rest
+  | _, _ :: rest => passed name false rest
+
 /-- Whether the span anchors a parameter called `name` in `location`.
 `identifier` is the answer of the older rule. -/
 def anchors (forms : List Form) (location name : Nat) (identifier : Bool)
     (tokens : List Token) : Bool :=
   let found := accesses forms location [] tokens
-  reads name found || (identifier && !holds name found)
+  reads name found || (identifier && (!holds name found || passed name false tokens))
 
 /-! ## What is read -/
 
@@ -242,7 +272,7 @@ theorem labelledKey_spelled {label name : Nat} : ∀ {start : Bool} {depth : Nat
   fun_induction labelledKey label start depth tokens with
   | case1 => simp
   | case2 => simp
-  | case6 _ text stem rest =>
+  | case6 _ _ text stem rest =>
     intro hname
     exact ⟨.literal text stem, by simp, .inl (Option.some.inj hname)⟩
   | _ =>
@@ -289,6 +319,69 @@ theorem read_key_is_spelled {forms : List Form} {location name : Nat} {scopes : 
       rw [heq]
       exact List.mem_append_right _ (afterOpening_mem hrest token htoken)
 
+/-- The scopes after `before`, when `after` follows it. -/
+def walk (scopes : Scopes) : (before after : List Token) → Scopes
+  | [], _ => scopes
+  | token :: before, after => walk (step scopes token (before ++ after)) before after
+
+theorem accesses_suffix {forms : List Form} {location : Nat} {after : List Token}
+    {access : Access} : ∀ {before : List Token} {scopes : Scopes},
+      access ∈ accesses forms location (walk scopes before after) after →
+        access ∈ accesses forms location scopes (before ++ after) := by
+  intro before
+  induction before with
+  | nil => exact id
+  | cons token before ih =>
+    intro scopes h
+    simp only [List.cons_append, accesses, List.mem_append]
+    exact .inr (ih h)
+
+/-- No lookup is missed: wherever a form of the location opens and its key can be
+read, the lookup is found, with the names in scope there. -/
+theorem every_lookup_is_found {forms : List Form} {form : Form} {location key : Nat}
+    {scopes : Scopes} {before after rest : List Token} (hform : form ∈ forms)
+    (hloc : form.location = location) (hne : after ≠ [])
+    (hopen : afterOpening form.opening after = some rest)
+    (hread : readKey form.shape rest = some key) :
+    ⟨key, if form.annotates then declared 0 (afterGroup 0 rest)
+        else (walk scopes before after).flatten⟩ ∈
+      accesses forms location scopes (before ++ after) := by
+  apply accesses_suffix
+  cases after with
+  | nil => exact absurd rfl hne
+  | cons token after =>
+    simp only [accesses, List.mem_append, List.mem_filterMap, List.mem_filter, beq_iff_eq]
+    exact .inl ⟨form, ⟨hform, hloc⟩, by simp [accessAt, hopen, hread]⟩
+
+theorem walk_append {after : List Token} : ∀ {first second : List Token} {scopes : Scopes},
+    walk scopes (first ++ second) after =
+      walk (walk scopes first (second ++ after)) second after := by
+  intro first
+  induction first with
+  | nil => intro second scopes; rfl
+  | cons token first ih => intro second scopes; simp [walk, ih]
+
+/-- A name given to a lookup is bound to it, unless its own value comes first. -/
+theorem given_name_is_bound {forms : List Form} {form : Form} {location key name : Nat}
+    {scopes : Scopes} {before after rest : List Token} {names : List Nat}
+    (hform : form ∈ forms) (hloc : form.location = location)
+    (hbefore : form.annotates = false) (hne : after ≠ [])
+    (hopen : afterOpening form.opening after = some rest)
+    (hread : readKey form.shape rest = some key)
+    (hname : name ∈ names) (hfresh : after.head? ≠ some (.word name)) :
+    ∃ access ∈ accesses forms location scopes (before ++ .binder names :: after),
+      access.key = key ∧ name ∈ access.bound := by
+  have h := every_lookup_is_found (scopes := scopes) (before := before ++ [.binder names])
+    hform hloc hne hopen hread
+  simp only [hbefore, List.append_assoc, List.singleton_append] at h
+  refine ⟨_, h, rfl, ?_⟩
+  have hmem : name ∈ step.fresh names after := by
+    simp [step.fresh, hname, hfresh]
+  simp only [Bool.false_eq_true, ite_false, walk_append, walk, List.nil_append]
+  cases walk scopes before ([.binder names] ++ after) with
+  | nil => simp [step, hmem]
+  | cons own outer => simp [step, hmem]
+
 /-! ## What anchors -/
 
 /-- The whole rule. -/
@@ -297,42 +390,62 @@ theorem anchors_iff {forms : List Form} {location name : Nat} {identifier : Bool
     anchors forms location name identifier tokens = true ↔
       (∃ access ∈ accesses forms location [] tokens, access.key = name) ∨
         (identifier = true ∧
-          ∀ access ∈ accesses forms location [] tokens, name ∉ access.bound) := by
+          ((∀ access ∈ accesses forms location [] tokens, name ∉ access.bound) ∨
+            passed name false tokens = true)) := by
   simp only [anchors, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', reads_iff]
   rw [Bool.eq_false_iff, ne_eq, holds_iff]
   simp
 
 /-- The key that the code reads always anchors, whatever the variable is
 called. -/
-theorem read_key_anchors {forms : List Form} {location name : Nat} {identifier : Bool}
-    {tokens : List Token} {access : Access}
-    (hmem : access ∈ accesses forms location [] tokens) (hkey : access.key = name) :
-    anchors forms location name identifier tokens = true :=
-  anchors_iff.mpr (.inl ⟨access, hmem, hkey⟩)
+theorem read_key_anchors {forms : List Form} {form : Form} {location name : Nat}
+    {identifier : Bool} {before after rest : List Token} (hform : form ∈ forms)
+    (hloc : form.location = location) (hne : after ≠ [])
+    (hopen : afterOpening form.opening after = some rest)
+    (hread : readKey form.shape rest = some name) :
+    anchors forms location name identifier (before ++ after) = true :=
+  anchors_iff.mpr (.inl ⟨_, every_lookup_is_found hform hloc hne hopen hread, rfl⟩)
 
-/-- Issue #162: a name that holds the value of a lookup, when no lookup reads
-that name, is refused. -/
-theorem variable_name_refused {forms : List Form} {location name : Nat} {identifier : Bool}
-    {tokens : List Token} {access : Access}
-    (hmem : access ∈ accesses forms location [] tokens) (hbound : name ∈ access.bound)
-    (hread : ∀ access ∈ accesses forms location [] tokens, access.key ≠ name) :
-    anchors forms location name identifier tokens = false := by
+/-- Exactly what is newly refused: a name that the older rule accepts is refused
+when the span binds it to a lookup, no lookup reads it, and it is not passed as
+a string. -/
+theorem newly_refused_iff {forms : List Form} {location name : Nat} {tokens : List Token} :
+    anchors forms location name true tokens = false ↔
+      (∃ access ∈ accesses forms location [] tokens, name ∈ access.bound) ∧
+        (∀ access ∈ accesses forms location [] tokens, access.key ≠ name) ∧
+          passed name false tokens = false := by
   rw [Bool.eq_false_iff, ne_eq, anchors_iff]
-  rintro (⟨other, hother, hkey⟩ | ⟨_, h⟩)
-  · exact hread other hother hkey
-  · exact h access hmem hbound
+  simp only [true_and, not_or, not_exists, not_and, Classical.not_forall, Classical.not_not,
+    Bool.not_eq_true]
+  constructor
+  · rintro ⟨hread, ⟨access, hmem, hbound⟩, hpassed⟩
+    exact ⟨⟨access, hmem, hbound⟩, hread, hpassed⟩
+  · rintro ⟨⟨access, hmem, hbound⟩, hread, hpassed⟩
+    exact ⟨hread, ⟨access, hmem, hbound⟩, hpassed⟩
 
-/-- Nothing else is newly refused: when the older rule accepts a name and this
-one does not, the span binds that name to a lookup of another key. -/
-theorem newly_refused_holds_another_key {forms : List Form} {location name : Nat}
-    {tokens : List Token} (h : anchors forms location name true tokens = false) :
-    ∃ access ∈ accesses forms location [] tokens,
-      name ∈ access.bound ∧ access.key ≠ name := by
-  rw [Bool.eq_false_iff, ne_eq, anchors_iff, not_or] at h
-  obtain ⟨hread, hholds⟩ := h
-  simp only [true_and, Classical.not_forall, Classical.not_not] at hholds
-  obtain ⟨access, hmem, hbound⟩ := hholds
-  exact ⟨access, hmem, hbound, fun hkey => hread ⟨access, hmem, hkey⟩⟩
+/-- Issue #162: `name` is given to a lookup of another key. Unless the span also
+reads it or passes it as a string, it does not anchor. -/
+theorem variable_name_refused {forms : List Form} {form : Form} {location key name : Nat}
+    {identifier : Bool} {before after rest : List Token} {names : List Nat}
+    (hform : form ∈ forms) (hloc : form.location = location)
+    (hbefore : form.annotates = false) (hne : after ≠ [])
+    (hopen : afterOpening form.opening after = some rest)
+    (hkey : readKey form.shape rest = some key)
+    (hname : name ∈ names) (hfresh : after.head? ≠ some (.word name))
+    (hread : ∀ access ∈ accesses forms location [] (before ++ .binder names :: after),
+      access.key ≠ name)
+    (hpassed : passed name false (before ++ .binder names :: after) = false) :
+    anchors forms location name identifier (before ++ .binder names :: after) = false := by
+  cases identifier with
+  | true =>
+    obtain ⟨access, hmem, _, hbound⟩ := given_name_is_bound (scopes := []) (before := before)
+      hform hloc hbefore hne hopen hkey hname hfresh
+    exact newly_refused_iff.mpr ⟨⟨access, hmem, hbound⟩, hread, hpassed⟩
+  | false =>
+    rw [Bool.eq_false_iff, ne_eq, anchors_iff]
+    rintro (⟨access, hmem, h⟩ | ⟨h, _⟩)
+    · exact hread access hmem h
+    · cases h
 
 /-- Without a lookup in this location the older rule decides alone. -/
 theorem no_lookup_keeps_identifier_rule {forms : List Form} {location name : Nat}

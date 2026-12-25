@@ -18,7 +18,7 @@ def tokenJson : Token → Json
   | .word text => Json.mkObj [("word", toJson text)]
   | .literal text stem => Json.mkObj [("literal", toJson text), ("stem", toJson stem)]
   | .scope => toJson "scope"
-  | .binder => toJson "binder"
+  | .binder names => Json.mkObj [("binder", toJson names)]
   | .opener id => Json.mkObj [("opener", toJson id)]
   | .closer => toJson "closer"
   | .comma => toJson "comma"
@@ -57,10 +57,10 @@ def r : Token := .closer
 def forms : List Form := [
   -- .strip_prefix("max=")
   ⟨[.token .scope, .token (w 10), .token lp], .stem, 0, false⟩,
-  -- Query().Get("max"), and q.Get("max") on any one word
+  -- Query().Get("max"), and q.Get("max") for a variable q that holds the query
   ⟨[.token (w 11), .token lp, .token r, .token .scope, .token (w 12), .token lp],
     .argument, 0, false⟩,
-  ⟨[.anyWord, .token .scope, .token (w 12), .token lp], .argument, 0, false⟩,
+  ⟨[.token (w 21), .token .scope, .token (w 12), .token lp], .argument, 0, false⟩,
   -- args.max, args["max"], and args.get("max") from the same token
   ⟨[.token (w 13)], .record, 0, false⟩,
   ⟨[.token (w 13), .token .scope, .token (w 14), .token lp], .argument, 0, false⟩,
@@ -76,7 +76,13 @@ def forms : List Form := [
 ]
 
 /-- `let limit =`. -/
-def bind : List Token := [w 5, w 2, .binder]
+def bind : List Token := [w 5, w 2, .binder [2]]
+
+/-- A binder that names the word before it. -/
+def named (text : Nat) : List Token := [w text, .binder [text]]
+
+/-- `@RequestParam(`. -/
+def annotation : List Token := [.symbol, w 17, lp]
 
 def pieces : List (List Token) := [
   [],
@@ -93,6 +99,7 @@ def pieces : List (List Token) := [
   -- Query().Get("max"), Query().Get(KEY), q.Get("max").
   bind ++ [w 11, lp, r, .scope, w 12, lp, max, r],
   bind ++ [w 11, lp, r, .scope, w 12, lp, w 4, r],
+  bind ++ [w 21, .scope, w 12, lp, max, r],
   bind ++ [w 5, .scope, w 12, lp, max, r],
   -- queryInt(r, "limit", 20): a helper outside the table.
   bind ++ [w 5, lp, w 5, .comma, limit, .comma, w 5, r],
@@ -105,16 +112,25 @@ def pieces : List (List Token) := [
   bind ++ [w 13, .scope, w 14, lp, max, .comma, w 5, r],
   bind ++ [w 13, .scope, w 2],
   -- { limit: args.max, max: args.limit }.
-  [lc, w 2, .binder, w 13, .scope, w 1, .comma, w 1, .binder, w 13, .scope, w 2, r],
+  [lc] ++ named 2 ++ [w 13, .scope, w 1, .comma] ++ named 1 ++ [w 13, .scope, w 2, r],
   -- f(max: int = 1, limit: int = Query(5, alias="max")).
-  [w 5, lp, w 1, .binder, w 5, .binder, w 5, .comma, w 2, .binder, w 5, .binder, w 15, lp, w 5,
-    .comma, w 16, .binder, max, r, r],
+  [w 5, lp] ++ named 1 ++ [w 5, .binder [1], w 5, .comma] ++ named 2 ++ [w 5, .binder [2], w 15,
+    lp, w 5, .comma] ++ named 16 ++ [max, r, r],
   -- limit = Query(alias=KEY, title="max"), Query(f(alias="max")).
-  bind ++ [w 15, lp, w 16, .binder, w 4, .comma, w 5, .binder, max, r],
-  bind ++ [w 15, lp, w 5, lp, w 16, .binder, max, r, r],
+  bind ++ [w 15, lp] ++ named 16 ++ [w 4, .comma] ++ named 5 ++ [max, r],
+  bind ++ [w 15, lp, w 5, lp] ++ named 16 ++ [max, r, r],
   -- (@RequestParam("max") int limit, int max), (@RequestParam(name = "max") @Min(1) int limit).
   [lp, .symbol, w 17, lp, max, r, w 5, w 2, .comma, w 5, w 1, r],
-  [lp, .symbol, w 17, lp, w 18, .binder, max, .comma, w 5, r, .symbol, w 5, lp, w 1, r, w 5, w 2, r],
+  [lp] ++ annotation ++ named 18 ++ [max, .comma, w 5, r, .symbol, w 5, lp, w 1, r, w 5, w 2, r],
+  -- The same with more after the variable: another statement, the end of the
+  -- list, a type and default, a comma or a call inside an annotation.
+  annotation ++ [max, r, w 5, w 2, .stop, w 5, w 1],
+  [lp] ++ annotation ++ [limit, r, w 5, w 1, r, w 2],
+  annotation ++ [max, r] ++ named 2 ++ [w 5, .binder [2], w 1],
+  annotation ++ [max, r, .symbol, w 5, lp, w 5, .comma, w 5, r, w 5, w 2],
+  annotation ++ [max, .comma, w 5, lp, w 5, r, r, w 5, w 2],
+  -- @RequestParam("max", name = "limit") int x: two forms from one token.
+  annotation ++ [max, .comma] ++ named 18 ++ [limit, r, w 5],
   -- limit := URLParam(r, "max"), Header.Get("max"), Header.Get("limit").
   bind ++ [w 19, lp, w 5, .comma, max, r],
   bind ++ [w 20, .scope, w 12, lp, max, r],
@@ -122,7 +138,17 @@ def pieces : List (List Token) := [
   -- A typed extractor, a binding of its own, and the name in a string only.
   [w 11, lp, w 2, r],
   bind ++ [w 5, .stop, w 13, .scope, w 1],
-  [w 5, lp, limit, r]
+  [w 5, lp, limit, r],
+  -- limit = f(x, args.max), limit = f(x) or args.max.
+  bind ++ [w 5, lp, w 5, .comma, w 13, .scope, w 1, r],
+  bind ++ [w 5, lp, w 5, r, .symbol, w 13, .scope, w 1],
+  -- limit, err := f(args.max); limit = limit or args.max; limit = min(limit, args.max).
+  [w 2, .comma, w 5, .binder [2, 5], w 5, lp, w 13, .scope, w 1, r],
+  bind ++ [w 2, .symbol, w 13, .scope, w 1],
+  bind ++ [w 5, lp, w 2, .comma, w 13, .scope, w 1, r],
+  -- f("limit" + x, limit), "limit": limit.
+  [w 5, lp, limit, .symbol, w 5, .comma, w 2, r],
+  [lc, limit, .symbol, w 2, r]
 ]
 
 /-- The two pieces as separate statements, and in one group. -/
@@ -132,10 +158,10 @@ def spans : List (List Token) :=
 
 def runs : List (List Token) :=
   let first : List Token := [w 1, max, .literal 3 (some 1), .scope, lb, lp, r, .comma, w 16]
-  let more : List Token := [w 1, w 16, max, .comma, r, lb, lp, .binder]
+  let more : List Token := [w 1, w 16, max, .comma, r, lb, lp, .binder [1]]
   [[]] ++ first.map ([·]) ++ first.flatMap fun a => more.flatMap fun b =>
     [a, b] :: (more.map fun c => [a, b, c]) ++
-      [[a, b, max, r], [a, b, w 16, .binder, max, .comma]]
+      [[a, b, max, r], [a, b, w 16, .binder [16], max, .comma]]
 
 def vectors : Vectors := {
   model := "ParamKey"
@@ -168,14 +194,22 @@ def vectors : Vectors := {
 def says (name : Nat) (span : List Token) : Bool :=
   anchors forms 0 name (span.contains (.word name)) span
 
--- The code reads `max` into `limit`: strip_prefix, a block, Query().Get, q.Get,
--- args.max, args["max"], args.get("max", 5), alias="max", @RequestParam.
-example : ([1, 6, 7, 9, 11, 12, 16, 19, 22, 23].map fun i =>
-    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 10 (true, false) := by decide
--- A constant key, a helper, a record passed on whole, a typed extractor.
-example : ([4, 8, 10, 14, 27].map fun i => says 2 pieces[i]!) = List.replicate 5 true := by decide
--- A lookup beside a helper refuses neither name.
-example : says 1 (pieces[2]! ++ [.stop] ++ pieces[10]!) = true ∧
-    says 2 (pieces[2]! ++ [.stop] ++ pieces[10]!) = true := by decide
+-- The code reads `max` into `limit`: only `max` anchors.
+example : ([1, 6, 7, 9, 12, 13, 17, 20, 23, 24, 25, 27, 28, 29, 37, 38, 39, 41].map fun i =>
+    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 18 (true, false) := by decide
+-- No form reads a key, or the code reads `limit`: `limit` anchors as before.
+example : ([3, 4, 5, 8, 10, 11, 14, 15, 16, 18, 19, 21, 22, 40].map fun i =>
+    says 2 pieces[i]!) = List.replicate 14 true := by decide
+-- A helper beside a fallback to an older key: both names are read.
+def helper : List Token := bind ++ [w 5, lp, w 5, .comma, limit, .comma, w 5, r]
+def older : List Token := bind ++ [w 21, .scope, w 12, lp, max, r]
+example : says 2 older = false := by decide
+example : says 2 (helper ++ [.stop] ++ older) = true := by decide
+example : says 1 (helper ++ [.stop] ++ older) = true := by decide
+-- Only the fallback itself, `limit = limit or q.Get("max")`.
+example : says 2 (bind ++ [w 2, .symbol, w 21, .scope, w 12, lp, max, r]) = true := by decide
+-- `limit, err := atoi(q.Get("max"))`.
+example : says 2 ([w 2, .comma, w 5, .binder [2, 5], w 5, lp, w 21, .scope, w 12, lp, max, r, r])
+    = false := by decide
 
 end Nasca.Oracle.ParamKeyVectors
