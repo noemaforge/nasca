@@ -163,7 +163,9 @@ def pieces : List (List Token) := [
   [limit, .comma, w 5, .stop] ++ bind ++ [w 13, .scope, w 1],
   -- if Some(limit) = f(x) { n = args.max }: the body is not bound to limit.
   [w 5, w 5, lp, w 2, r, .binder [2], w 5, lp, w 5, r, .stop, lc] ++ named 5 ++
-    [w 13, .scope, w 1, r]
+    [w 13, .scope, w 1, r],
+  -- limit = x = args.max.
+  named 2 ++ named 5 ++ [w 13, .scope, w 1]
 ]
 
 /-- The two pieces as separate statements, and in one group. -/
@@ -210,8 +212,8 @@ def says (name : Nat) (span : List Token) : Bool :=
   anchors forms 0 name (span.contains (.word name)) span
 
 -- The code reads `max` into `limit`: only `max` anchors.
-example : ([1, 6, 7, 9, 12, 13, 17, 20, 23, 24, 25, 27, 28, 29, 37, 38, 39, 41, 45, 47, 48, 50].map fun i =>
-    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 22 (true, false) := by decide
+example : ([1, 6, 7, 9, 12, 13, 17, 20, 23, 24, 25, 27, 28, 29, 37, 38, 39, 41, 45, 47, 48, 50, 52].map fun i =>
+    (says 1 pieces[i]!, says 2 pieces[i]!)) = List.replicate 23 (true, false) := by decide
 -- No form reads a key, or the code reads `limit`: `limit` anchors as before.
 example : ([3, 4, 5, 8, 10, 11, 14, 15, 16, 18, 19, 21, 22, 40, 44, 46, 49,
       51].map fun i =>

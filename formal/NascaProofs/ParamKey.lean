@@ -41,24 +41,28 @@ Names:
 * The name stays a `word` before its `binder`, and `binder` carries it:
   `limit = ` is `word limit, binder [limit]`. A binder without a name before it,
   as after `"limit"`, `x[i]` or `)`, carries none.
-* In `limit: T = f()` both binders carry `limit`.
+* In `limit: T = f()` both binders carry `limit`. Otherwise each binder carries
+  the name just before it, as in `limit = page = f()`.
 * `limit, err := f()` binds both names, but only in Go's `:=` and in an
   assignment that is a whole statement, never among arguments, parameters or
   the entries of an object. `Some(limit) = f()` binds the inner name.
-* `||=`, `&&=`, `??=` and Python's `:=` are binders. `+=` and its kind,
-  comparisons, arrows and the `:` of a conditional are `symbol`.
+* Python's `:=` is a binder. `||=`, `&&=`, `??=`, `+=` and their kind keep the
+  old value, so they are `symbol`, as are comparisons, arrows and the `:` of a
+  conditional.
 * Destructuring of exactly a record is written out before anything else:
   `{ max: limit, page = 1, ...rest } = req.query` becomes
   `limit = req.query.max; page = req.query.page`. Defaults and the rest are
-  dropped. Any other destructuring, and a nested pattern, is left as it is.
+  dropped. Any other destructuring, and a nested pattern, is left as it is; so
+  is `const { query } = req`, which gives `query` no form.
 
 Statements:
 
-* `stop` marks `;`, and a line end that ends a statement in a language without
-  semicolons: not inside `(` or `[`, nor where the line continues.
+* `stop` marks `;`, and in Go, JavaScript, TypeScript, Python, Ruby, Kotlin and
+  Swift a line end that ends a statement: not when the innermost open group is
+  `(` or `[`, nor where the line continues.
 * `stop` also stands for the `:` of a block or a case, and before the `{` that
-  opens the body of an `if`, `while`, `for` or `switch`: the names of its head
-  are not bound to its body. A closure's body has none before it.
+  opens the body of an `if`, `while`, `for` or `switch` whose head has a binder:
+  the names of its head are not bound to its body. A closure's body has none before it.
 
 Ids:
 
