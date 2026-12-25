@@ -81,7 +81,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(292 in total), including all supporting lemmas, and
+(302 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -251,7 +251,10 @@ refusal.
 | `required_element_has_row` / `entry_has_row` | No required element and no sidecar entry is left out. |
 | `operation_pointer_in_source_map` | Every pointer in `operations.json` is a source-map row of that operation. |
 | `operations_share_no_pointer` | No element is listed for two operations. |
-| Supporting lemmas (`lookup_spec`, `sourceMap_eq_rows`) | Used above; all are audited. |
+| `path_parameter_in_force` / `own_parameter_wins` | `operations.json` lists every path-item parameter unless the operation overrides it. |
+| `effectiveSecurity_eq_none_iff` | `security` is null exactly when neither the operation nor the document states one. |
+| `operationKeys_nodup` | Operations with different routes get different keys, whatever their `operationId`s, so none is overwritten. |
+| Supporting lemmas (`lookup_spec`, `sourceMap_eq_rows`, `mem_effectiveParameters`, `filter_length_one_unique`, `operationKey_injective`, `route_determines_name`) | Used above; all are audited. |
 
 ### `ProbeReplay.lean` (`src/core/probe_replay.rs`)
 
@@ -263,7 +266,8 @@ refusal.
 | `classify_agreement_iff` | Agreement means that both runs observed the element and observed the same. |
 | `classify_one_side` | An element that one run did not observe is never an agreement or a mismatch. |
 | `classify_swap` | Swapping the two sides only swaps `original_only` and `port_only`. |
-| `mem_compare` / `observation_is_reported` | A row is the comparison of what the runs observed, and nothing observed is left out. |
+| `classify_unobserved_iff` / `unanswered_is_not_agreement` | A step that neither run got an answer for is `unobserved`, never an agreement. |
+| `mem_compare` / `attempt_is_reported` | A row is the comparison of what the runs observed, and nothing that either run tried is left out. |
 | Supporting lemmas (`selectOperation_spec`, `planProblemsFrom_mem`, `mem_observed`, `sameMembers_iff`) | Used above; all are audited. |
 
 ## Model boundaries

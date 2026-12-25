@@ -314,6 +314,91 @@ fn partial_and_unlike_runs_are_reported() {
     assert_eq!(report["warnings"], json!([]));
 }
 
+/// Probe `side` against a port where nothing listens.
+fn probe_dead(side: &'static str, dir: &TempDir, port: u16) -> PathBuf {
+    let repo = dir.path().join(format!("{side}-dead"));
+    drop(seed_workspace(side, &repo));
+    let plan = format!("base_url = \"http://127.0.0.1:{port}\"\n{STEPS}");
+    fs::write(repo.join("nasca.probe.toml"), plan).expect("plan");
+    nasca(&["--repo", text(&repo), "probe", "--json"]);
+    repo
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_not_an_agreement() {
+    let dir = tempdir().expect("tempdir");
+    // Two ports that were free a moment ago.
+    let sockets = [0, 0].map(|port| TcpListener::bind(("127.0.0.1", port)).expect("bind"));
+    let [first, second] = [0, 1].map(|at: usize| sockets[at].local_addr().unwrap().port());
+    drop(sockets);
+    let axum = probe_dead("axum", &dir, first);
+    let fastapi = probe_dead("fastapi", &dir, second);
+
+    let report = stdout_json(&compare(&axum, &fastapi), 0);
+    let counts = &report["summary"]["steps"];
+    assert_eq!(counts["agreement"], 0, "{report:#}");
+    assert!(counts["unobserved"].as_u64().unwrap() > 0, "{report:#}");
+    let list = row(&report, "steps", "step", "list");
+    assert_eq!(list["result"], "unobserved");
+    assert_eq!((&list["original"], &list["port"]), (&json!([]), &json!([])));
+    let warnings = report["warnings"].as_array().unwrap();
+    for side in ["original", "port"] {
+        assert!(
+            warnings.iter().any(|warning| {
+                let warning = warning.as_str().unwrap();
+                warning.starts_with(&format!("the {side}'s run")) && warning.contains("list")
+            }),
+            "{report:#}"
+        );
+    }
+    let human = nasca(&[
+        "port",
+        "compare-probes",
+        "--original",
+        text(&axum),
+        "--port",
+        text(&fastapi),
+    ]);
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("UNOBSERVED list"), "{human}");
+
+    // One dead side: only the other observed something.
+    let alive = probed("fastapi", &dir, STEPS);
+    let report = stdout_json(&compare(&axum, &alive), 0);
+    assert_eq!(
+        row(&report, "steps", "step", "list")["result"],
+        "port_only",
+        "{report:#}"
+    );
+    let report = stdout_json(&compare(&alive, &axum), 0);
+    assert_eq!(
+        row(&report, "steps", "step", "list")["result"],
+        "original_only"
+    );
+    assert_eq!(report["summary"]["steps"]["mismatch"], 0);
+    assert_eq!(report["summary"]["steps"]["agreement"], 0);
+}
+
+#[test]
+fn a_status_without_credentials_is_compared_only_when_both_have_it() {
+    let dir = tempdir().expect("tempdir");
+    let axum = probed("axum", &dir, STEPS);
+    let fastapi = dir.path().join("fastapi");
+    drop(seed_workspace("fastapi", &fastapi));
+    let plan = format!("base_url = \"{}\"\n{STEPS}", serve("fastapi"));
+    fs::write(fastapi.join("nasca.probe.toml"), plan).expect("plan");
+    stdout_json(&nasca(&["--repo", text(&fastapi), "probe", "--json"]), 0);
+    let report = stdout_json(&compare(&axum, &fastapi), 0);
+    assert_eq!(row(&report, "steps", "step", "read")["result"], "agreement");
+    assert!(
+        report["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("without credentials"),
+        "{report:#}"
+    );
+}
+
 #[test]
 fn unusable_workspaces_are_errors() {
     let dir = tempdir().expect("tempdir");

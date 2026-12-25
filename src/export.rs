@@ -20,7 +20,11 @@ use serde_json::Value;
 
 use crate::app::{App, AppError, EVIDENCE_FILENAME, OPENAPI_FILENAME};
 use crate::brief::operation_schema_closure;
-use crate::core::bundle::{Element, Entry, Row, gaps, operation_pointers, orphans, source_map};
+use crate::core::bundle::{
+    Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
+    operation_pointers, orphans, source_map,
+};
+use crate::core::fingerprint::resolve_local_ref;
 use crate::fingerprint::fingerprint;
 use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::pointer::{STATIC_FALLBACK_POINTER, route_pointer};
@@ -118,13 +122,15 @@ pub struct BundleOperation {
     pub pointers: Vec<String>,
     /// Component schemas the operation reaches, directly or through others.
     pub schemas: Vec<String>,
-    /// Parameters as the contract states them.
+    /// Parameters in force, as the contract states them: the operation's own,
+    /// then those of its path item that it does not override.
     pub parameters: Value,
     /// Request body, or null.
     pub request_body: Value,
     /// Responses by status.
     pub responses: Value,
-    /// Security requirements, or null when the contract states none.
+    /// Security requirements in force: the operation's own, or the document's.
+    /// Null when the contract states none.
     pub security: Value,
 }
 
@@ -137,7 +143,7 @@ pub struct OperationIndex {
     /// Bundle format version.
     pub format_version: String,
     /// Operations by `operationId`, or by `METHOD /path` when the id is
-    /// missing or not unique.
+    /// missing, not unique, or the `METHOD /path` of an operation.
     pub operations: BTreeMap<String, BundleOperation>,
 }
 
@@ -328,7 +334,7 @@ fn from_documents(
         .map(|operation| operation.pointer.as_str())
         .collect();
     let mut kinds = BTreeMap::new();
-    let elements: Vec<Element<String>> = contract_elements(&yaml)
+    let mut elements: Vec<Element<String>> = contract_elements(&yaml)
         .into_iter()
         .map(|element| {
             kinds.insert(element.pointer.clone(), element.kind);
@@ -339,6 +345,18 @@ fn from_documents(
             }
         })
         .collect();
+    // An operation behind a path-item `$ref` has no elements of its own, so
+    // it is missing evidence rather than left out.
+    for pointer in &owners {
+        if !kinds.contains_key(*pointer) {
+            kinds.insert((*pointer).to_owned(), "operation");
+            elements.push(Element {
+                pointer: (*pointer).to_owned(),
+                owner: Some((*pointer).to_owned()),
+                required: true,
+            });
+        }
+    }
     let entries: Vec<Entry<String, String, EvidenceCitation>> = sidecar
         .elements
         .into_iter()
@@ -399,6 +417,8 @@ struct ContractOperation<'a> {
     method: String,
     path: String,
     body: &'a Value,
+    /// Parameters shared by the operations of the path.
+    path_parameters: Option<&'a Value>,
 }
 
 /// Every operation, including the static fallback extension.
@@ -410,6 +430,7 @@ fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
         .into_iter()
         .flatten()
     {
+        let item = resolve_local_ref(contract, item, 0);
         for method in HTTP_METHODS {
             if let Some(body) = item.get(method) {
                 let method = method.to_ascii_uppercase();
@@ -418,6 +439,7 @@ fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
                     method,
                     path: path.clone(),
                     body,
+                    path_parameters: item.get("parameters"),
                 });
             }
         }
@@ -434,6 +456,7 @@ fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
             method: text("method", "GET"),
             path: text("path", "/*"),
             body,
+            path_parameters: None,
         });
     }
     operations
@@ -450,30 +473,62 @@ fn owner_of(pointer: &str, operations: &BTreeSet<&str>) -> Option<String> {
     }
 }
 
+/// The operation's parameters and those it inherits from its path item.
+/// References are kept as written, and resolved only to compare parameters.
+fn parameters_in_force(contract: &Value, operation: &ContractOperation<'_>) -> Value {
+    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
+    let key = |parameter: &Value| {
+        let resolved = resolve_local_ref(contract, parameter, 0);
+        let text = |name: &str| resolved.get(name).and_then(Value::as_str);
+        match (text("in"), text("name")) {
+            (Some(location), Some(name)) => (location.to_owned(), name.to_owned()),
+            // Not identifiable, so it overrides only an exact copy.
+            _ => (String::new(), parameter.to_string()),
+        }
+    };
+    Value::Array(effective_parameters(
+        &list(operation.body.get("parameters")),
+        &list(operation.path_parameters),
+        key,
+    ))
+}
+
+/// The security that applies to an operation, or null.
+fn security_in_force(contract: &Value, operation: &Value) -> Value {
+    let stated = |value: &Value| value.get("security").filter(|v| !v.is_null()).cloned();
+    effective_security(stated(operation), stated(contract)).unwrap_or(Value::Null)
+}
+
 fn index_operations(
     contract: &Value,
     operations: Vec<ContractOperation<'_>>,
     rows: &[Row<String, String, EvidenceCitation>],
 ) -> OperationIndex {
     let document = fingerprint(contract);
-    let mut id_uses: BTreeMap<&str, usize> = BTreeMap::new();
-    for operation in &operations {
-        if let Some(id) = operation.body.get("operationId").and_then(Value::as_str) {
-            *id_uses.entry(id).or_default() += 1;
-        }
+    let mut names: Vec<Name<String>> = operations
+        .iter()
+        .map(|operation| Name {
+            route: format!("{} {}", operation.method, operation.path),
+            id: operation
+                .body
+                .get("operationId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+        .collect();
+    // The static fallback comes last. Only its route can repeat another's.
+    if let Some((last, others)) = names.split_last_mut()
+        && others.iter().any(|name| name.route == last.route)
+    {
+        STATIC_FALLBACK_POINTER.clone_into(&mut last.route);
     }
+    let keys = operation_keys(&names);
     let part = |operation: &ContractOperation<'_>, key: &str| {
         operation.body.get(key).cloned().unwrap_or(Value::Null)
     };
     let mut index = BTreeMap::new();
-    for operation in operations {
+    for (operation, key) in operations.into_iter().zip(keys) {
         let route = format!("{} {}", operation.method, operation.path);
-        let key = operation
-            .body
-            .get("operationId")
-            .and_then(Value::as_str)
-            .filter(|id| id_uses[id] == 1)
-            .map_or_else(|| route.clone(), str::to_owned);
         let schemas = document
             .operation(&operation.method, &operation.path)
             .map(|shape| operation_schema_closure(&document, shape))
@@ -484,18 +539,14 @@ fn index_operations(
                 task_id: format!("route:{route}"),
                 pointers: operation_pointers(&operation.pointer, rows),
                 schemas: schemas.into_iter().collect(),
-                parameters: operation
-                    .body
-                    .get("parameters")
-                    .cloned()
-                    .unwrap_or_else(|| Value::Array(Vec::new())),
+                parameters: parameters_in_force(contract, &operation),
                 request_body: part(&operation, "requestBody"),
                 responses: operation
                     .body
                     .get("responses")
                     .cloned()
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
-                security: part(&operation, "security"),
+                security: security_in_force(contract, operation.body),
                 method: operation.method,
                 path: operation.path,
             },
@@ -544,6 +595,10 @@ impl Bundle {
              3. Look up each of its `pointers` in `source-map.json` to find the lines of the\n\
              \x20  original source, at the source commit, that state it.\n\
              4. Look up `/components/schemas/<name>` for each of its `schemas`.\n\
+             \n\
+             `parameters` and `security` are what applies to the operation. They include\n\
+             what the contract states for the whole path or document. That has no evidence\n\
+             of its own, so no pointer refers to it.\n\
              \n\
              Pointers follow RFC 6901, except that an operation is one token:\n\
              `/paths/GET ~1users~1{{id}}`.\n\

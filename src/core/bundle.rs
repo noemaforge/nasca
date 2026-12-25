@@ -112,3 +112,53 @@ pub fn operation_pointers<P: PartialEq + Clone, G, C>(
         .map(|row| row.pointer.clone())
         .collect()
 }
+
+/// The parameters in force for an operation: its own, then those of its path
+/// that it does not override. `key` identifies a parameter.
+#[must_use]
+pub fn effective_parameters<T: Clone, K: Ord>(
+    operation: &[T],
+    path: &[T],
+    key: impl Fn(&T) -> K,
+) -> Vec<T> {
+    let own: BTreeSet<K> = operation.iter().map(&key).collect();
+    let inherited = path
+        .iter()
+        .filter(|parameter| !own.contains(&key(parameter)));
+    operation.iter().chain(inherited).cloned().collect()
+}
+
+/// The security in force for an operation: its own, `[]` included, or else the
+/// document's.
+#[must_use]
+pub fn effective_security<T>(operation: Option<T>, document: Option<T>) -> Option<T> {
+    operation.or(document)
+}
+
+/// What names an operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name<P> {
+    /// `METHOD /path`, unique among operations.
+    pub route: P,
+    /// `operationId`.
+    pub id: Option<P>,
+}
+
+/// The key of each operation in `operations.json`: its id when no other
+/// operation has the same id or is called that, and its route otherwise. No two
+/// operations share a key.
+#[must_use]
+pub fn operation_keys<P: Ord + Clone>(names: &[Name<P>]) -> Vec<P> {
+    let routes: BTreeSet<&P> = names.iter().map(|name| &name.route).collect();
+    let mut uses: BTreeMap<&P, usize> = BTreeMap::new();
+    for id in names.iter().filter_map(|name| name.id.as_ref()) {
+        *uses.entry(id).or_default() += 1;
+    }
+    names
+        .iter()
+        .map(|name| match &name.id {
+            Some(id) if uses[id] == 1 && !routes.contains(id) => id.clone(),
+            _ => name.route.clone(),
+        })
+        .collect()
+}

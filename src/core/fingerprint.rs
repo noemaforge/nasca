@@ -1019,7 +1019,11 @@ const KNOWN_SCHEMA_KEYWORDS: &[&str] = &[
     "$comment",
 ];
 
-fn resolve_local_ref<'a>(contract: &'a Value, value: &'a Value, depth: usize) -> &'a Value {
+pub(crate) fn resolve_local_ref<'a>(
+    contract: &'a Value,
+    value: &'a Value,
+    depth: usize,
+) -> &'a Value {
     if depth > 8 {
         return value;
     }

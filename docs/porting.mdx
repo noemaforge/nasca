@@ -205,6 +205,8 @@ probes do not show that a port is correct:
 - A generated plan covers part of the contract. It comments out steps that change
   state and steps whose path parameter no earlier step supplies. The `operations`
   section lists what was not reached.
+- A step that got no response observes nothing. It is reported on the
+  side that answered, or as `unobserved`, and a warning names it.
 - Only the statuses that the plan provoked were observed. Error paths need steps
   of their own.
 - Element rows compare JSON types, not values. An optional field that one side left

@@ -390,12 +390,12 @@ The Rust mirrors are covered by matching unit tests - for example
 [`resolved_refs_closed_no_dangling_pointers`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L898),
 and
 [`trust_isolation_gate_always_pending_and_evidence_never_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/discovery.rs#L889)
-- and by the committed differential oracle: 14 models, 76 function entries and
-11,014 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
+- and by the committed differential oracle: 14 models, 79 function entries and
+11,196 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
 formal_oracle`
-([`oracle_files_contain_all_76_function_entries_and_11014_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L2892)).
+([`oracle_files_contain_all_79_function_entries_and_11196_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L2961)).
 `check-model-drift.py` additionally fingerprints the modelled Rust, and the
-axiom audit covers all 292 public theorems with only Lean's standard axioms.
+axiom audit covers all 302 public theorems with only Lean's standard axioms.
 
 **What Lean does not prove** is everything outside those finite rules: HTTP
 execution, URL joining, framework and source parsing, citation mechanics

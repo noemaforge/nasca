@@ -191,7 +191,7 @@
         },
         "operations": {
           "type": "object",
-          "description": "Keyed by operationId, or by `METHOD /path` when the id is missing or not unique.",
+          "description": "Keyed by operationId, or by `METHOD /path` when the id is missing, not unique, or the `METHOD /path` of an operation. A static fallback whose `METHOD /path` belongs to another operation is keyed by its pointer.",
           "additionalProperties": {
             "$ref": "#/$defs/operation"
           }
@@ -242,7 +242,8 @@
           "description": "Component schemas the operation reaches, directly or through others, sorted."
         },
         "parameters": {
-          "type": "array"
+          "type": "array",
+          "description": "Parameters in force: the operation's own, then those of its path item that it does not override with the same `in` and `name`. Inherited parameters have no evidence of their own, so `pointers` lists none for them."
         },
         "request_body": {
           "type": [
@@ -258,7 +259,7 @@
             "array",
             "null"
           ],
-          "description": "null when the contract states no requirement."
+          "description": "Requirements in force: the operation's own, `[]` included, or else the document's. null when the contract states no requirement."
         }
       }
     }

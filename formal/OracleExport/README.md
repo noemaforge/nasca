@@ -134,7 +134,9 @@ T2.7 decoder must map:
   later arguments, before a call, and after the path of a call on a value; each
   under both rules).
 - **Bundle**: `gaps`, `orphans`, `sourceMap`, `operationPointers` (every pairing
-  of 9 element lists and 11 entry lists).
+  of 9 element lists and 11 entry lists), `effectiveParameters`,
+  `effectiveSecurity`, and `operationKeys` (up to three operations whose ids are
+  missing, unique, shared or equal to a route).
 - **ProbeReplay**: `planProblems` (every plan of up to two of 10 steps against 4
   contracts), `classify` (every pairing of 7 observation lists), `compare`
-  (every pairing of 8 runs).
+  (every pairing of 11 runs, some with attempts that got no answer).

@@ -360,9 +360,9 @@ pub struct StepComparison {
     pub path: String,
     /// How the responses compare.
     pub result: Agreement,
-    /// What the original answered.
+    /// What the original answered. Empty when it did not.
     pub original: Vec<String>,
-    /// What the port answered.
+    /// What the port answered. Empty when it did not.
     pub port: Vec<String>,
 }
 
@@ -419,6 +419,8 @@ pub struct ResultCounts {
     pub original_only: usize,
     /// Observed on the port only.
     pub port_only: usize,
+    /// Tried, but observed on neither side.
+    pub unobserved: usize,
 }
 
 impl ResultCounts {
@@ -430,6 +432,7 @@ impl ResultCounts {
                 Agreement::Mismatch => &mut counts.mismatch,
                 Agreement::OriginalOnly => &mut counts.original_only,
                 Agreement::PortOnly => &mut counts.port_only,
+                Agreement::Unobserved => &mut counts.unobserved,
             } += 1;
         }
         counts
@@ -576,7 +579,10 @@ fn load_side(repo: &Path, label: &str) -> Result<Side, PortProbeError> {
 type Details<K> = BTreeMap<K, BTreeSet<String>>;
 
 impl Side {
-    fn step_details(&self) -> Details<(String, String, String)> {
+    /// The answers of each step; none when the server did not respond.
+    /// `one_sided` are the steps whose answer without credentials the other
+    /// run does not have.
+    fn step_details(&self, one_sided: &BTreeSet<&str>) -> Details<(String, String, String)> {
         let mut details = Details::new();
         for step in &self.steps {
             let key = (
@@ -585,15 +591,35 @@ impl Side {
                 step.path_template.clone(),
             );
             let seen: &mut BTreeSet<String> = details.entry(key).or_default();
-            seen.insert(match step.status {
-                Some(status) => status.to_string(),
-                None => "no response".to_owned(),
-            });
-            if let Some(status) = step.unauthenticated_status {
+            let Some(status) = step.status else {
+                continue;
+            };
+            seen.insert(status.to_string());
+            if let Some(status) = step.unauthenticated_status
+                && !one_sided.contains(step.name.as_str())
+            {
                 seen.insert(format!("{status} without credentials"));
             }
         }
         details
+    }
+
+    fn unanswered(&self) -> Vec<&str> {
+        self.steps
+            .iter()
+            .filter(|step| step.status.is_none())
+            .map(|step| step.name.as_str())
+            .collect()
+    }
+
+    /// Steps that got a response, and whether a request without credentials
+    /// did too.
+    fn answered(&self) -> BTreeMap<&str, bool> {
+        self.steps
+            .iter()
+            .filter(|step| step.status.is_some())
+            .map(|step| (step.name.as_str(), step.unauthenticated_status.is_some()))
+            .collect()
     }
 
     fn element_details(&self) -> Details<(String, String)> {
@@ -662,7 +688,47 @@ fn join(original: Side, port: Side) -> ProbeComparison {
     let list = |details: Option<&BTreeSet<String>>| -> Vec<String> {
         details.into_iter().flatten().cloned().collect()
     };
-    let (a, b) = (original.step_details(), port.step_details());
+    let (a, b) = (original.answered(), port.answered());
+    let one_sided: BTreeSet<&str> = a
+        .iter()
+        .filter(|(name, without)| b.get(*name).is_some_and(|other| other != *without))
+        .map(|(name, _)| *name)
+        .collect();
+    let mut warnings = Vec::new();
+    if original.plan() != port.plan() {
+        warnings.push(
+            "the two runs did not use the same plan steps; compare runs of one plan".to_owned(),
+        );
+    }
+    if original.info.base_url == port.info.base_url {
+        warnings.push(format!(
+            "both runs probed {}; check that each run reached its own server",
+            original.info.base_url
+        ));
+    }
+    for (label, side) in [("original", &original), ("port", &port)] {
+        let unanswered = side.unanswered();
+        if !unanswered.is_empty() {
+            warnings.push(format!(
+                "the {label}'s run against {} got no response for {} of {} step(s): {}; nothing \
+                 was observed there",
+                side.info.base_url,
+                unanswered.len(),
+                side.steps.len(),
+                unanswered.join(", ")
+            ));
+        }
+    }
+    if !one_sided.is_empty() {
+        warnings.push(format!(
+            "only one run has an answer without credentials for {}; that answer is not compared",
+            one_sided.iter().copied().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let (a, b) = (
+        original.step_details(&one_sided),
+        port.step_details(&one_sided),
+    );
     let steps: Vec<StepComparison> = compare(&a, &b)
         .into_iter()
         .map(|(key, result)| StepComparison {
@@ -699,18 +765,6 @@ fn join(original: Side, port: Side) -> ProbeComparison {
         })
         .collect();
 
-    let mut warnings = Vec::new();
-    if original.plan() != port.plan() {
-        warnings.push(
-            "the two runs did not use the same plan steps; compare runs of one plan".to_owned(),
-        );
-    }
-    if original.info.base_url == port.info.base_url {
-        warnings.push(format!(
-            "both runs probed {}; check that each run reached its own server",
-            original.info.base_url
-        ));
-    }
     ProbeComparison {
         advisory: true,
         summary: ComparisonSummary {
@@ -774,8 +828,15 @@ impl ProbeComparison {
         }
         let mut section = |title: &str, counts: &ResultCounts, rows: Vec<String>| {
             out.push_str(&format!(
-                "{title}: {} agree, {} differ, {} on the original only, {} on the port only\n",
-                counts.agreement, counts.mismatch, counts.original_only, counts.port_only
+                "{title}: {} agree, {} differ, {} on the original only, {} on the port only{}\n",
+                counts.agreement,
+                counts.mismatch,
+                counts.original_only,
+                counts.port_only,
+                match counts.unobserved {
+                    0 => String::new(),
+                    unobserved => format!(", {unobserved} on neither"),
+                }
             ));
             for row in rows {
                 out.push_str(&row);
@@ -837,6 +898,7 @@ fn render_difference(
         Agreement::Mismatch => "MISMATCH",
         Agreement::OriginalOnly => "ORIGINAL-ONLY",
         Agreement::PortOnly => "PORT-ONLY",
+        Agreement::Unobserved => "UNOBSERVED",
     };
     let side = |seen: &[String]| {
         if seen.is_empty() {

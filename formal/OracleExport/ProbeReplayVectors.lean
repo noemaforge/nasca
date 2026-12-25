@@ -4,7 +4,7 @@
 Plans of zero, one and two steps against four contracts, covering identical and
 parameter paths, a competing literal path, another method, statuses by code,
 class and default, undeclared parameters and bodies; and every pairing of the
-runs below.
+runs below, which include attempts without an answer.
 -/
 import NascaProofs.ProbeReplay
 import OracleExport.Gen
@@ -44,10 +44,7 @@ def agreementJson : Agreement → Json
   | .mismatch => toJson "mismatch"
   | .originalOnly => toJson "original_only"
   | .portOnly => toJson "port_only"
-
-def optionAgreementJson : Option Agreement → Json
-  | none => Json.null
-  | some value => agreementJson value
+  | .unobserved => toJson "unobserved"
 
 def list : Operation := ⟨1, [.literal 1], [5], [200], [], false, false⟩
 def create : Operation := ⟨2, [.literal 1], [], [201], [4], false, true⟩
@@ -73,16 +70,21 @@ def plans : List (List Step) :=
   [[]] ++ steps.map ([·]) ++ steps.flatMap fun a => steps.map fun b => [a, b]
 
 def runs : List Run := [
-  [], [(1, 1)], [(1, 2)], [(2, 1)], [(1, 1), (1, 2)], [(1, 2), (1, 1), (1, 1)],
-  [(1, 1), (2, 2), (3, 3)], [(3, 3), (2, 1)]
+  [], [(1, some 1)], [(1, some 2)], [(2, some 1)], [(1, some 1), (1, some 2)],
+  [(1, some 2), (1, some 1), (1, some 1)], [(1, some 1), (2, some 2), (3, some 3)],
+  [(3, some 3), (2, some 1)], [(1, none)], [(1, none), (1, some 1)],
+  [(1, none), (2, some 1), (3, none)]
 ]
+
+def pairJson : Nat × Option Nat → Json
+  | (key, seen) => arr [toJson key, match seen with | none => Json.null | some value => toJson value]
 
 def seen : List (List Nat) := [[], [1], [2], [1, 2], [2, 1], [1, 1], [1, 2, 3]]
 
 def vectors : Vectors := {
   model := "ProbeReplay"
   leanFile := "formal/NascaProofs/ProbeReplay.lean"
-  notes := ["A path segment is null for a variable or parameter and a natural number for a literal. Runs are [element, observation] pairs. Compared rows are listed in ascending element order; the model keeps first-seen order, which the Rust does not promise."]
+  notes := ["A path segment is null for a variable or parameter and a natural number for a literal. Runs are [element, observation] pairs; a null observation is an attempt without an answer. Compared rows are listed in ascending element order; the model keeps first-seen order, which the Rust does not promise."]
   fns := [
     { lean := "planProblems", rust := "plan_problems",
       cases := contracts.flatMap fun operations => plans.map fun plan =>
@@ -92,12 +94,12 @@ def vectors : Vectors := {
     { lean := "classify", rust := "classify",
       cases := seen.flatMap fun original => seen.map fun port =>
         case (Json.mkObj [("original", toJson original), ("port", toJson port)])
-          (optionAgreementJson (classify original port)) },
+          (agreementJson (classify original port)) },
     { lean := "compare", rust := "compare",
       cases := runs.flatMap fun original => runs.map fun port =>
         case (Json.mkObj [
-            ("original", arr (original.map fun (a, b) => toJson [a, b])),
-            ("port", arr (port.map fun (a, b) => toJson [a, b]))])
+            ("original", arr (original.map pairJson)),
+            ("port", arr (port.map pairJson))])
           (arr ([1, 2, 3].filterMap fun key =>
             ((compare original port).find? (·.1 == key)).map fun (_, result) =>
               Json.mkObj [("element", toJson key), ("result", agreementJson result)])) }

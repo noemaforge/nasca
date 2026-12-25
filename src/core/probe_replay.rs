@@ -156,21 +156,24 @@ pub enum Agreement {
     OriginalOnly,
     /// Only the port's run observed it.
     PortOnly,
+    /// Both runs tried, and neither observed anything.
+    Unobserved,
 }
 
 /// Compare what two runs observed at one element.
 #[must_use]
-pub fn classify<D: Ord>(original: &BTreeSet<D>, port: &BTreeSet<D>) -> Option<Agreement> {
+pub fn classify<D: Ord>(original: &BTreeSet<D>, port: &BTreeSet<D>) -> Agreement {
     match (original.is_empty(), port.is_empty()) {
-        (true, true) => None,
-        (false, true) => Some(Agreement::OriginalOnly),
-        (true, false) => Some(Agreement::PortOnly),
-        (false, false) if original == port => Some(Agreement::Agreement),
-        (false, false) => Some(Agreement::Mismatch),
+        (true, true) => Agreement::Unobserved,
+        (false, true) => Agreement::OriginalOnly,
+        (true, false) => Agreement::PortOnly,
+        (false, false) if original == port => Agreement::Agreement,
+        (false, false) => Agreement::Mismatch,
     }
 }
 
-/// Every element either run observed, compared.
+/// Every element either run tried to observe, compared. A key with an empty
+/// set is an attempt without an answer.
 #[must_use]
 pub fn compare<K: Ord + Clone, D: Ord>(
     original: &BTreeMap<K, BTreeSet<D>>,
@@ -180,12 +183,12 @@ pub fn compare<K: Ord + Clone, D: Ord>(
     original
         .keys()
         .chain(port.keys())
-        .filter_map(|key| {
+        .map(|key| {
             let result = classify(
                 original.get(key).unwrap_or(&nothing),
                 port.get(key).unwrap_or(&nothing),
-            )?;
-            Some((key.clone(), result))
+            );
+            (key.clone(), result)
         })
         .collect()
 }

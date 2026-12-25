@@ -310,6 +310,14 @@ import NascaProofs.ProbeReplay
 #print axioms Nasca.Bundle.entry_has_row
 #print axioms Nasca.Bundle.operation_pointer_in_source_map
 #print axioms Nasca.Bundle.operations_share_no_pointer
+#print axioms Nasca.Bundle.mem_effectiveParameters
+#print axioms Nasca.Bundle.path_parameter_in_force
+#print axioms Nasca.Bundle.own_parameter_wins
+#print axioms Nasca.Bundle.effectiveSecurity_eq_none_iff
+#print axioms Nasca.Bundle.filter_length_one_unique
+#print axioms Nasca.Bundle.operationKey_injective
+#print axioms Nasca.Bundle.route_determines_name
+#print axioms Nasca.Bundle.operationKeys_nodup
 #print axioms Nasca.ProbeReplay.selectOperation_spec
 #print axioms Nasca.ProbeReplay.identical_path_wins
 #print axioms Nasca.ProbeReplay.stepProblems_eq_nil_iff
@@ -320,6 +328,8 @@ import NascaProofs.ProbeReplay
 #print axioms Nasca.ProbeReplay.sameMembers_iff
 #print axioms Nasca.ProbeReplay.classify_agreement_iff
 #print axioms Nasca.ProbeReplay.classify_one_side
+#print axioms Nasca.ProbeReplay.classify_unobserved_iff
 #print axioms Nasca.ProbeReplay.classify_swap
 #print axioms Nasca.ProbeReplay.mem_compare
-#print axioms Nasca.ProbeReplay.observation_is_reported
+#print axioms Nasca.ProbeReplay.attempt_is_reported
+#print axioms Nasca.ProbeReplay.unanswered_is_not_agreement

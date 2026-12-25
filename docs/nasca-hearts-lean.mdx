@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 292
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 302
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -79,7 +79,7 @@ Repository layout:
 | `formal/NascaProofs/RouteAnchor.lean` | Which token spans declare a route in files without an adapter. Mirrors `src/core/route_anchor.rs`. |
 | `formal/NascaProofs/Bundle.lean` | What an exported contract bundle may claim. Mirrors `src/core/bundle.rs`. |
 | `formal/NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare. Mirrors `src/core/probe_replay.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (292 in total). |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (302 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -108,7 +108,7 @@ from a repository checkout.
 | `RouteAnchor.lean` | `src/core/route_anchor.rs` | `Token`, `pathArgument`, `methodArgument`, `anchorMatches` | `Nasca.RouteAnchor.anchor_needs_path`, `Nasca.RouteAnchor.anchor_needs_method`, `Nasca.RouteAnchor.other_method_head_never_matches`, `Nasca.RouteAnchor.bound_call_needs_declaration` |
 | `Bundle.lean` | `src/core/bundle.rs` | `gaps`, `orphans`, `sourceMap`, `operationPointers` | `Nasca.Bundle.sourceMap_isSome_iff`, `Nasca.Bundle.row_comes_from_evidence`, `Nasca.Bundle.operations_share_no_pointer` |
 | `ProbeReplay.lean` | `src/core/probe_replay.rs` | `planProblems`, `classify`, `compare` | `Nasca.ProbeReplay.planProblems_eq_nil_iff`, `Nasca.ProbeReplay.classify_agreement_iff`, `Nasca.ProbeReplay.observation_is_reported` |
-| `Audit.lean` | none (the axiom audit) | 292 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Audit.lean` | none (the axiom audit) | 302 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 

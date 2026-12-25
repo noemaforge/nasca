@@ -14,7 +14,10 @@ mod tests {
     use crate::core::brief::{
         acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
     };
-    use crate::core::bundle::{Element, Entry, Row, gaps, operation_pointers, orphans, source_map};
+    use crate::core::bundle::{
+        Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
+        operation_pointers, orphans, source_map,
+    };
     use crate::core::citation::{
         CitationFacts, DropReason, ProposedElement, SourceKind, VerifyResult, batch_counts,
         filter_batch, verify_element,
@@ -133,8 +136,12 @@ mod tests {
     fn parse_run(value: &Value) -> BTreeMap<u64, BTreeSet<u64>> {
         let mut run: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for pair in expect_array(value, "ProbeReplay run") {
-            let pair = parse_u64s(pair);
-            run.entry(pair[0]).or_default().insert(pair[1]);
+            let pair = expect_array(pair, "ProbeReplay pair");
+            let key = expect_u64(&pair[0], "ProbeReplay element");
+            // A null observation is an attempt without an answer.
+            run.entry(key)
+                .or_default()
+                .extend(parse_nullable_u64(&pair[1], "ProbeReplay observation"));
         }
         run
     }
@@ -2673,6 +2680,60 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                ("Bundle", "effective_parameters") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "effectiveParameters input");
+                        ["operation", "path"].map(|side| {
+                            parse_parameters(get(object, side, "effectiveParameters input"))
+                        })
+                    },
+                    |[operation, path]| effective_parameters(&operation, &path, |(key, _)| *key),
+                    parse_parameters,
+                    |parameters| {
+                        parameters
+                            .iter()
+                            .map(|(key, value)| json!({"key": key, "value": value}))
+                            .collect()
+                    },
+                ),
+                ("Bundle", "effective_security") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "effectiveSecurity input");
+                        ["operation", "document"].map(|side| {
+                            parse_opt_nat(
+                                get(object, side, "effectiveSecurity input"),
+                                "effectiveSecurity input",
+                            )
+                        })
+                    },
+                    |[operation, document]| effective_security(operation, document),
+                    |value| parse_opt_nat(value, "effectiveSecurity output"),
+                    |value| json!(value),
+                ),
+                ("Bundle", "operation_keys") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        parse_vec(value, "operationKeys input", |value| {
+                            let object = expect_object(value, "Name");
+                            Name {
+                                route: expect_u64(get(object, "route", "Name"), "Name.route"),
+                                id: parse_opt_nat(get(object, "id", "Name"), "Name.id"),
+                            }
+                        })
+                    },
+                    |names| operation_keys(&names),
+                    parse_u64s,
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -2685,6 +2746,14 @@ mod tests {
             total_cases += count;
         }
         (functions.len(), total_cases)
+    }
+
+    fn parse_parameters(value: &Value) -> Vec<(u64, u64)> {
+        parse_vec(value, "parameters", |value| {
+            let object = expect_object(value, "Parameter");
+            let field = |name| expect_u64(get(object, name, "Parameter"), name);
+            (field("key"), field("value"))
+        })
     }
 
     const FAMILIES: [(&str, Family); 26] = [
@@ -2879,17 +2948,17 @@ mod tests {
     #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
-        assert_eq!((functions, cases), (4, 594));
+        assert_eq!((functions, cases), (7, 719));
     }
 
     #[test]
     fn replays_probe_replay_oracle_vectors() {
         let (functions, cases) = replay_model("ProbeReplay", PROBE_REPLAY_JSON);
-        assert_eq!((functions, cases), (3, 557));
+        assert_eq!((functions, cases), (3, 614));
     }
 
     #[test]
-    fn oracle_files_contain_all_76_function_entries_and_11014_cases() {
+    fn oracle_files_contain_all_79_function_entries_and_11196_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2903,8 +2972,8 @@ mod tests {
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 2187),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 3554),
-            ("Bundle", BUNDLE_JSON, 4, 594),
-            ("ProbeReplay", PROBE_REPLAY_JSON, 3, 557),
+            ("Bundle", BUNDLE_JSON, 7, 719),
+            ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2918,7 +2987,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 76);
-        assert_eq!(total_cases, 11014);
+        assert_eq!(total_functions, 79);
+        assert_eq!(total_cases, 11196);
     }
 }

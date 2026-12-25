@@ -3,8 +3,9 @@
 
 Models `src/core/bundle.rs` (issue #136). `nasca export` turns a contract and
 its evidence sidecar into a source map and an operation index. Pointers,
-operations, grades and citations are opaque `Nat`s; walking the OpenAPI
-document, reading files and writing the bundle stay in Rust.
+operations, grades, citations, parameters and operation names are opaque
+`Nat`s; walking the OpenAPI document, resolving references, reading files and
+writing the bundle stay in Rust.
 -/
 
 namespace Nasca.Bundle
@@ -61,6 +62,42 @@ def sourceMap (elements : List Element) (entries : List Entry) : Option (List Ro
 /-- The pointers listed for one operation. -/
 def operationPointers (operation : Nat) (map : List Row) : List Nat :=
   (map.filter (·.owner == some operation)).map (·.pointer)
+
+/-- A parameter: what identifies it (`in` and `name`), and its value. -/
+structure Parameter where
+  key : Nat
+  value : Nat
+  deriving DecidableEq, Repr
+
+/-- The parameters in force for an operation: its own, then those of its path
+that it does not override. -/
+def effectiveParameters (operation path : List Parameter) : List Parameter :=
+  operation ++ path.filter fun parameter => !operation.any (·.key == parameter.key)
+
+/-- The security in force for an operation: its own, `[]` included, or else
+the document's. -/
+def effectiveSecurity (operation document : Option Nat) : Option Nat :=
+  operation.or document
+
+/-- What names an operation: `METHOD /path`, and its `operationId`. -/
+structure Name where
+  route : Nat
+  id : Option Nat
+  deriving DecidableEq, Repr
+
+/-- Whether an `operationId` may be a key: one operation has it, and it is not
+the route of any operation. -/
+def usableId (names : List Name) (id : Nat) : Bool :=
+  (names.filter (·.id == some id)).length == 1 && !names.any (·.route == id)
+
+/-- The key of an operation in `operations.json`. -/
+def operationKey (names : List Name) (name : Name) : Nat :=
+  match name.id with
+  | some id => if usableId names id then id else name.route
+  | none => name.route
+
+def operationKeys (names : List Name) : List Nat :=
+  names.map (operationKey names)
 
 theorem lookup_spec {entries : List Entry} {pointer : Nat} {entry : Entry}
     (h : lookup entries pointer = some entry) : entry ∈ entries ∧ entry.pointer = pointer := by
@@ -151,5 +188,99 @@ theorem operations_share_no_pointer {elements : List Element} {entries : List En
   have := hunique ea hea eb heb (by rw [heap, hebp, hap, hbp])
   rw [heao, hebo, hao, hbo] at this
   exact Option.some.inj this
+
+/-! ## What is in force for an operation -/
+
+theorem mem_effectiveParameters {operation path : List Parameter} {parameter : Parameter} :
+    parameter ∈ effectiveParameters operation path ↔
+      parameter ∈ operation ∨
+        (parameter ∈ path ∧ ∀ own ∈ operation, own.key ≠ parameter.key) := by
+  simp [effectiveParameters]
+
+/-- No parameter of the path is lost: it is in force, or the operation
+overrides it. -/
+theorem path_parameter_in_force {operation path : List Parameter} {parameter : Parameter}
+    (h : parameter ∈ path) :
+    ∃ found ∈ effectiveParameters operation path, found.key = parameter.key := by
+  by_cases hown : ∃ own ∈ operation, own.key = parameter.key
+  · obtain ⟨own, hmem, hkey⟩ := hown
+    exact ⟨own, mem_effectiveParameters.mpr (.inl hmem), hkey⟩
+  · refine ⟨parameter, mem_effectiveParameters.mpr (.inr ⟨h, ?_⟩), rfl⟩
+    exact fun own hmem hkey => hown ⟨own, hmem, hkey⟩
+
+/-- An operation's own parameter wins over the path's. -/
+theorem own_parameter_wins {operation path : List Parameter} {own found : Parameter}
+    (hown : own ∈ operation) (hfound : found ∈ effectiveParameters operation path)
+    (hkey : found.key = own.key) : found ∈ operation := by
+  rcases mem_effectiveParameters.mp hfound with h | ⟨_, h⟩
+  · exact h
+  · exact absurd hkey.symm (h own hown)
+
+/-- `null` means that neither the operation nor the document states security. -/
+theorem effectiveSecurity_eq_none_iff (operation document : Option Nat) :
+    effectiveSecurity operation document = none ↔ operation = none ∧ document = none := by
+  cases operation <;> simp [effectiveSecurity]
+
+/-! ## No operation is lost -/
+
+theorem filter_length_one_unique {names : List Name} {p : Name → Bool}
+    (hlength : (names.filter p).length = 1) {a b : Name} (ha : a ∈ names) (hb : b ∈ names)
+    (hpa : p a = true) (hpb : p b = true) : a = b := by
+  obtain ⟨only, honly⟩ := List.length_eq_one_iff.mp hlength
+  have ha' : a ∈ names.filter p := List.mem_filter.mpr ⟨ha, hpa⟩
+  have hb' : b ∈ names.filter p := List.mem_filter.mpr ⟨hb, hpb⟩
+  rw [honly, List.mem_singleton] at ha' hb'
+  rw [ha', hb']
+
+/-- Different operations have different keys, whatever their ids are. -/
+theorem operationKey_injective {names : List Name}
+    (hroutes : ∀ a ∈ names, ∀ b ∈ names, a.route = b.route → a = b) {a b : Name}
+    (ha : a ∈ names) (hb : b ∈ names) (h : operationKey names a = operationKey names b) :
+    a = b := by
+  have key : ∀ name : Name, operationKey names name = name.route ∨
+      ∃ id, name.id = some id ∧ usableId names id = true ∧ operationKey names name = id := by
+    intro name
+    unfold operationKey
+    split
+    · next id hid =>
+      split
+      · next husable => exact .inr ⟨id, hid, husable, rfl⟩
+      · exact .inl rfl
+    · exact .inl rfl
+  have notRoute : ∀ id, usableId names id = true → ∀ name ∈ names, name.route ≠ id := by
+    intro id husable name hmem hroute
+    simp only [usableId, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq]
+      at husable
+    exact husable.2 name hmem hroute
+  rcases key a with hka | ⟨ia, hia, hua, hka⟩ <;> rcases key b with hkb | ⟨ib, hib, hub, hkb⟩
+  · exact hroutes a ha b hb (by rw [← hka, ← hkb, h])
+  · exact absurd (by rw [← hka, h, hkb]) (notRoute ib hub a ha)
+  · exact absurd (by rw [← hkb, ← h, hka]) (notRoute ia hua b hb)
+  · have hid : ia = ib := by rw [← hka, h, hkb]
+    subst hid
+    simp only [usableId, Bool.and_eq_true, beq_iff_eq] at hua
+    exact filter_length_one_unique hua.1 ha hb (by simp [hia]) (by simp [hib])
+
+theorem route_determines_name {names : List Name}
+    (h : names.Pairwise fun a b => a.route ≠ b.route) :
+    ∀ a ∈ names, ∀ b ∈ names, a.route = b.route → a = b := by
+  induction names with
+  | nil => simp
+  | cons name rest ih =>
+    obtain ⟨hname, hrest⟩ := List.pairwise_cons.mp h
+    intro a ha b hb hroute
+    rcases List.mem_cons.mp ha with ea | ha' <;> rcases List.mem_cons.mp hb with eb | hb'
+    · rw [ea, eb]
+    · exact absurd (ea ▸ hroute) (hname b hb')
+    · exact absurd (eb ▸ hroute.symm) (hname a ha')
+    · exact ih hrest a ha' b hb' hroute
+
+/-- Operations with different routes have different keys, so writing the index
+overwrites none of them. -/
+theorem operationKeys_nodup {names : List Name} (h : (names.map (·.route)).Nodup) :
+    (operationKeys names).Nodup := by
+  have hroute := List.pairwise_map.mp h
+  refine List.pairwise_map.mpr (hroute.imp_of_mem fun {a b} ha hb hne hkey => hne ?_)
+  rw [operationKey_injective (route_determines_name hroute) ha hb hkey]
 
 end Nasca.Bundle

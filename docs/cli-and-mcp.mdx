@@ -498,7 +498,13 @@ nasca export --spec openapi.yaml --evidence evidence.json --out nasca-contract
   in `source-map.json`.
 - An operation's `pointers` are its own elements. Shared components are named in
   `schemas` and found in the source map as `/components/schemas/<name>`. An
-  operation without a unique `operationId` is keyed `METHOD /path`.
+  operation is keyed `METHOD /path` when its `operationId` is missing, not
+  unique, or the `METHOD /path` of an operation.
+- An operation's `parameters` and `security` are what applies to it: they include
+  parameters stated on its path item, unless it overrides them, and the
+  document's `security`, unless it states its own (`[]` included). `security` is
+  null only when neither states one. Evidence covers operations and components,
+  so inherited parameters and document security have no pointer.
 - The output directory must be new or empty. Exporting the same pair twice gives
   identical bytes. Two exports of an unchanged workspace differ only in
   `generated_at` and the evidence hash that covers it.
@@ -602,9 +608,13 @@ affect the exit code, which is `0` whenever the report was made.
 | `elements` | Contract element that a run observed | Verdict, and the JSON type, status or media type seen. Never a value. |
 | `operations` | Operation in either contract | Whether each run got a response for it (`null`: not in that contract) |
 
-A step or element has one `result`: `agreement`, `mismatch`, `original_only` or
-`port_only`. The human report lists everything except agreements, which it counts.
-`warnings` says when the two runs used different plan steps or the same `base_url`.
+A step or element has one `result`: `agreement`, `mismatch`, `original_only`,
+`port_only` or `unobserved`. A step that got no response has no observation, so
+two dead servers are `unobserved`, not an agreement. The human report lists
+everything except agreements, which it counts. `warnings` says when a run has
+steps without a response, when only one run probed a step without
+credentials (that status is then not compared), and when the two runs used
+different plan steps or the same `base_url`.
 
 Errors exit `1`: `workspace_not_initialized`, `invalid_arguments` (the same
 workspace twice), and `no_probe_run` (no finished run, a run that failed before its

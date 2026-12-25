@@ -188,33 +188,42 @@ inductive Agreement where
   | mismatch
   | originalOnly
   | portOnly
+  /-- Both runs tried, and neither observed anything. -/
+  | unobserved
   deriving DecidableEq, Repr
 
-/-- One run: pairs of an element and something observed there. -/
-abbrev Run := List (Nat × Nat)
+/-- One run: pairs of an element that it tried to observe and something it
+observed there. `none` records an attempt without an answer. -/
+abbrev Run := List (Nat × Option Nat)
 
 def observed (run : Run) (key : Nat) : List Nat :=
-  (run.filter (·.1 == key)).map (·.2)
+  run.filterMap fun (tried, seen) => if tried == key then seen else none
 
 def sameMembers (a b : List Nat) : Bool :=
   a.all b.contains && b.all a.contains
 
 /-- Compare what two runs observed at one element. -/
-def classify (original port : List Nat) : Option Agreement :=
+def classify (original port : List Nat) : Agreement :=
   match original.isEmpty, port.isEmpty with
-  | true, true => none
-  | false, true => some .originalOnly
-  | true, false => some .portOnly
-  | false, false => some (if sameMembers original port then .agreement else .mismatch)
+  | true, true => .unobserved
+  | false, true => .originalOnly
+  | true, false => .portOnly
+  | false, false => if sameMembers original port then .agreement else .mismatch
 
-/-- Every element either run observed, compared. -/
+/-- Every element either run tried to observe, compared. -/
 def compare (original port : Run) : List (Nat × Agreement) :=
-  ((original ++ port).map (·.1)).eraseDups.filterMap fun key =>
-    (classify (observed original key) (observed port key)).map (key, ·)
+  ((original ++ port).map (·.1)).eraseDups.map fun key =>
+    (key, classify (observed original key) (observed port key))
 
 theorem mem_observed {run : Run} {key value : Nat} :
-    value ∈ observed run key ↔ (key, value) ∈ run := by
-  simp [observed]
+    value ∈ observed run key ↔ (key, some value) ∈ run := by
+  simp only [observed, List.mem_filterMap, beq_iff_eq]
+  constructor
+  · rintro ⟨⟨tried, seen⟩, hmem, h⟩
+    split at h
+    · next htried => simp only at htried h; subst htried h; exact hmem
+    · simp at h
+  · exact fun h => ⟨_, h, by simp⟩
 
 theorem sameMembers_iff (a b : List Nat) : sameMembers a b = true ↔ ∀ x, x ∈ a ↔ x ∈ b := by
   simp only [sameMembers, Bool.and_eq_true, List.all_eq_true, List.contains_eq_mem,
@@ -223,15 +232,21 @@ theorem sameMembers_iff (a b : List Nat) : sameMembers a b = true ↔ ∀ x, x �
 
 /-- Agreement means that both runs observed the element, and observed the same. -/
 theorem classify_agreement_iff (original port : List Nat) :
-    classify original port = some .agreement ↔
+    classify original port = .agreement ↔
       original ≠ [] ∧ port ≠ [] ∧ ∀ x, x ∈ original ↔ x ∈ port := by
   rw [← sameMembers_iff]
   cases original <;> cases port <;> simp [classify]
 
 /-- An element that only one run observed is never an agreement or a mismatch. -/
 theorem classify_one_side (seen : List Nat) (h : seen ≠ []) :
-    classify seen [] = some .originalOnly ∧ classify [] seen = some .portOnly := by
+    classify seen [] = .originalOnly ∧ classify [] seen = .portOnly := by
   cases seen <;> simp_all [classify]
+
+/-- Nothing on either side is its own result, not an agreement. -/
+theorem classify_unobserved_iff (original port : List Nat) :
+    classify original port = .unobserved ↔ original = [] ∧ port = [] := by
+  cases original <;> cases port <;> simp [classify]
+  split <;> simp
 
 def swap : Agreement → Agreement
   | .originalOnly => .portOnly
@@ -240,45 +255,40 @@ def swap : Agreement → Agreement
 
 /-- Neither side is privileged. -/
 theorem classify_swap (original port : List Nat) :
-    classify port original = (classify original port).map swap := by
+    classify port original = swap (classify original port) := by
   have h : sameMembers port original = sameMembers original port := by
     simp only [sameMembers, Bool.and_comm]
   cases original <;> cases port <;> simp [classify, swap]
   rw [h]; split <;> rfl
 
-/-- A reported row is the classification of what the runs observed there. -/
+/-- A reported row is the classification of what the runs observed at an
+element that one of them tried. -/
 theorem mem_compare {original port : Run} {key : Nat} {result : Agreement} :
     (key, result) ∈ compare original port ↔
-      classify (observed original key) (observed port key) = some result := by
-  simp only [compare, List.mem_filterMap, List.mem_eraseDups, List.mem_map, List.mem_append,
-    Option.map_eq_some_iff, Prod.mk.injEq]
+      (∃ seen, (key, seen) ∈ original ∨ (key, seen) ∈ port) ∧
+        classify (observed original key) (observed port key) = result := by
+  simp only [compare, List.mem_map, List.mem_eraseDups, List.mem_append, Prod.mk.injEq]
   constructor
-  · rintro ⟨_, _, _, h, rfl, rfl⟩
-    exact h
-  · intro h
-    refine ⟨key, ?_, result, h, rfl, rfl⟩
-    cases ho : observed original key with
-    | cons value rest =>
-      exact ⟨(key, value), .inl (mem_observed.mp (by simp [ho])), rfl⟩
-    | nil =>
-      cases hp : observed port key with
-      | cons value rest =>
-        exact ⟨(key, value), .inr (mem_observed.mp (by simp [hp])), rfl⟩
-      | nil => simp [ho, hp, classify] at h
+  · rintro ⟨_, ⟨⟨_, seen⟩, hmem, rfl⟩, rfl, rfl⟩
+    exact ⟨⟨seen, hmem⟩, rfl⟩
+  · rintro ⟨⟨seen, hmem⟩, rfl⟩
+    exact ⟨key, ⟨(key, seen), hmem, rfl⟩, rfl, rfl⟩
 
-/-- Nothing observed is left out of the report. -/
-theorem observation_is_reported {original port : Run} {key value : Nat}
-    (h : (key, value) ∈ original ∨ (key, value) ∈ port) :
-    ∃ result, (key, result) ∈ compare original port := by
-  simp only [mem_compare]
-  cases ho : observed original key with
-  | cons _ _ => cases hp : observed port key <;> simp [classify]
-  | nil =>
-    cases hp : observed port key with
-    | cons _ _ => simp [classify]
-    | nil =>
-      rcases h with h | h
-      · simp [← mem_observed, ho] at h
-      · simp [← mem_observed, hp] at h
+/-- Nothing that either run tried is left out of the report, whether or not it
+got an answer. -/
+theorem attempt_is_reported {original port : Run} {key : Nat} {seen : Option Nat}
+    (h : (key, seen) ∈ original ∨ (key, seen) ∈ port) :
+    ∃ result, (key, result) ∈ compare original port :=
+  ⟨_, mem_compare.mpr ⟨⟨seen, h⟩, rfl⟩⟩
+
+/-- A step that neither run got an answer for is reported as unobserved, not
+as an agreement. -/
+theorem unanswered_is_not_agreement {original port : Run} {key : Nat} {result : Agreement}
+    (ho : ∀ value, (key, some value) ∉ original) (hp : ∀ value, (key, some value) ∉ port)
+    (h : (key, result) ∈ compare original port) : result = .unobserved := by
+  have empty : ∀ {run : Run}, (∀ value, (key, some value) ∉ run) → observed run key = [] :=
+    fun hrun => List.eq_nil_iff_forall_not_mem.mpr fun value hv => hrun value (mem_observed.mp hv)
+  rw [← (mem_compare.mp h).2, empty ho, empty hp]
+  rfl
 
 end Nasca.ProbeReplay

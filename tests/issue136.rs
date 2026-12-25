@@ -288,7 +288,7 @@ fn check_bundle(files: &BTreeMap<String, String>) {
         listed,
         elements
             .keys()
-            .filter(|pointer| pointer.starts_with("/paths/"))
+            .filter(|pointer| !pointer.starts_with("/components/"))
             .count(),
         "every path element belongs to exactly one operation"
     );
@@ -437,4 +437,162 @@ fn output_directory_must_be_new_or_empty() {
     success_json(&export_pair(&spec, &evidence, dir.path()));
     let error = error(&export_pair(&spec, &evidence, dir.path()));
     assert_eq!(error["code"], "output_exists");
+}
+
+/// Export `spec` with a cited evidence entry for each of `pointers`.
+fn export_document(spec: &Value, pointers: &[&str]) -> (tempfile::TempDir, Output) {
+    let dir = tempdir().expect("tempdir");
+    let elements: serde_json::Map<String, Value> = pointers
+        .iter()
+        .map(|pointer| {
+            let citation = json!({"file": "src/main.rs", "start_line": 1, "end_line": 1});
+            let entry = json!({"evidence": "static", "citation": citation});
+            ((*pointer).to_owned(), entry)
+        })
+        .collect();
+    let mut sidecar: Value =
+        serde_json::from_str(&fs::read_to_string(example("axum", "evidence.json")).unwrap())
+            .unwrap();
+    sidecar["elements"] = Value::Object(elements);
+    let (openapi, evidence) = (
+        dir.path().join("openapi.yaml"),
+        dir.path().join("evidence.json"),
+    );
+    fs::write(&openapi, spec.to_string()).expect("spec");
+    fs::write(&evidence, sidecar.to_string()).expect("evidence");
+    let output = export_pair(&openapi, &evidence, &dir.path().join("out"));
+    (dir, output)
+}
+
+fn exported_operations(dir: &tempfile::TempDir, output: &Output) -> Value {
+    success_json(output);
+    let files = bundle(&dir.path().join("out"));
+    check_bundle(&files);
+    parse(&files, "operations.json")["operations"].clone()
+}
+
+#[test]
+fn operations_list_the_parameters_and_security_in_force() {
+    let parameter = |location: &str, name: &str, example: &str| json!({"in": location, "name": name, "required": true, "schema": {"type": "string"}, "example": example});
+    let (id, tenant, own_id) = (
+        parameter("path", "id", "shared"),
+        json!({"$ref": "#/components/parameters/Tenant"}),
+        parameter("path", "id", "own"),
+    );
+    let own_tenant = parameter("header", "Tenant", "own");
+    // The same name elsewhere is another parameter.
+    let query_id = parameter("query", "id", "own");
+    let spec = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "t", "version": "1"},
+        "security": [{"token": []}],
+        "paths": {
+            "/nodes/{id}": {
+                "parameters": [id, tenant],
+                "get": {"operationId": "read", "responses": {}},
+                "put": {
+                    "operationId": "write",
+                    "security": [],
+                    "parameters": [own_tenant, own_id],
+                    "responses": {},
+                },
+                "delete": {
+                    "operationId": "remove",
+                    "security": [{"admin": []}],
+                    "parameters": [query_id],
+                    "responses": {},
+                },
+            }
+        },
+        "components": {"parameters": {"Tenant": parameter("header", "Tenant", "shared")}},
+    });
+    let operation = "/paths/GET ~1nodes~1{id}";
+    let pointers = [
+        operation,
+        "/paths/PUT ~1nodes~1{id}",
+        "/paths/DELETE ~1nodes~1{id}",
+        "/paths/PUT ~1nodes~1{id}/parameters/0",
+        "/paths/PUT ~1nodes~1{id}/parameters/1",
+        "/paths/DELETE ~1nodes~1{id}/parameters/0",
+        "/paths/PUT ~1nodes~1{id}/security",
+        "/paths/DELETE ~1nodes~1{id}/security",
+    ];
+    let (dir, output) = export_document(&spec, &pointers);
+    let operations = exported_operations(&dir, &output);
+    for (key, parameters, security) in [
+        ("read", json!([id, tenant]), json!([{"token": []}])),
+        ("write", json!([own_tenant, own_id]), json!([])),
+        (
+            "remove",
+            json!([query_id, id, tenant]),
+            json!([{"admin": []}]),
+        ),
+    ] {
+        assert_eq!(operations[key]["parameters"], parameters, "{key}");
+        assert_eq!(operations[key]["security"], security, "{key}");
+    }
+
+    let mut open = spec;
+    open.as_object_mut().unwrap().remove("security");
+    let (dir, output) = export_document(&open, &pointers);
+    let operations = exported_operations(&dir, &output);
+    assert_eq!(operations["read"]["security"], Value::Null);
+    assert_eq!(operations["write"]["security"], json!([]));
+}
+
+#[test]
+fn no_operation_is_lost_from_the_index() {
+    let operation = |id: Option<&str>| {
+        let mut operation = json!({"responses": {}});
+        if let Some(id) = id {
+            operation["operationId"] = json!(id);
+        }
+        operation
+    };
+    let mut spec = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "t", "version": "1"},
+        "paths": {
+            "/a": {"get": operation(None), "put": operation(Some("twice"))},
+            "/b": {"get": operation(Some("GET /a")), "put": operation(Some("twice"))},
+            "/c": {"get": operation(Some("GET /c"))},
+            "/*": {"get": operation(None)},
+        },
+        "x-static-fallback": {"method": "GET", "path": "/*", "responses": {}},
+    });
+    let pointers = [
+        "/paths/GET ~1a",
+        "/paths/PUT ~1a",
+        "/paths/GET ~1b",
+        "/paths/PUT ~1b",
+        "/paths/GET ~1c",
+        "/paths/GET ~1*",
+        "/x-static-fallback",
+    ];
+    let (dir, output) = export_document(&spec, &pointers);
+    let operations = exported_operations(&dir, &output);
+    let paths: BTreeMap<&str, &Value> = operations
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, operation)| (key.as_str(), &operation["path"]))
+        .collect();
+    let expected = json!({
+        "/x-static-fallback": "/*", "GET /*": "/*", "GET /a": "/a", "GET /b": "/b",
+        "GET /c": "/c", "PUT /a": "/a", "PUT /b": "/b",
+    });
+    assert_eq!(serde_json::to_value(&paths).unwrap(), expected);
+
+    // An operation that a path item only refers to is missing evidence.
+    spec["paths"]["/d"] = json!({"$ref": "#/components/pathItems/D"});
+    spec["components"] = json!({"pathItems": {"D": {"get": operation(None)}}});
+    let (_dir, output) = export_document(&spec, &pointers);
+    let error = error(&output);
+    assert_eq!(error["code"], "inconsistent_evidence");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("/paths/GET ~1d")
+    );
 }
