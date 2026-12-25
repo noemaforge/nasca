@@ -23,6 +23,7 @@ import NascaProofs.ProbeReplay
 import NascaProofs.ParamKey
 import NascaProofs.Lock
 import NascaProofs.BundleTrust
+import NascaProofs.Context
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -429,3 +430,36 @@ import NascaProofs.BundleTrust
 #print axioms Nasca.BundleTrust.contents_verdict_is_authenticated
 #print axioms Nasca.BundleTrust.added_key_keeps_verdicts
 #print axioms Nasca.BundleTrust.retired_key_accepts_nothing
+#print axioms Nasca.Context.largest_spec
+#print axioms Nasca.Context.largest_none
+#print axioms Nasca.Context.plan_within_budget
+#print axioms Nasca.Context.plan_is_maximal
+#print axioms Nasca.Context.plan_none_iff
+#print axioms Nasca.Context.larger_budget_shows_no_less
+#print axioms Nasca.Context.shown_add_hidden
+#print axioms Nasca.Context.truncation_markers_accurate
+#print axioms Nasca.Context.inGroup_append
+#print axioms Nasca.Context.inGroup_eq_zero
+#print axioms Nasca.Context.inGroup_map_mk
+#print axioms Nasca.Context.detailRound_group
+#print axioms Nasca.Context.schemaItems_group
+#print axioms Nasca.Context.detailItems_group
+#print axioms Nasca.Context.item_group_mem
+#print axioms Nasca.Context.schemaItems_heads
+#print axioms Nasca.Context.schemas_counted
+#print axioms Nasca.Context.flags_counted
+#print axioms Nasca.Context.schemaItems_fields
+#print axioms Nasca.Context.fields_counted
+#print axioms Nasca.Context.detailRound_count
+#print axioms Nasca.Context.rounds_count
+#print axioms Nasca.Context.length_le_longest
+#print axioms Nasca.Context.details_counted
+#print axioms Nasca.Context.mem_markers
+#print axioms Nasca.Context.no_silent_omission
+#print axioms Nasca.Context.full_view_has_no_markers
+#print axioms Nasca.Context.everything_shown_when_it_fits
+#print axioms Nasca.Context.operations_always_shown
+#print axioms Nasca.Context.schemaItems_prefix
+#print axioms Nasca.Context.shown_fields_have_their_schema
+#print axioms Nasca.Context.earlier_schemas_shown_first
+#print axioms Nasca.Context.citations_rendered_exist

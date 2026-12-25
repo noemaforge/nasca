@@ -25,6 +25,7 @@ import OracleExport.ProbeReplayVectors
 import OracleExport.ParamKeyVectors
 import OracleExport.LockVectors
 import OracleExport.BundleTrustVectors
+import OracleExport.ContextVectors
 
 open Nasca.Oracle
 
@@ -45,7 +46,8 @@ def allVectors : List Vectors := [
   ProbeReplayVectors.vectors,
   ParamKeyVectors.vectors,
   LockVectors.vectors,
-  BundleTrustVectors.vectors
+  BundleTrustVectors.vectors,
+  ContextVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do
