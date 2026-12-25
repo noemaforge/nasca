@@ -124,9 +124,19 @@ def largest (fits : Nat → Bool) : Nat → Option Nat
   | 0 => if fits 0 then some 0 else none
   | limit + 1 => if fits (limit + 1) then some (limit + 1) else largest fits limit
 
-/-- How many optional lines to show; `none` when even the headings do not fit. -/
+/-- How many optional lines to show; `none` when no view fits. -/
 def plan (markerCost : Group → Nat → Nat) (budget : Nat) (contract : Contract) : Option Nat :=
   largest (fun count => decide (cost markerCost contract count ≤ budget)) (items contract).length
+
+def smallestUpTo (costOf : Nat → Nat) : Nat → Nat
+  | 0 => costOf 0
+  | limit + 1 => min (costOf (limit + 1)) (smallestUpTo costOf limit)
+
+/-- The smallest budget that some view fits. It can be less than the cost of
+the view without optional lines, since a marker can cost more than the line it
+stands for. -/
+def smallest (markerCost : Group → Nat → Nat) (contract : Contract) : Nat :=
+  smallestUpTo (cost markerCost contract) (items contract).length
 
 /-- The citations a view prints, looked up in the evidence sidecar. -/
 def citations (contract : Contract) (entries : List Bundle.Entry) (count : Nat) :
@@ -232,6 +242,28 @@ theorem larger_budget_shows_no_less (markerCost : Group → Nat → Nat) (small 
     have := plan_is_maximal _ _ _ _ count hlarge (by omega) hcount
     omega
 
+theorem lt_smallestUpTo (costOf : Nat → Nat) (limit budget : Nat) :
+    budget < smallestUpTo costOf limit ↔ ∀ count, count ≤ limit → budget < costOf count := by
+  induction limit with
+  | zero =>
+    simp only [smallestUpTo]
+    exact ⟨fun h count hc => by rwa [show count = 0 by omega], fun h => h 0 (Nat.le_refl _)⟩
+  | succ limit ih =>
+    simp only [smallestUpTo, Nat.lt_min, ih]
+    constructor
+    · intro h count hc
+      by_cases heq : count = limit + 1
+      · subst heq; exact h.1
+      · exact h.2 count (by omega)
+    · exact fun h => ⟨h _ (Nat.le_refl _), fun count hc => h count (by omega)⟩
+
+/-- `smallest` is the exact limit: a budget is refused when it is less, and
+only then. -/
+theorem plan_none_iff_lt_smallest (markerCost : Group → Nat → Nat) (budget : Nat)
+    (contract : Contract) :
+    plan markerCost budget contract = none ↔ budget < smallest markerCost contract := by
+  rw [plan_none_iff, smallest, lt_smallestUpTo]
+
 /-! ## Markers -/
 
 theorem shown_add_hidden (contract : Contract) (count : Nat) (group : Group) :
@@ -239,6 +271,58 @@ theorem shown_add_hidden (contract : Contract) (count : Nat) (group : Group) :
       inGroup group (items contract) := by
   unfold shown hidden inGroup
   rw [← List.countP_append, List.take_append_drop]
+
+/-- A schema that is not printed has no marker for its fields. -/
+theorem marker_groups_opened (contract : Contract) (count : Nat) (group : Group)
+    (number : Nat) (h : (group, number) ∈ markers contract count) :
+    opened contract count group = true := by
+  unfold markers at h
+  simp only [List.mem_filterMap] at h
+  obtain ⟨candidate, _, h⟩ := h
+  split at h
+  · rename_i hcond
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, _⟩ := h
+    simp only [Bool.and_eq_true] at hcond
+    exact hcond.1
+  · cases h
+
+theorem groups_nodup (contract : Contract) : (groups contract).Nodup := by
+  have hmap : ∀ (make : Nat → Group), (∀ a b, make a = make b → a = b) → ∀ limit,
+      ((List.range limit).map make).Nodup := by
+    intro make hinj limit
+    exact List.Pairwise.map make (fun a b hne heq => hne (hinj a b heq)) List.nodup_range
+  unfold groups
+  rw [List.nodup_append]
+  refine ⟨hmap _ (by simp) _, ?_, ?_⟩
+  · rw [List.nodup_cons, List.nodup_append]
+    refine ⟨by simp, hmap _ (by simp) _, by simp, ?_⟩
+    simp
+  · intro first hfirst second hsecond
+    simp only [List.mem_map, List.mem_cons, List.mem_append] at hfirst hsecond
+    obtain ⟨operation, _, rfl⟩ := hfirst
+    rcases hsecond with rfl | ⟨schema, _, rfl⟩ | rfl | h <;> simp_all
+
+/-- No group has two markers. -/
+theorem markers_unique (contract : Contract) (count : Nat) :
+    ((markers contract count).map (·.1)).Nodup := by
+  have hsub : ∀ list : List Group, ((list.filterMap fun group =>
+      if opened contract count group && decide (0 < hidden contract count group) then
+        some (group, hidden contract count group)
+      else none).map (·.1)).Sublist list := by
+    intro list
+    induction list with
+    | nil => simp
+    | cons group rest ih =>
+      simp only [List.filterMap_cons]
+      split
+      · exact List.Sublist.cons _ ih
+      · rename_i value hvalue
+        split at hvalue
+        · cases hvalue
+          exact List.Sublist.cons_cons _ ih
+        · cases hvalue
+  exact List.Sublist.nodup (hsub _) (groups_nodup contract)
 
 /-- A marker states exactly how many lines of its group are missing. -/
 theorem truncation_markers_accurate (contract : Contract) (count : Nat) (group : Group)
@@ -265,12 +349,6 @@ theorem inGroup_eq_zero (group : Group) (list : List Item)
   rw [List.countP_eq_zero]
   intro item hitem
   simpa using h item hitem
-
-theorem inGroup_map_mk (group : Group) (lines : List Line) :
-    inGroup group (lines.map (Item.mk group)) = lines.length := by
-  induction lines with
-  | nil => rfl
-  | cons line rest ih => simp_all [inGroup]
 
 theorem detailRound_group (rank : Nat) (blocks : List Block) (index : Nat) :
     ∀ item ∈ detailRound rank index blocks,
@@ -326,143 +404,121 @@ theorem item_group_mem (contract : Contract) (item : Item) (h : item ∈ items c
     · exact .inr (.inr (.inl ⟨schema, by omega, h1.symm⟩))
   · exact .inr (.inr (.inr (.inl rfl)))
 
+/-! ## Which lines are shown -/
+
+/-- The lines of a group, in list order. -/
+def linesOf (group : Group) (list : List Item) : List Line :=
+  (list.filter (·.group == group)).map (·.line)
+
+/-- The lines a group has in the contract. -/
+def ownLines (contract : Contract) : Group → List Line
+  | .details operation => ((contract.operations[operation]?).map (·.lines)).getD []
+  | .schemas => contract.schemas.map (·.head)
+  | .fields schema => ((contract.schemas[schema]?).map (·.lines)).getD []
+  | .flags => contract.flags
+
+theorem linesOf_length (group : Group) (list : List Item) :
+    (linesOf group list).length = inGroup group list := by
+  simp [linesOf, inGroup, List.countP_eq_length_filter]
+
+theorem linesOf_append (group : Group) (first second : List Item) :
+    linesOf group (first ++ second) = linesOf group first ++ linesOf group second := by
+  simp [linesOf]
+
+theorem linesOf_eq_nil (group : Group) (list : List Item)
+    (h : ∀ item ∈ list, item.group ≠ group) : linesOf group list = [] := by
+  rw [← List.length_eq_zero_iff, linesOf_length]
+  exact inGroup_eq_zero group list h
+
+theorem linesOf_map_mk (group : Group) (lines : List Line) :
+    linesOf group (lines.map (Item.mk group)) = lines := by
+  induction lines with
+  | nil => rfl
+  | cons line rest ih => simp_all [linesOf]
+
+theorem linesOf_cons (group : Group) (item : Item) (list : List Item) :
+    linesOf group (item :: list) =
+      (if item.group = group then [item.line] else []) ++ linesOf group list := by
+  by_cases h : item.group = group <;> simp [linesOf, h]
+
 theorem schemaItems_heads (blocks : List Block) (index : Nat) :
-    inGroup .schemas (schemaItems index blocks) = blocks.length := by
+    linesOf .schemas (schemaItems index blocks) = blocks.map (·.head) := by
   induction blocks generalizing index with
   | nil => rfl
   | cons block rest ih =>
-    have hfields : inGroup .schemas (block.lines.map (Item.mk (.fields index))) = 0 :=
-      inGroup_eq_zero _ _ (by simp)
-    have := ih (index + 1)
-    simp only [schemaItems, List.length_cons]
-    rw [show ∀ (item : Item) (list : List Item), item :: list = [item] ++ list from
-      fun _ _ => rfl, inGroup_append, inGroup_append, hfields, this]
-    simp [inGroup]
-    omega
+    simp only [schemaItems, List.map_cons]
+    rw [linesOf_cons, linesOf_append, ih, linesOf_eq_nil _ (block.lines.map _) (by simp)]
+    simp
 
-/-- Every schema is one line of the schema group. -/
-theorem schemas_counted (contract : Contract) :
-    inGroup .schemas (items contract) = contract.schemas.length := by
-  unfold items
-  rw [inGroup_append, inGroup_append, schemaItems_heads]
-  rw [inGroup_eq_zero _ (detailItems _), inGroup_eq_zero _ (contract.flags.map _)]
-  · omega
-  · simp
-  · intro item h
-    obtain ⟨operation, h1, _⟩ := detailItems_group _ _ h
-    simp [h1]
-
-/-- Every flag is one line of the flag group. -/
-theorem flags_counted (contract : Contract) :
-    inGroup .flags (items contract) = contract.flags.length := by
-  unfold items
-  rw [inGroup_append, inGroup_append, inGroup_map_mk]
-  rw [inGroup_eq_zero _ (detailItems _), inGroup_eq_zero _ (schemaItems 0 _)]
-  · omega
-  · intro item h
-    rcases schemaItems_group _ _ _ h with h | ⟨schema, h, _⟩ <;> simp [h]
-  · intro item h
-    obtain ⟨operation, h1, _⟩ := detailItems_group _ _ h
-    simp [h1]
-
-theorem schemaItems_fields (blocks : List Block) (index offset : Nat) (block : Block)
-    (h : blocks[offset]? = some block) :
-    inGroup (.fields (index + offset)) (schemaItems index blocks) = block.lines.length := by
+theorem schemaItems_fields (blocks : List Block) (index offset : Nat) :
+    linesOf (.fields (index + offset)) (schemaItems index blocks) =
+      ((blocks[offset]?).map (·.lines)).getD [] := by
   induction blocks generalizing index offset with
-  | nil => simp at h
+  | nil => simp [schemaItems, linesOf]
   | cons first rest ih =>
     simp only [schemaItems]
-    rw [show ∀ (item : Item) (list : List Item), item :: list = [item] ++ list from
-      fun _ _ => rfl, inGroup_append, inGroup_append]
-    have hhead : inGroup (.fields (index + offset)) [⟨.schemas, first.head⟩] = 0 :=
-      inGroup_eq_zero _ _ (by simp)
+    rw [linesOf_cons, linesOf_append]
     cases offset with
     | zero =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq] at h
-      subst h
-      have hrest : inGroup (.fields (index + 0)) (schemaItems (index + 1) rest) = 0 := by
-        apply inGroup_eq_zero
-        intro item hitem
+      rw [linesOf_eq_nil _ (schemaItems (index + 1) rest)]
+      · simp only [Nat.add_zero, linesOf_map_mk]
+        simp
+      · intro item hitem
         rcases schemaItems_group _ _ _ hitem with h | ⟨schema, h, hle, _⟩
         · simp [h]
         · simp only [h, ne_eq, Group.fields.injEq]; omega
-      rw [hhead, hrest]
-      simp only [Nat.add_zero, Nat.zero_add]
-      exact inGroup_map_mk _ _
     | succ offset =>
-      simp only [List.getElem?_cons_succ] at h
-      have hown : inGroup (.fields (index + (offset + 1)))
-          (first.lines.map (Item.mk (.fields index))) = 0 :=
-        inGroup_eq_zero _ _ (by simp)
-      have := ih (index + 1) offset h
+      have := ih (index + 1) offset
       rw [show index + 1 + offset = index + (offset + 1) by omega] at this
-      rw [hhead, hown, this]
-      omega
+      rw [linesOf_eq_nil _ (first.lines.map _) (by simp), this]
+      simp
 
-/-- Every field is one line of its schema's group. -/
-theorem fields_counted (contract : Contract) (schema : Nat) (block : Block)
-    (h : contract.schemas[schema]? = some block) :
-    inGroup (.fields schema) (items contract) = block.lines.length := by
-  have hfields := schemaItems_fields contract.schemas 0 schema block h
-  rw [Nat.zero_add] at hfields
-  unfold items
-  rw [inGroup_append, inGroup_append, hfields]
-  rw [inGroup_eq_zero _ (detailItems _), inGroup_eq_zero _ (contract.flags.map _)]
-  · omega
-  · simp
-  · intro item h
-    obtain ⟨operation, h1, _⟩ := detailItems_group _ _ h
-    simp [h1]
-
-theorem detailRound_count (rank : Nat) (blocks : List Block) (index offset : Nat)
-    (block : Block) (h : blocks[offset]? = some block) :
-    inGroup (.details (index + offset)) (detailRound rank index blocks) =
-      if rank < block.lines.length then 1 else 0 := by
+theorem detailRound_lines (rank : Nat) (blocks : List Block) (index offset : Nat) :
+    linesOf (.details (index + offset)) (detailRound rank index blocks) =
+      ((((blocks[offset]?).map (·.lines)).getD [])[rank]?).toList := by
   induction blocks generalizing index offset with
-  | nil => simp at h
+  | nil => simp [detailRound, linesOf]
   | cons first rest ih =>
     simp only [detailRound]
-    rw [inGroup_append]
+    rw [linesOf_append]
     cases offset with
     | zero =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq] at h
-      subst h
-      have hrest : inGroup (.details (index + 0)) (detailRound rank (index + 1) rest) = 0 := by
-        apply inGroup_eq_zero
-        intro item hitem
+      rw [linesOf_eq_nil _ (detailRound rank (index + 1) rest)]
+      · simp only [List.getElem?_cons_zero, Option.map_some, Option.getD_some, Nat.add_zero,
+          List.append_nil]
+        generalize first.lines[rank]? = line
+        cases line <;> simp [linesOf]
+      · intro item hitem
         obtain ⟨operation, h, hle, _⟩ := detailRound_group _ _ _ _ hitem
         simp only [h, ne_eq, Group.details.injEq]; omega
-      rw [hrest]
-      by_cases hrank : rank < first.lines.length
-      · simp [hrank, inGroup]
-      · simp [hrank, inGroup]
     | succ offset =>
-      simp only [List.getElem?_cons_succ] at h
-      have hown : inGroup (.details (index + (offset + 1)))
-          (first.lines[rank]?.map (Item.mk (.details index))).toList = 0 := by
-        apply inGroup_eq_zero
-        intro item hitem
+      have := ih (index + 1) offset
+      rw [show index + 1 + offset = index + (offset + 1) by omega] at this
+      rw [this, linesOf_eq_nil]
+      · simp
+      · intro item hitem
         simp only [Option.mem_toList, Option.map_eq_some_iff] at hitem
         obtain ⟨line, _, rfl⟩ := hitem
         simp
-      have := ih (index + 1) offset h
-      rw [show index + 1 + offset = index + (offset + 1) by omega] at this
-      rw [hown, this, Nat.zero_add]
 
-theorem rounds_count (operations : List Block) (operation : Nat) (block : Block)
-    (h : operations[operation]? = some block) (rounds : Nat) :
-    inGroup (.details operation)
-      ((List.range rounds).flatMap fun rank => detailRound rank 0 operations) =
-      min rounds block.lines.length := by
+/-- The first `rounds` rounds of details. -/
+def roundsUpTo (operations : List Block) (rounds : Nat) : List Item :=
+  (List.range rounds).flatMap fun rank => detailRound rank 0 operations
+
+theorem roundsUpTo_succ (operations : List Block) (rounds : Nat) :
+    roundsUpTo operations (rounds + 1) =
+      roundsUpTo operations rounds ++ detailRound rounds 0 operations := by
+  simp [roundsUpTo, List.range_succ]
+
+theorem roundsUpTo_lines (operations : List Block) (operation rounds : Nat) :
+    linesOf (.details operation) (roundsUpTo operations rounds) =
+      (((operations[operation]?).map (·.lines)).getD []).take rounds := by
   induction rounds with
-  | zero => simp [inGroup]
+  | zero => simp [roundsUpTo, linesOf]
   | succ rounds ih =>
-    have hround := detailRound_count rounds operations 0 operation block h
-    rw [Nat.zero_add] at hround
-    rw [List.range_succ, List.flatMap_append, inGroup_append, ih]
-    simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil]
-    rw [hround]
-    split <;> omega
+    have := detailRound_lines rounds operations 0 operation
+    rw [Nat.zero_add] at this
+    rw [roundsUpTo_succ, linesOf_append, ih, this, List.take_add_one]
 
 theorem length_le_longest (blocks : List Block) (block : Block) (h : block ∈ blocks) :
     block.lines.length ≤ longest blocks := by
@@ -476,18 +532,78 @@ theorem length_le_longest (blocks : List Block) (block : Block) (h : block ∈ b
       simp only [longest] at this
       omega
 
-/-- Every detail is one line of its operation's group. -/
-theorem details_counted (contract : Contract) (operation : Nat) (block : Block)
-    (h : contract.operations[operation]? = some block) :
-    inGroup (.details operation) (items contract) = block.lines.length := by
-  have hle := length_le_longest _ _ (List.mem_of_getElem? h)
-  unfold items detailItems
-  rw [inGroup_append, inGroup_append, rounds_count _ _ _ h]
-  rw [inGroup_eq_zero _ (schemaItems 0 _), inGroup_eq_zero _ (contract.flags.map _)]
-  · omega
-  · simp
-  · intro item h
-    rcases schemaItems_group _ _ _ h with h | ⟨schema, h, _⟩ <;> simp [h]
+theorem detailItems_lines (operations : List Block) (operation : Nat) :
+    linesOf (.details operation) (detailItems operations) =
+      ((operations[operation]?).map (·.lines)).getD [] := by
+  have h := roundsUpTo_lines operations operation (longest operations)
+  unfold detailItems
+  unfold roundsUpTo at h
+  rw [h]
+  cases hblock : operations[operation]? with
+  | none => simp
+  | some block =>
+    exact List.take_of_length_le (length_le_longest _ _ (List.mem_of_getElem? hblock))
+
+/-- Every optional line of the contract is in the list exactly once, under its
+own group and in its own order. -/
+theorem items_lines (contract : Contract) (group : Group) :
+    linesOf group (items contract) = ownLines contract group := by
+  have hdetails : (∀ operation, group ≠ .details operation) →
+      linesOf group (detailItems contract.operations) = [] := by
+    intro hgroup
+    apply linesOf_eq_nil
+    intro item hitem
+    obtain ⟨operation, h1, _⟩ := detailItems_group _ _ hitem
+    rw [h1]
+    exact fun heq => hgroup operation heq.symm
+  have hschemas : group ≠ .schemas → (∀ schema, group ≠ .fields schema) →
+      linesOf group (schemaItems 0 contract.schemas) = [] := by
+    intro hhead hfield
+    apply linesOf_eq_nil
+    intro item hitem
+    rcases schemaItems_group _ _ _ hitem with h | ⟨schema, h, _⟩
+    · rw [h]; exact fun heq => hhead heq.symm
+    · rw [h]; exact fun heq => hfield schema heq.symm
+  have hflags : group ≠ .flags →
+      linesOf group (contract.flags.map (Item.mk .flags)) = [] := by
+    intro hgroup
+    apply linesOf_eq_nil
+    intro item hitem
+    simp only [List.mem_map] at hitem
+    obtain ⟨line, _, rfl⟩ := hitem
+    exact fun heq => hgroup heq.symm
+  unfold items
+  rw [linesOf_append, linesOf_append]
+  cases group with
+  | details operation =>
+    rw [detailItems_lines, hschemas (by simp) (by simp), hflags (by simp)]
+    simp [ownLines]
+  | schemas =>
+    rw [hdetails (by simp), schemaItems_heads, hflags (by simp)]
+    simp [ownLines]
+  | fields schema =>
+    have := schemaItems_fields contract.schemas 0 schema
+    rw [Nat.zero_add] at this
+    rw [hdetails (by simp), this, hflags (by simp)]
+    simp [ownLines]
+  | flags =>
+    rw [hdetails (by simp), hschemas (by simp) (by simp), linesOf_map_mk]
+    simp [ownLines]
+
+/-- So the number of lines a group has is the number the markers count. -/
+theorem group_counted (contract : Contract) (group : Group) :
+    inGroup group (items contract) = (ownLines contract group).length := by
+  rw [← linesOf_length, items_lines]
+
+/-- The shown lines of a group are its first ones: a renderer that prints the
+first `shown` lines of every block prints exactly the lines that `cost`
+counts. -/
+theorem shown_lines_are_first (contract : Contract) (count : Nat) (group : Group) :
+    linesOf group ((items contract).take count) =
+      (ownLines contract group).take (shown contract count group) := by
+  have hsplit := linesOf_append group ((items contract).take count) ((items contract).drop count)
+  rw [List.take_append_drop, items_lines] at hsplit
+  rw [hsplit, shown, ← linesOf_length, List.take_left]
 
 theorem mem_markers (contract : Contract) (count : Nat) (group : Group)
     (hmem : group ∈ groups contract) (hopen : opened contract count group = true)
@@ -524,7 +640,8 @@ theorem no_silent_omission (contract : Contract) (count : Nat) (item : Item)
           rw [hgroup] at hmem
           simpa [groups] using hmem
         have := shown_add_hidden contract count .schemas
-        rw [schemas_counted] at this
+        rw [group_counted] at this
+        simp only [ownLines, List.length_map] at this
         omega
 
 /-- The view with every line has no marker, and costs what its lines cost. -/
@@ -619,28 +736,151 @@ theorem shown_fields_have_their_schema (contract : Contract) (count schema : Nat
   have := schemaItems_prefix contract.schemas 0 _ schema (by simpa using h)
   omega
 
-/-- Schemas are hidden from the end of their order: a shown schema has every
-earlier one shown too. -/
-theorem earlier_schemas_shown_first (contract : Contract) (count first second : Nat)
-    (hle : first ≤ second) (h : opened contract count (.fields second) = true) :
-    opened contract count (.fields first) = true := by
-  simp only [opened, decide_eq_true_eq] at h ⊢
-  omega
+/-- Details come first: while an operation lacks a detail, no schema is shown. -/
+theorem details_before_schemas (contract : Contract) (count operation : Nat)
+    (h : 0 < hidden contract count (.details operation)) :
+    shown contract count .schemas = 0 ∧ shown contract count .flags = 0 := by
+  have hrest : ∀ item ∈ schemaItems 0 contract.schemas ++ contract.flags.map (Item.mk .flags),
+      item.group ≠ .details operation := by
+    intro item hitem
+    rcases List.mem_append.mp hitem with hitem | hitem
+    · rcases schemaItems_group _ _ _ hitem with h | ⟨schema, h, _⟩ <;> simp [h]
+    · simp only [List.mem_map] at hitem
+      obtain ⟨line, _, rfl⟩ := hitem
+      simp
+  by_cases hle : count ≤ (detailItems contract.operations).length
+  · have htake : (items contract).take count = (detailItems contract.operations).take count := by
+      unfold items
+      rw [List.take_append_of_le_length hle]
+    unfold shown
+    rw [htake]
+    constructor <;>
+    · apply inGroup_eq_zero
+      intro item hitem
+      obtain ⟨other, h1, _⟩ := detailItems_group _ _ (List.mem_of_mem_take hitem)
+      simp [h1]
+  · exfalso
+    unfold hidden items at h
+    rw [List.drop_append, List.drop_eq_nil_of_le (by omega), List.nil_append] at h
+    rw [inGroup_eq_zero _ _ fun item hitem => hrest item (List.mem_of_mem_drop hitem)] at h
+    omega
+
+/-- Flags come last: while a schema or a field is missing, no flag is shown. -/
+theorem schemas_before_flags (contract : Contract) (count : Nat) (group : Group)
+    (hgroup : group ≠ .flags) (h : 0 < hidden contract count group) :
+    shown contract count .flags = 0 := by
+  have hitems : items contract = (detailItems contract.operations ++
+      schemaItems 0 contract.schemas) ++ contract.flags.map (Item.mk .flags) := by
+    simp [items]
+  by_cases hle : count ≤ (detailItems contract.operations ++
+      schemaItems 0 contract.schemas).length
+  · unfold shown
+    rw [hitems, List.take_append_of_le_length hle]
+    apply inGroup_eq_zero
+    intro item hitem
+    rcases List.mem_append.mp (List.mem_of_mem_take hitem) with hitem | hitem
+    · obtain ⟨other, h1, _⟩ := detailItems_group _ _ hitem
+      simp [h1]
+    · rcases schemaItems_group _ _ _ hitem with h | ⟨schema, h, _⟩ <;> simp [h]
+  · exfalso
+    unfold hidden at h
+    rw [hitems, List.drop_append, List.drop_eq_nil_of_le (by omega), List.nil_append] at h
+    rw [inGroup_eq_zero] at h
+    · omega
+    · intro item hitem
+      have := List.mem_of_mem_drop hitem
+      simp only [List.mem_map] at this
+      obtain ⟨line, _, rfl⟩ := this
+      exact fun heq => hgroup heq.symm
+
+theorem roundsUpTo_fair (operations : List Block) (rounds count first second : Nat) :
+    inGroup (.details first) ((roundsUpTo operations rounds).take count) ≤
+        inGroup (.details second) ((roundsUpTo operations rounds).take count) + 1 ∨
+      inGroup (.details second) ((roundsUpTo operations rounds).take count) =
+        min rounds (((operations[second]?).map (·.lines)).getD []).length := by
+  induction rounds with
+  | zero => simp [roundsUpTo, inGroup]
+  | succ rounds ih =>
+    have htotal : ∀ operation limit, inGroup (.details operation) (roundsUpTo operations limit) =
+        min limit (((operations[operation]?).map (·.lines)).getD []).length := by
+      intro operation limit
+      rw [← linesOf_length, roundsUpTo_lines, List.length_take]
+    have hle : ∀ operation, inGroup (.details operation)
+        ((roundsUpTo operations (rounds + 1)).take count) ≤
+          inGroup (.details operation) (roundsUpTo operations (rounds + 1)) := by
+      intro operation
+      exact List.Sublist.countP_le (List.take_sublist _ _)
+    have h1 := hle first
+    have h2 := hle second
+    rw [htotal] at h1 h2
+    by_cases hcount : count ≤ (roundsUpTo operations rounds).length
+    · rw [roundsUpTo_succ, List.take_append_of_le_length hcount]
+      rcases ih with h | h
+      · exact .inl h
+      · have h3 : inGroup (.details first) ((roundsUpTo operations rounds).take count) ≤
+            inGroup (.details first) (roundsUpTo operations rounds) :=
+          List.Sublist.countP_le (List.take_sublist _ _)
+        rw [htotal] at h3
+        omega
+    · have h3 : inGroup (.details second) (roundsUpTo operations rounds) ≤
+          inGroup (.details second) ((roundsUpTo operations (rounds + 1)).take count) := by
+        rw [roundsUpTo_succ, List.take_append, List.take_of_length_le (by omega), inGroup_append]
+        omega
+      rw [htotal] at h3
+      omega
+
+/-- Details are shared out evenly: no operation shows two more than another
+that still has some hidden. -/
+theorem details_shared_evenly (contract : Contract) (count first second : Nat)
+    (h : 0 < hidden contract count (.details second)) :
+    shown contract count (.details first) ≤ shown contract count (.details second) + 1 := by
+  have hrest : ∀ operation limit, inGroup (.details operation)
+      ((schemaItems 0 contract.schemas ++ contract.flags.map (Item.mk .flags)).take limit) = 0 := by
+    intro operation limit
+    apply inGroup_eq_zero
+    intro item hitem
+    rcases List.mem_append.mp (List.mem_of_mem_take hitem) with hitem | hitem
+    · rcases schemaItems_group _ _ _ hitem with h | ⟨schema, h, _⟩ <;> simp [h]
+    · simp only [List.mem_map] at hitem
+      obtain ⟨line, _, rfl⟩ := hitem
+      simp
+  have hshown : ∀ operation, shown contract count (.details operation) =
+      inGroup (.details operation)
+        ((roundsUpTo contract.operations (longest contract.operations)).take count) := by
+    intro operation
+    unfold shown items
+    rw [List.take_append, inGroup_append, hrest]
+    rfl
+  have htotal := shown_add_hidden contract count (.details second)
+  rw [group_counted] at htotal
+  simp only [ownLines] at htotal
+  rw [hshown] at htotal
+  rw [hshown, hshown]
+  rcases roundsUpTo_fair contract.operations (longest contract.operations) count first second with
+    hfair | hfair
+  · exact hfair
+  · have hlongest : (((contract.operations[second]?).map (·.lines)).getD []).length ≤
+        longest contract.operations := by
+      cases hblock : contract.operations[second]? with
+      | none => simp
+      | some block => exact length_le_longest _ _ (List.mem_of_getElem? hblock)
+    omega
 
 /-! ## Citations -/
 
-/-- Every printed citation is the one the evidence sidecar has for that
-element. -/
+/-- Every printed citation is the one of the sidecar's entry for that element. -/
 theorem citations_rendered_exist (contract : Contract) (entries : List Bundle.Entry)
     (count pointer citation : Nat)
     (h : (pointer, citation) ∈ citations contract entries count) :
-    ∃ entry ∈ entries, entry.pointer = pointer ∧ entry.citation = some citation := by
+    ∃ entry ∈ entries, Bundle.lookup entries pointer = some entry ∧
+      entry.pointer = pointer ∧ entry.citation = some citation := by
   unfold citations at h
   simp only [List.mem_filterMap, Option.bind_eq_some_iff, Option.map_eq_some_iff,
     Prod.mk.injEq] at h
   obtain ⟨line, _, found, _, entry, hlookup, value, hvalue, rfl, rfl⟩ := h
-  unfold Bundle.lookup at hlookup
-  refine ⟨entry, List.mem_of_find?_eq_some hlookup, ?_, hvalue⟩
-  simpa using List.find?_some hlookup
+  have hfind := hlookup
+  unfold Bundle.lookup at hfind
+  refine ⟨entry, List.mem_of_find?_eq_some hfind, hlookup, ?_, hvalue⟩
+  simpa using List.find?_some hfind
 
 end Nasca.Context

@@ -62,7 +62,7 @@ def contracts : List Contract :=
           (List.range flags).map fun index => ⟨index + 2, none⟩⟩
 
 def entries : List Bundle.Entry :=
-  [⟨1, 0, some 10⟩, ⟨2, 1, none⟩, ⟨4, 2, some 40⟩, ⟨4, 0, some 41⟩, ⟨5, 0, some 50⟩,
+  [⟨1, 0, some 10⟩, ⟨2, 1, none⟩, ⟨2, 0, some 21⟩, ⟨4, 2, some 40⟩, ⟨4, 0, some 41⟩, ⟨5, 0, some 50⟩,
     ⟨7, 3, some 70⟩, ⟨8, 0, some 80⟩]
 
 def entryJson (entry : Bundle.Entry) : Json :=
@@ -94,6 +94,9 @@ def vectors : Vectors := {
       cases := contracts.flatMap fun contract => (budgets contract).map fun budget =>
         case (Json.mkObj [("contract", contractJson contract), ("budget", toJson budget)])
           (optNatJson (plan markerCost budget contract)) },
+    { lean := "smallest", rust := "smallest",
+      cases := contracts.map fun contract =>
+        case (contractJson contract) (toJson (smallest markerCost contract)) },
     { lean := "citations", rust := "citations",
       cases := contracts.flatMap fun contract => (counts contract).map fun count =>
         case (Json.mkObj [("contract", contractJson contract),
