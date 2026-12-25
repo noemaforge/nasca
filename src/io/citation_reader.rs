@@ -57,6 +57,7 @@ use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{description_allowed, is_valid_route_path};
 use crate::core::lexical::{self, Family};
 use crate::core::path_template::normalize_path_template;
+use crate::core::route_anchor::{self, LiteralSpan};
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
 use crate::io::js_lex::JsLexTracker;
 use crate::io::store::DropRecord;
@@ -706,7 +707,13 @@ pub fn operation_anchor_matches_in(
     {
         return true;
     }
-    if language == AnchorLanguage::Python && fastapi_operation_anchor_matches(text, method, path) {
+    if let AnchorLanguage::Other(_) = language {
+        return declared_route_matches(text, method, path, language);
+    }
+    if language == AnchorLanguage::Python
+        && (fastapi_operation_anchor_matches(text, method, path)
+            || declared_route_matches(text, method, path, language))
+    {
         return true;
     }
     let declarations = route_declaration_slices(text, language);
@@ -741,6 +748,44 @@ pub fn operation_anchor_matches_in(
         });
     }
     fallback_operation_matches(text, method, path, language)
+}
+
+/// Whether one declaration names both `path` and `method`
+/// ([`route_anchor`]). Python accepts only `methods=[...]` arguments, as Flask
+/// writes them: its other shapes have their own rules.
+fn declared_route_matches(text: &str, method: &str, path: &str, language: AnchorLanguage) -> bool {
+    let Some(method) = route_anchor::method_id(method) else {
+        return false;
+    };
+    let labelled_only = language == AnchorLanguage::Python;
+    let method_labels: &[&str] = if labelled_only {
+        &["methods"]
+    } else {
+        &["method", "methods", "via"]
+    };
+    let literals: Vec<LiteralSpan> = find_string_spans(text, language)
+        .iter()
+        .map(|span| literal_span(text, span.content_start, span.content_end))
+        .collect();
+    let tokens = route_anchor::tokenize(text, &literals, path, method_labels);
+    route_anchor::anchor_matches(labelled_only, method, 1, &tokens)
+}
+
+/// The literal around some string content, with its one or three quotes.
+fn literal_span(text: &str, content_start: usize, content_end: usize) -> LiteralSpan {
+    let bytes = text.as_bytes();
+    let quote = bytes[content_start - 1];
+    let quotes = if content_start >= 3 && bytes[content_start - 3..content_start] == [quote; 3] {
+        3
+    } else {
+        1
+    };
+    LiteralSpan {
+        start: content_start - quotes,
+        content_start,
+        content_end,
+        end: (content_end + quotes).min(text.len()),
+    }
 }
 
 /// Whether `text` contains a balanced Rust `.fallback(...)` or

@@ -54,6 +54,7 @@ mod tests {
         Location, ReadScope, ReadTarget, Refusal, RepoPath, RootFacts, TrackProbe, classify,
         from_git, pinned_commit, read_path, read_scope, scope_paths, to_git,
     };
+    use crate::core::route_anchor::{Label, Token, anchor_matches};
     use serde_json::{Value, json};
 
     const EVIDENCE_JSON: &str = include_str!("../../formal/oracle/Evidence.json");
@@ -67,6 +68,7 @@ mod tests {
     const REPO_SCOPE_JSON: &str = include_str!("../../formal/oracle/RepoScope.json");
     const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
+    const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
 
     // ---------------------------------------------------------------------
     // JSON decoding helpers (documented Lean -> Rust encoding)
@@ -800,6 +802,29 @@ mod tests {
             "missingEvidence" => PortFailureClass::MissingEvidence,
             "fingerprintSkew" => PortFailureClass::FingerprintSkew,
             other => panic!("unknown PortFailureClass {other:?}"),
+        }
+    }
+
+    fn parse_token(value: &Value) -> Token {
+        if let Some(object) = value.as_object() {
+            return match object.get("word") {
+                Some(method) => Token::Word(parse_opt_nat(method, "Token.word")),
+                None => Token::Literal(
+                    expect_u64(get(object, "literal", "Token"), "Token.literal"),
+                    parse_opt_nat(get(object, "method", "Token"), "Token.method"),
+                ),
+            };
+        }
+        match expect_str(value, "Token") {
+            "labelPath" => Token::Label(Label::Path),
+            "labelMethod" => Token::Label(Label::Method),
+            "labelOther" => Token::Label(Label::Other),
+            "opener" => Token::Opener,
+            "closer" => Token::Closer,
+            "comma" => Token::Comma,
+            "join" => Token::Join,
+            "symbol" => Token::Symbol,
+            other => panic!("unknown token {other}"),
         }
     }
 
@@ -2346,6 +2371,40 @@ mod tests {
                     |lines| json!(lines),
                 ),
 
+                // RouteAnchor
+                ("RouteAnchor", "anchor_matches") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "anchorMatches input");
+                        (
+                            expect_bool(
+                                get(object, "labelledOnly", "anchorMatches input"),
+                                "anchorMatches.labelledOnly",
+                            ),
+                            expect_u64(
+                                get(object, "method", "anchorMatches input"),
+                                "anchorMatches.method",
+                            ),
+                            expect_u64(
+                                get(object, "path", "anchorMatches input"),
+                                "anchorMatches.path",
+                            ),
+                            parse_vec(
+                                get(object, "tokens", "anchorMatches input"),
+                                "anchorMatches.tokens",
+                                parse_token,
+                            ),
+                        )
+                    },
+                    |(labelled_only, method, path, tokens)| {
+                        anchor_matches(labelled_only, method, path, &tokens)
+                    },
+                    |value| expect_bool(value, "anchorMatches output"),
+                    |value| json!(value),
+                ),
+
                 _ => panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
                 ),
@@ -2534,7 +2593,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_68_function_entries_and_4715_cases() {
+    fn replays_route_anchor_oracle_vectors() {
+        let (functions, cases) = replay_model("RouteAnchor", ROUTE_ANCHOR_JSON);
+        assert_eq!((functions, cases), (1, 854));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_69_function_entries_and_5569_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2547,6 +2612,7 @@ mod tests {
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 593),
+            ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 854),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2560,7 +2626,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 68);
-        assert_eq!(total_cases, 4715);
+        assert_eq!(total_functions, 69);
+        assert_eq!(total_cases, 5569);
     }
 }

@@ -1208,9 +1208,9 @@ and `expvar.Handler(`.
 ## Fallback `register-route`
 
 The citation-gated fallback (`nasca register-route` or MCP
-`nasca_register_route`) is always available for frameworks without a built-in
-adapter (Next.js, Django, Flask, Spring, Rails, and others) and dynamically computed
-routes. It does not use a framework adapter; it registers one route after the
+`nasca_register_route`) is always available for routes that no built-in adapter
+finds, provided the source has a declaration it can check (see
+[Accepted declarations](#accepted-declarations)). It does not use a framework adapter; it registers one route after the
 citation gate and conflict checks pass. See the
 [CLI and MCP reference](./cli-and-mcp.mdx) for flags and payloads.
 
@@ -1244,6 +1244,35 @@ Behavior:
   handler citations as source spans, the current verified schema index, and
   canonical task id `route:<METHOD> <path>`. The `RegisterRouteResult`
   reports `discovery_source` `"agent_registered"` and status `"pending"`.
+
+### Accepted declarations
+
+The cited span must contain one declaration that names both the method and the
+path. Rust, JavaScript/TypeScript, Go and Python files use the shapes their
+adapters use. Python also accepts Flask's `methods=[...]`. Files in every other
+language accept these forms:
+
+| Form | Examples |
+| --- | --- |
+| The method applied to the path | `get "/nodes"` (Rails, Phoenix, Sinatra), `get("/nodes")` (Ktor), `router.get("/nodes", h)` (Zig), `Route::get("/nodes", ...)` (Laravel), `@GetMapping("/nodes")` (Spring), `app.MapGet("/nodes", ...)`, `[HttpGet("/nodes")]` (ASP.NET), `@http.get(path: "/nodes")` (Blood) |
+| A call or tuple that holds the path and names the method | `@RequestMapping(value = "/nodes", method = RequestMethod.GET)` (Spring), `{"/nodes", handler, [get]}` (Erlang), `match("/nodes", via: [:get])` (Rails) |
+
+- The path is a whole string literal: the first argument, or labelled `path` or
+  `value`. A concatenated or interpolated path is refused.
+- The method is spelled `get`, `GET` or `Get`, alone or as `GetMapping`,
+  `MapGet` or `HttpGet`. In the second form it is under a `method`, `methods` or
+  `via` label, or an item of a list. A handler that happens to be called `get`
+  does not count.
+- Register the path as the declaration spells it. A prefix declared elsewhere,
+  such as a class-level `@RequestMapping("/api")`, is not joined.
+
+The check is lexical: it does not know whether `client.get("/nodes")` in a Java
+file is a server route or an HTTP client call. Review registered routes.
+
+These declarations are refused, because the method or the path is not in the
+declaration: Django `path("nodes", view)`, Next.js `export async function GET()`
+in `app/nodes/route.ts`, Gleam `Get, ["nodes"] -> ...`, a Flask `@app.route`
+without `methods`, and a Rails `match` without parentheses.
 
 The fallback's trust position mirrors `Discovery.lean`: it can only produce
 an `agent_registered` claim graded `cited` with gate status `pending`, and it

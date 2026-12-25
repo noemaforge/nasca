@@ -14,6 +14,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/RepoScope.json`
 - `formal/oracle/ClaimScan.json`
 - `formal/oracle/Lexical.json`
+- `formal/oracle/RouteAnchor.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -125,3 +126,6 @@ T2.7 decoder must map:
 - **Lexical**: `familyOf` (every listed extension plus unlisted ones and
   none) and `scanText` (16 families x 32 texts covering each comment style,
   nesting, unclosed comments, triple quotes, escapes and globs).
+- **RouteAnchor**: `anchorMatches` (28 declarations and near misses, and every
+  token sequence of length two or less as call arguments, after a method, and as
+  later arguments; each under both rules).

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `register-route` accepts ordinary route declarations from frameworks without
+  an adapter (issue #185): Spring, Rails, Phoenix, Sinatra, Erlang, Zig,
+  ASP.NET, Ktor, Laravel and Blood, and Flask's `methods=[...]`. One declaration
+  must name both the path, as a whole string literal, and the method. Files in
+  languages without a dedicated lexer no longer accept Rust- or Python-style
+  shapes such as `.route("/x", get(h))`. Django, Next.js and Gleam routes are
+  still refused, and `docs/adapters.mdx` now lists what is accepted. The rule is
+  modelled and proved in `formal/NascaProofs/RouteAnchor.lean`.
 - The port gate now checks that the port's `evidence.json` supports its
   contract, not only that the file exists (issue #186). An element in scope with
   no admissible, cited entry is an `EVIDENCE-MISSING` record and fails with exit

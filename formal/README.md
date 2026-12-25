@@ -14,7 +14,8 @@ with no `sorry`, no `native_decide`, and every theorem must rest on Lean's
 standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
-> Brief, Fingerprint, PortGate, RepoScope, ClaimScan, and Lexical. Their models and proofs, the axiom audit,
+> Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical, and
+> RouteAnchor. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -55,6 +56,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
 | `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
+| `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issue #185) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -77,7 +79,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(217 in total), including all supporting lemmas, and
+(236 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -222,6 +224,16 @@ refusal.
 | `family_extensions_unique` / `no_extension_is_fallback` | Every extension has one family; unlisted and missing extensions use the fallback rules. |
 | Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_local`, `step_local`, `scanFrom_local`, `carry_local`, `slashLine_is_line_local`) | State-shape lemmas used above; all are audited. |
 
+### `RouteAnchor.lean` (`src/core/route_anchor.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `anchor_needs_path` / `anchor_needs_method` | An anchored span contains the path as a whole string literal and a name or literal that spells the method. |
+| `other_method_head_never_matches` | A group headed by one method never anchors another: `post("/nodes", [get])` is not `GET /nodes`. |
+| `declarations_do_not_mix` / `handler_name_is_not_a_method` / `concatenated_path_is_refused` / `no_method_is_refused` | Near misses that must stay refused. |
+| `command_form` / `call_form` / `labelled_path_form` / `labelled_method_form` / `tuple_form` / `flask_form` | The declarations of issue #185 that are accepted. |
+| Supporting lemmas (`hasPath_cons`, `hasMethod_cons`, `pathArgument_hasPath`, `methodArgument_hasMethod`, `commandMatches_spec`, `anchorFrom_spec`) | Used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -276,7 +288,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, and `Lexical` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, and `RouteAnchor` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

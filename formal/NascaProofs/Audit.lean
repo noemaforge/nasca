@@ -17,6 +17,7 @@ import NascaProofs.PortGate
 import NascaProofs.RepoScope
 import NascaProofs.ClaimScan
 import NascaProofs.Lexical
+import NascaProofs.RouteAnchor
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -244,3 +245,23 @@ import NascaProofs.Lexical
 #print axioms Nasca.Lexical.apostrophe_in_comment_is_harmless
 #print axioms Nasca.Lexical.commented_field_is_blank
 #print axioms Nasca.Lexical.glob_in_string_is_not_a_comment
+
+#print axioms Nasca.RouteAnchor.hasPath_cons
+#print axioms Nasca.RouteAnchor.hasMethod_cons
+#print axioms Nasca.RouteAnchor.pathArgument_hasPath
+#print axioms Nasca.RouteAnchor.methodArgument_hasMethod
+#print axioms Nasca.RouteAnchor.commandMatches_spec
+#print axioms Nasca.RouteAnchor.anchorFrom_spec
+#print axioms Nasca.RouteAnchor.anchor_needs_path
+#print axioms Nasca.RouteAnchor.anchor_needs_method
+#print axioms Nasca.RouteAnchor.other_method_head_never_matches
+#print axioms Nasca.RouteAnchor.command_form
+#print axioms Nasca.RouteAnchor.call_form
+#print axioms Nasca.RouteAnchor.labelled_path_form
+#print axioms Nasca.RouteAnchor.labelled_method_form
+#print axioms Nasca.RouteAnchor.tuple_form
+#print axioms Nasca.RouteAnchor.flask_form
+#print axioms Nasca.RouteAnchor.declarations_do_not_mix
+#print axioms Nasca.RouteAnchor.handler_name_is_not_a_method
+#print axioms Nasca.RouteAnchor.concatenated_path_is_refused
+#print axioms Nasca.RouteAnchor.no_method_is_refused

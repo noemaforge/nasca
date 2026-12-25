@@ -127,3 +127,11 @@ read_digest = "v1:sha256:c4dc503e92bb56cd43925cab903f4c12ddf786165658e1b791a8407
 rust = [
   "src/core/lexical.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/RouteAnchor.lean"
+read_digest = "v1:sha256:4d93a2b4e5fb325a294badf5fe103f46479ac5ab3f6dd8297dae038ec4abe75c"
+# Lexing and the spelling of method names (`tokenize`) are outside the model.
+rust = [
+  "src/core/route_anchor.rs",
+]

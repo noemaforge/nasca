@@ -1,8 +1,9 @@
 /-
 # `lake exe oracle`: write the differential-oracle vectors
 
-Evaluates the eleven Lean models (`Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`) over exhaustive or fixed representative inputs and writes one JSON
+Evaluates the twelve Lean models (`Evidence`, `Citation`, `Discovery`, `Merge`,
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`,
+`RouteAnchor`) over exhaustive or fixed representative inputs and writes one JSON
 file per model to `formal/oracle/` (or to the directory given as the only
 argument). `src/core/formal_oracle.rs` replays the inputs through the Rust
 `src/core/` functions and asserts the same outputs. See `formal/README.md`,
@@ -20,6 +21,7 @@ import OracleExport.PortGateVectors
 import OracleExport.RepoScopeVectors
 import OracleExport.ClaimScanVectors
 import OracleExport.LexicalVectors
+import OracleExport.RouteAnchorVectors
 
 open Nasca.Oracle
 
@@ -34,7 +36,8 @@ def allVectors : List Vectors := [
   PortGateVectors.vectors,
   RepoScopeVectors.vectors,
   ClaimScanVectors.vectors,
-  LexicalVectors.vectors
+  LexicalVectors.vectors,
+  RouteAnchorVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do

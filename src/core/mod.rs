@@ -21,3 +21,4 @@ pub mod path_template;
 pub mod port_gate;
 pub mod probe;
 pub mod repo_scope;
+pub mod route_anchor;

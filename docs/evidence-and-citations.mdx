@@ -391,6 +391,10 @@ The span must anchor the route in the same declaration or class block:
 - **Rust fallback:** a balanced `.fallback(...)` or `.fallback_service(...)`
   declaration anchors only the canonical `GET /*` static-fallback operation.
   Any other method or path requires the normal route or handler rules.
+- **Other languages:** one declaration names the path, as a whole string
+  literal, and the method: `get("/x")`, `@GetMapping("/x")`,
+  `{"/x", handler, [get]}`. Flask's `methods=["GET"]` is accepted in Python. See
+  [accepted declarations](./adapters.mdx#accepted-declarations).
 - **Go registrations:** a balanced `mux.HandleFunc("GET /x", h)` /
   `mux.Handle(...)` / `http.HandleFunc(...)` call, a chi `r.Get(...)`-style
   call, `r.Handle`/`HandleFunc`, or `r.Method("GET", "/x", h)` must carry the
