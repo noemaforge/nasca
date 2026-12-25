@@ -428,6 +428,7 @@ paths:
           application/xml: {schema: {type: object, properties: {n: {type: integer}}}, encoding: {n: {contentType: a}}}
       responses: {"204": {description: d}}
   /away: {$ref: "paths.yaml#/Away"}
+  /gone: {$ref: "paths.yaml#/Gone"}
 webhooks: {one: {post: {responses: {}}}, two: {post: {responses: {}}}}
 components:
   securitySchemes:
@@ -437,7 +438,7 @@ components:
 "##,
     );
     assert!(text.contains(
-        "\nNot in this view: webhooks 2, callbacks 1, path items in other documents 1, \
+        "\nNot in this view: webhooks 2, callbacks 1, path items in other documents 2, \
          servers of single paths or operations 1, encodings 1, links 1\n"
     ));
     let (_, body) = text.split_once("## Operations\n").expect("operations");
