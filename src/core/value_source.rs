@@ -70,46 +70,97 @@ pub fn pattern_anchors(
     let plain = |text: &str| text.replace("\\/", "/");
     let pattern = plain(pattern);
     let raws = scan(language, text, literals);
-    // A flag changes what the expression accepts, and a pattern cannot say it.
-    let flagged = |at: usize| {
-        let after = &raws[at + 1..];
-        let option = matches!(after, [comma, Raw::Text(flags), ..]
-            if comma.is(",") && changes_matches(flags));
-        let end = after
-            .iter()
-            .position(|raw| raw.is(")") || *raw == Raw::Newline)
-            .unwrap_or(after.len());
-        option
-            || after[..end].windows(2).any(|raws| {
-                let Raw::Word(word) = raws[1] else {
-                    return false;
-                };
-                raws[0].is(".") && matches!(word, "I" | "M" | "S" | "X")
-                    || [
-                        "ignorecase",
-                        "caseinsensitive",
-                        "multiline",
-                        "dotmatcheslineseparators",
-                        "dotall",
-                        "verbose",
-                    ]
-                    .contains(&normalized(word).as_str())
-            })
-    };
+    let groups = Groups::new(&raws);
+    let flagged = |at: usize| has_flag(&raws, &groups, at);
     (0..raws.len()).any(|at| match &raws[at] {
         Raw::Text(own) => {
             let own = plain(own);
             // PHP writes the delimiters into the string: `"/^a$/"`.
-            let inner = own
+            // Laravel puts it among other rules: `"required|regex:/^a$/"`.
+            let rule = own
+                .split_once("regex:")
+                .map_or(own.as_str(), |(_, own)| own);
+            let inner = rule
                 .strip_prefix('/')
                 .filter(|_| language == Language::Php)
                 .and_then(|own| own.rsplit_once('/'))
-                .filter(|(_, flags)| !changes_matches(flags))
+                .filter(|(_, flags)| !changes_matches(flags.split('|').next().unwrap_or("")))
                 .map(|(own, _)| own);
             (own == pattern || inner == Some(pattern.as_str())) && !flagged(at)
         }
         _ => false,
     })
+}
+
+/// Words that change what a regular expression matches.
+const FLAGS: [&str; 8] = [
+    "ignorecase",
+    "caseinsensitive",
+    "multiline",
+    "dotmatcheslineseparators",
+    "dotmatchesnewline",
+    "dotall",
+    "verbose",
+    "ignorewhitespace",
+];
+
+/// Whether the call with the regular expression at `at` gives it a flag. A flag
+/// changes what the expression accepts, and a pattern cannot say it.
+fn has_flag(raws: &[Raw<'_>], groups: &Groups, at: usize) -> bool {
+    let open = groups.parent[at].filter(|open| raws[*open].is("("));
+    let end = match open {
+        Some(open) => groups.partner[open].unwrap_or(raws.len()),
+        // The span may start inside the call.
+        None => (at + 1..raws.len())
+            .find(|at| raws[*at].is(")") || (raws[*at] == Raw::Newline && !raws[*at - 1].is(",")))
+            .unwrap_or(raws.len()),
+    };
+    let named = raws[at..end].windows(2).any(|raws| match raws[1] {
+        Raw::Word(word) => {
+            raws[0].is(".") && matches!(word, "I" | "M" | "S" | "X")
+                || FLAGS.contains(&normalized(word).as_str())
+        }
+        _ => false,
+    });
+    if named {
+        return true;
+    }
+    // `new RegExp("^a$", "i")`, but not `.regex(/^a$/, "mix")`
+    let constructs = open.is_none_or(|open| {
+        open.checked_sub(1).is_some_and(|callee| {
+            matches!(raws[callee], Raw::Word(word)
+                if word == "new" || normalized(word).ends_with("regexp"))
+        })
+    });
+    let mut after = raws[at + 1..end].iter().filter(|raw| **raw != Raw::Newline);
+    if constructs
+        && after.next().is_some_and(|raw| raw.is(","))
+        && matches!(after.next(), Some(Raw::Text(flags)) if changes_matches(flags))
+    {
+        return true;
+    }
+    // `RegexBuilder::new("^a$").case_insensitive(true)`
+    let mut next = end + 1;
+    while open.is_some() {
+        while raws.get(next) == Some(&Raw::Newline) {
+            next += 1;
+        }
+        let Some([dot, Raw::Word(word), call]) = raws.get(next..next + 3) else {
+            return false;
+        };
+        if !dot.is(".") || !call.is("(") {
+            return false;
+        }
+        let off = raws.get(next + 3).is_some_and(|raw| raw.is_word("false"));
+        if FLAGS.contains(&normalized(word).as_str()) && !off {
+            return true;
+        }
+        let Some(close) = groups.partner[next + 2] else {
+            return false;
+        };
+        next = close + 1;
+    }
+    false
 }
 
 /// Whether `flags` are those of a regular expression and one of them changes
@@ -223,9 +274,15 @@ fn meaning(label: &str) -> Option<&'static [u64]> {
         "minitems" => &[MIN_ITEMS],
         "maxitems" => &[MAX_ITEMS],
         "len" | "length" | "size" => &[MIN_LENGTH, MAX_LENGTH, MIN_ITEMS, MAX_ITEMS],
-        "example" | "examples" | "multipleof" | "decimalplaces" | "status" | "statuscode"
-        | "loaddefault" | "dumpdefault" | "missing" | "initial" | "fallback" => &[],
-        _ if label.starts_with(DEFAULT) => &[],
+        "multipleof" | "decimalplaces" | "status" | "statuscode" | "loaddefault"
+        | "dumpdefault" | "missing" | "initial" | "fallback" => &[],
+        "maxdigits" => &[],
+        _ if label.starts_with(DEFAULT)
+            || label.ends_with("example")
+            || label.ends_with("examples") =>
+        {
+            &[]
+        }
         _ => return None,
     })
 }
@@ -573,6 +630,12 @@ fn unescaped(language: Language, content: &str, plain: bool) -> String {
     out
 }
 
+/// Words that are no value, so that a `-` after them is a sign.
+const KEYWORDS: [&str; 18] = [
+    "return", "case", "if", "elif", "unless", "while", "until", "when", "not", "in", "and", "or",
+    "is", "assert", "guard", "yield", "then", "else",
+];
+
 fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<'a>> {
     let mut raws: Vec<Raw<'a>> = Vec::new();
     let mut literals = literals.iter().peekable();
@@ -631,7 +694,7 @@ fn scan<'a>(language: Language, text: &'a str, literals: &[LiteralSpan]) -> Vec<
             let signed = raws.last().is_some_and(|raw| raw.is("-") || raw.is("+"))
                 && !matches!(
                     raws.len().checked_sub(2).map(|before| &raws[before]),
-                    Some(Raw::Word(word)) if *word != "return" && *word != "case"
+                    Some(Raw::Word(word)) if !KEYWORDS.contains(word)
                 )
                 && !matches!(
                     raws.len().checked_sub(2).map(|before| &raws[before]),
@@ -840,7 +903,10 @@ impl Members {
         items: Vec<Item>,
         rules: Option<&[String]>,
     ) {
-        let all_renamed = raws.iter().any(|raw| raw.is_word("JsonValue"));
+        // `@JsonValue` or `@get:JsonValue`, but not an import of it.
+        let all_renamed = (1..raws.len()).any(|at| {
+            raws[at].is_word("JsonValue") && (raws[at - 1].is("@") || raws[at - 1].is(":"))
+        });
         for item in items {
             let Raw::Word(name) = raws[item.name] else {
                 continue;
@@ -1185,13 +1251,8 @@ impl Lexer<'_, '_> {
         while at < raws.len() {
             let parent = self.groups.parent[at];
             let arguments = parent.and_then(|parent| calls.get(&parent).copied());
-            // `examples=[50]`
             if (raws[at].is("[") || raws[at].is("{"))
-                && (arguments == Some(Arguments::Clamp)
-                    || self
-                        .labelled()
-                        .and_then(|label| self.ids.meanings.get(&label))
-                        .is_some_and(|bounds| bounds.is_empty()))
+                && self.excludes(at, arguments == Some(Arguments::Clamp))
             {
                 calls.insert(at, Arguments::Clamp);
             }
@@ -1285,6 +1346,14 @@ impl Lexer<'_, '_> {
                             None => {}
                         }
                     }
+                    // `examples={"small": {"value": 7}}`
+                    if arguments == Some(Arguments::Clamp)
+                        && self
+                            .labelled()
+                            .is_some_and(|label| !self.ids.meanings.contains_key(&label))
+                    {
+                        self.label(DEFAULT, Token::Assign);
+                    }
                     let number = self.ids.number(number.clone());
                     self.out.push(Token::Number(number));
                 }
@@ -1331,6 +1400,35 @@ impl Lexer<'_, '_> {
         match self.out.as_slice() {
             [.., Token::Label(label), Token::Assign | Token::Opener] => Some(*label),
             _ => None,
+        }
+    }
+
+    /// Whether the numbers in the bracket at `at` are no bounds, as in
+    /// `examples=[50]`. `outer` says so of the bracket around it.
+    fn excludes(&self, at: usize, outer: bool) -> bool {
+        if self.labelled().is_none() {
+            return outer;
+        }
+        let name = match at.checked_sub(2).map(|name| &self.raws[name]) {
+            Some(Raw::Word(name)) => *name,
+            Some(Raw::Text(name)) => name.as_str(),
+            _ => return outer,
+        };
+        match meaning(&normalized(name)) {
+            Some(bounds) if !self.is_own(name) => bounds.is_empty(),
+            // `limit = [50]` is a default, but `limit: { max: [50, "too big"] }`
+            // describes the element.
+            _ => {
+                let list = self.raws[at].is("[")
+                    && matches!(self.raws.get(at + 1), Some(Raw::Number(_)))
+                    && !self.raws[at - 1].is(":")
+                    && !self.raws[at - 1].is("=>");
+                let default = self
+                    .labelled()
+                    .and_then(|label| self.ids.meanings.get(&label))
+                    .is_some_and(|bounds| bounds.is_empty());
+                outer || (list && default)
+            }
         }
     }
 
@@ -2152,5 +2250,145 @@ mod tests {
         assert!(pattern("a.ts", "z.string().regex(/^a\\/b$/)", "^a\\/b$"));
         assert!(pattern("a.php", "'regex' => '/^a$/'", "^a$"));
         assert!(!pattern("a.php", "'regex' => '/^a$/i'", "^a$"));
+    }
+
+    #[test]
+    fn brackets_below_the_element_keep_their_bounds() {
+        for (file, source, bound_of, value) in [
+            (
+                "a.ts",
+                "limit: { type: Number, min: [1, 'small'], max: [100, 'big'] }",
+                Minimum,
+                "1",
+            ),
+            (
+                "a.ts",
+                "limit: { type: Number, min: [1, 'small'], max: [100, 'big'] }",
+                Maximum,
+                "100",
+            ),
+            (
+                "a.ts",
+                "limit: { validate: { len: [2, 10] } }",
+                MaxLength,
+                "10",
+            ),
+            (
+                "a.ts",
+                "limit: { validate: { len: { args: [2, 10] } } }",
+                MaxLength,
+                "10",
+            ),
+            (
+                "a.ts",
+                "limit: { validate: (v) => v >= 1 && v <= 100 }",
+                Maximum,
+                "100",
+            ),
+            (
+                "a.py",
+                "'limit': {'validator': lambda v: v <= 100}",
+                Maximum,
+                "100",
+            ),
+            (
+                "a.rb",
+                "limit: { inclusion: { in: 1..100 } }",
+                Maximum,
+                "100",
+            ),
+            (
+                "a.php",
+                "'limit' => ['type' => 'integer', 'range' => [1, 100]]",
+                Maximum,
+                "100",
+            ),
+            (
+                "a.py",
+                "if not -90 <= limit <= 90: raise ValueError",
+                Minimum,
+                "-90",
+            ),
+            ("a.py", "assert -90 <= limit <= 90", Minimum, "-90"),
+            ("a.kt", "limit in -90.0..90.0", Minimum, "-90"),
+            ("a.kt", "limit !in -90..90", Minimum, "-90"),
+        ] {
+            assert!(bound(file, source, bound_of, value), "{file}: {source}");
+        }
+        for (file, source, value) in [
+            ("a.py", "limit: int = Query(examples=[50])", "50"),
+            (
+                "a.py",
+                "limit: int = Query(openapi_examples={'a': {'value': 7}})",
+                "7",
+            ),
+            ("a.py", "limit = [50]", "50"),
+            ("a.py", "limit = DecimalField(max_digits=5)", "5"),
+            ("a.py", "if offset -90 <= limit: pass", "-90"),
+        ] {
+            assert!(!bound(file, source, Maximum, value), "{file}: {source}");
+            assert!(!bound(file, source, Minimum, value), "{file}: {source}");
+        }
+    }
+
+    #[test]
+    fn a_flag_counts_anywhere_in_the_call() {
+        let pattern = |file: &str, source: &str| {
+            let id = Constraint::Pattern("^a$".to_owned());
+            anchors(file, source, &["id"], id)
+        };
+        for (file, source) in [
+            ("a.py", "re.compile(\n    r\"^a$\",\n    re.IGNORECASE,\n)"),
+            ("a.py", "    r\"^a$\",\n    re.IGNORECASE,\n)"),
+            ("a.py", "re.compile(\n    r\"^a$\",\n    flags=re.I,\n)"),
+            ("a.py", "re.match(r\"^a$\", str(x), re.IGNORECASE)"),
+            ("a.ts", "new RegExp(\n  \"^a$\",\n  \"i\",\n)"),
+            ("a.kt", "Regex(\n  \"^a$\",\n  RegexOption.IGNORE_CASE,\n)"),
+            (
+                "A.java",
+                "Pattern.compile(\n  \"^a$\",\n  Pattern.CASE_INSENSITIVE)",
+            ),
+            (
+                "a.rs",
+                "RegexBuilder::new(\"^a$\")\n    .size_limit(9)\n    .case_insensitive(true)",
+            ),
+            ("a.php", "'id' => 'required|regex:/^a$/i|max:3'"),
+        ] {
+            assert!(!pattern(file, source), "{file}: {source}");
+        }
+        for (file, source) in [
+            (
+                "a.py",
+                "re.compile(\n    r\"^a$\",\n)\nre.compile(\"b\", re.I)",
+            ),
+            ("a.py", "Field(pattern=r\"\"\"^a$\"\"\")"),
+            ("a.ts", "z.string().regex(/^a$/, 'mix')"),
+            ("a.ts", "new RegExp(\"^a$\", \"u\")"),
+            ("a.rs", "RegexBuilder::new(\"^a$\").case_insensitive(false)"),
+            ("a.php", "'id' => 'required|regex:/^a$/|max:3'"),
+        ] {
+            assert!(pattern(file, source), "{file}: {source}");
+        }
+    }
+
+    #[test]
+    fn conditional_attributes_count() {
+        let source = "#[cfg_attr(feature = \"x\", derive(Debug), serde(rename = \"f\"))]\nFast,";
+        assert!(text("a.rs", source, "f"));
+        assert!(!text("a.rs", source, "x"));
+        assert!(!text("a.rs", source, "Fast"));
+        let wrapped = "#[cfg_attr(\n    feature = \"x\",\n    serde(rename = \"f\")\n)]\nFast,";
+        assert!(text("a.rs", wrapped, "f"));
+        assert!(!text("a.rs", wrapped, "Fast"));
+        assert!(!text(
+            "a.rs",
+            "#[cfg_attr(feature = \"x\", doc = \"f\")]\nFast,",
+            "f"
+        ));
+        assert!(text(
+            "A.kt",
+            "import a.b.JsonValue\nenum class K { FAST }",
+            "FAST"
+        ));
     }
 }

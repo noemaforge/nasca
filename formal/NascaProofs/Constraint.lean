@@ -32,7 +32,7 @@ values a field allows (`enum`) and which bounds they keep (`minimum`,
   literals that follow each other are one literal.
 * In Rust and Python, a string that contains `#` or `//` is kept whole, and so are
   the attributes that describe values (`serde`, `validate`, `garde`, `schemars`,
-  `schema` and `param`). Other attributes are left out.
+  `schema` and `param`), also inside a `cfg_attr`. Other attributes are left out.
 * A number in a calculation, as in `1024 * 1024`, is a `symbol`.
 * `==`, `<=`, `>=`, `=>` and their kind, and everything else without a token of
   its own, are `symbol`.
@@ -101,7 +101,8 @@ Labels:
   `Math.min(100, limit)`. An element called `max` still has the bound of a callee
   or an argument `max`. So do examples, and calls whose number bounds nothing,
   such as `parseInt(x, 10)` or `HTTPException(400)`; every number of a list
-  behind such a label has it too, as in `examples=[50]`.
+  behind such a label has it too, as in `examples=[50]`. A list or an object that
+  describes the element itself, as in `limit: { max: [100, "too big"] }`, does not.
 -/
 
 namespace Nasca.Constraint

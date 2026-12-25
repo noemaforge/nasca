@@ -7462,12 +7462,22 @@ pub(crate) fn constraint_source(source: &str, language: AnchorLanguage) -> Strin
     let line_end = |at: usize| source[at..].find('\n').map_or(source.len(), |end| at + end);
     let mut out = String::with_capacity(source.len());
     let mut at = 0;
+    // What to leave out of a `cfg_attr`, from the last part to the first.
+    let mut parts: Vec<(usize, usize)> = Vec::new();
     while at < bytes.len() {
-        let blank = if rust && source[at..].starts_with("//") || !rust && bytes[at] == b'#' {
+        let blank = if let Some((_, end)) = parts.pop_if(|(start, _)| *start == at) {
+            Some(end)
+        } else if rust && source[at..].starts_with("//") || !rust && bytes[at] == b'#' {
             Some(line_end(at))
         } else if rust && bytes[at] == b'#' {
             rust_attribute(source, at).and_then(|(name, end)| {
                 let end = end.unwrap_or_else(|| line_end(at));
+                if name == "cfg_attr" {
+                    parts = conditional_parts(source, at, end);
+                }
+                if !parts.is_empty() {
+                    return None;
+                }
                 (!CONSTRAINT_ATTRIBUTES.contains(&name)).then_some(end)
             })
         } else if let Some(end) = skip_string_literal_at(source, at, language) {
@@ -7476,7 +7486,10 @@ pub(crate) fn constraint_source(source: &str, language: AnchorLanguage) -> Strin
                 end += 1;
             }
             let literal = &source[at..end];
-            let triple = !rust && (literal.contains("\"\"\"") || literal.contains("'''"));
+            // A docstring on one line is no value, but `Field(pattern=r"""^a$""")` is.
+            let triple = !rust
+                && (literal.contains("\"\"\"") || literal.contains("'''"))
+                && !out.trim_end().ends_with(['=', '(', ',', '[']);
             if !triple && !literal.contains('\n') {
                 out.push_str(literal);
                 at = end;
@@ -7500,6 +7513,69 @@ pub(crate) fn constraint_source(source: &str, language: AnchorLanguage) -> Strin
         }
     }
     out
+}
+
+/// What is not one of [`CONSTRAINT_ATTRIBUTES`] in the `#[cfg_attr(...)]` from
+/// `start` to `end`, from the last part to the first, so that
+/// `cfg_attr(feature = "x", serde(rename = "f"))` reads as `serde(rename = "f")`.
+/// Empty when nothing in it is.
+fn conditional_parts(source: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    // Behind the `#[`, which stays, and before the `]`.
+    let Some(open) = source[start..end].find('[') else {
+        return Vec::new();
+    };
+    let mut from = start + open + 1;
+    let last = end - usize::from(source[..end].ends_with(']'));
+    let mut at = from;
+    let mut parts = Vec::new();
+    while at < last {
+        if let Some(next) = skip_string_literal_at(source, at, AnchorLanguage::Rust) {
+            at = next.max(next_char_boundary(source, at));
+            continue;
+        }
+        let length = source[at..last].find(|c| !word(c)).unwrap_or(last - at);
+        if length == 0 {
+            at = next_char_boundary(source, at);
+            continue;
+        }
+        let name = &source[at..at + length];
+        let call = source[at + length..last].trim_start().starts_with('(');
+        if !call || !CONSTRAINT_ATTRIBUTES.contains(&name) {
+            at += length;
+            continue;
+        }
+        if from < at {
+            parts.push((from, at));
+        }
+        at += length;
+        let mut depth = 0_usize;
+        while at < last {
+            if let Some(next) = skip_string_literal_at(source, at, AnchorLanguage::Rust) {
+                at = next.max(next_char_boundary(source, at));
+                continue;
+            }
+            match source.as_bytes()[at] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let closed = source.as_bytes()[at] == b')' && depth == 0;
+            at = next_char_boundary(source, at);
+            if closed {
+                break;
+            }
+        }
+        from = at;
+    }
+    if parts.is_empty() {
+        return parts;
+    }
+    if from < last {
+        parts.push((from, last));
+    }
+    parts.reverse();
+    parts
 }
 
 /// The name of the attribute at `at` and where it ends, if it does.

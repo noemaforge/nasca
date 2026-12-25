@@ -410,6 +410,17 @@ pub enum Open {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum Conditional {
+    #[cfg_attr(feature = "serde", serde(rename = "f"))]
+    Fast,
+    #[cfg_attr(
+        feature = "serde",
+        serde(rename = "s")
+    )]
+    Slow,
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum TwoNames {
     #[serde(rename(serialize = "s", deserialize = "d"))]
     Fast,
@@ -430,6 +441,7 @@ fn rust_variants_are_listed_only_when_they_are_certain() {
     let tasks = draft_all(dir.path());
     assert_eq!(members(&tasks, "Raw"), json!(["Type", "Plain"]));
     assert_eq!(members(&tasks, "Inline"), json!(["f", "SlowOne"]));
+    assert_eq!(members(&tasks, "Conditional"), json!(["f", "s"]));
     for uncertain in ["Converted", "Open", "TwoNames", "Accent"] {
         assert_eq!(members(&tasks, uncertain), json!([]), "{uncertain}");
     }

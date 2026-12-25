@@ -656,12 +656,12 @@ default (`= 10`, `default=10`, `unwrap_or(10)`, `|| 10`) and a clamp
 (`limit.min(100)`, `Math.min(100, limit)`) show no bound: the service accepts
 other values and changes them. Examples and numbers in a calculation
 (`1024 * 1024`) show none either. A pattern is shown by a string literal or regular
-expression with exactly that text, unless a flag such as `i` changes what it
-matches.
+expression with exactly that text, unless a flag such as `i` in the same call
+changes what it matches. The citation has to include the flags.
 
 In Rust, the attributes `serde`, `validate`, `garde`, `schemars`, `schema` and
-`param` are read. Other attributes, comments and strings of more than one line
-show nothing.
+`param` are read, also inside `cfg_attr`. Other attributes, comments, docstrings
+and strings of more than one line show nothing.
 
 If one value of an `enum` fails, the other values are dropped too, with the
 `drop_reason` of the value that failed: without one of its values the contract
