@@ -121,8 +121,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
-read_against = "c87750cff55a"
-read_digest = "v1:sha256:3d16bdfcd865530367122871d413c5322f73397812e39806f52fb9825ac4ae5d"
+read_against = "c6a03fecbaa6"
+read_digest = "v1:sha256:b7bc0c739c6d26283dce31d53db2c2622f0dd8b2c811f439868c77d429fec7d3"
 # `string_span_at` and `string_spans` find literals in already scanned text,
 # `name_stem` splits a file name, and the index of terminators is only a faster
 # `ahead`; all are outside the model.
