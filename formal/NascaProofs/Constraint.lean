@@ -37,17 +37,22 @@ Members:
   of the enum, a keyword or a type. It carries the texts that the code can send
   for it, and it is a `symbol` where the code sends no text that follows from the
   name.
-* Rust: the text that the `rename_all` rule in the span makes of the name. A span
-  without a rule may be a variant whose enum has one elsewhere, so there the
-  member carries the name and what each of serde's rules makes of it.
+* Rust: the text that serde's `rename_all` in the span makes of the name; the
+  same rule of another crate says nothing. A span without a rule may be a variant
+  whose enum has one elsewhere, so there the member carries the name and what
+  each of serde's rules makes of it.
 * Python: only with `auto()`, and then the name in lower case for a `StrEnum`.
   Any other enum numbers its members, so a member whose class is not in the span
   is a `symbol`.
-* Java, Kotlin and C#: the name, which is what their serializers send.
-* TypeScript, Go, PHP, Swift and other languages: a `symbol`.
+* Java, Kotlin and C#: the name. This is lenient where the span does not show
+  what decides otherwise: C# sends the number unless a converter is set, and a
+  Java enum may have a `@JsonValue` outside the span.
+* Swift: the name, for an enum of strings. In `case done = "finished"` the value
+  follows the member.
+* TypeScript, Go, PHP and other languages: a `symbol`.
 * `renamed` stands right before a member with a wire name of its own, as with
   `#[serde(rename = "done")]` or `@JsonProperty("done")`, and before every member
-  of an enum with a `@JsonValue`.
+  of an enum with a `@JsonValue` in the span.
 * `assign` after a member gives it a value that is sent. The `=` before the
   discriminant of a Rust or C# enum is a `symbol`: `Active = 1` is sent as
   `"Active"`.
@@ -55,21 +60,28 @@ Members:
 Labels:
 
 * A `label` is the name that is given a number, as in `max=5`, or the callee
-  that takes it, as in `.max(5)`. A type between a name and its value is left
-  out, so `limit: int = 10` is `limit = 10`. So is a `value =` directly inside an
-  annotation: `@Max(value = 100)` is `@Max(100)`.
-* The two positional arguments of C#'s `[Range(1, 100)]` are labelled as if they
-  were `Minimum = 1` and `Maximum = 100`.
+  that takes it, as in `.max(5)`. `assign` is the `=` or `:` between a name and
+  its value; `opener` is `(`.
+* A type between a name and its value is kept, since it can hold bounds, and the
+  name is repeated after it: `limit: Annotated[int, Ge(1)] = 10` has the tokens of
+  `limit: Annotated[int, Ge(1)], limit = 10`.
+* A `value =` directly inside an annotation is left out: `@Max(value = 100)` is
+  `@Max(100)`. The two positional arguments of C#'s `[Range(1, 100)]` are labelled
+  as if they were `Minimum = 1` and `Maximum = 100`.
 * A string that is only a number is a `number` where it is the argument of a
-  label, as in `@DecimalMin("0.01")` and `gt=Decimal("0")`. The label is then the
-  outer one.
+  label that the table gives at least one bound, as in `@DecimalMin("0.01")` and
+  `gt=Decimal("0")`, where the label is `gt`. Any other string is a `literal`:
+  `rename = "1"` is a text.
 * The rules in a Go struct tag, as in `validate:"min=1,oneof=a b"`, are tokens
-  like any others, except that the arguments of `oneof` are each a `literal`, or a
-  `number` when they are written as one.
-* `assign` is the `=` or `:` between a name and its value; `opener` is `(`.
-* The table says that the name of the element itself means no bound: `limit: int = 10`
-  is a default. So do `default` and calls that take the default first, such as
-  `Field`, `Query` and `Body`.
+  like any others, except that the arguments of `oneof` are each a `number` when
+  the span shows a numeric field and a `literal` otherwise.
+* A label that means no bound stands for a default or a clamp: `default`; calls
+  that take the default first, such as `Field`, `Query`, `Body` and `unwrap_or`;
+  the operand after `||`, `??` or Python's `or`; the variable that is declared
+  for the element, or a variable of the element's own name, where it is given a
+  value; and a `min` or `max` that computes, as in `limit.min(100)` or
+  `Math.min(100, limit)`. An element called `max` still has the bound of a callee
+  or an argument `max`.
 -/
 
 namespace Nasca.Constraint

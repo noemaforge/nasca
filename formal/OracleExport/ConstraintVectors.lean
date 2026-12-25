@@ -49,6 +49,11 @@ def boundSpans : List (List Token) :=
     (upTo [.number 1, .number 2, .label 1, .label 2, .label 3, .label 4, .assign, .opener]
       4).filter (·.length == 4)
 
+/-- A label reaches the next token and no further. -/
+def farSpans : List (List Token) :=
+  [1, 3].flatMap fun label => [Token.assign, .opener].flatMap fun mark => alphabet.map fun token =>
+    [.label label, mark, token, .number 1]
+
 def checked : List (List (Nat × Bool)) :=
   upTo [(1, true), (1, false), (2, true), (2, false)] 4
 
@@ -68,7 +73,7 @@ def vectors : Vectors where
       cases := valueSpans.map fun span => case (arr (span.map tokenJson))
         (toJson ([.text 1, .text 2, .number 1].map (valueAnchors · span))) },
     { lean := "boundAnchors", rust := "bound_anchors",
-      cases := boundSpans.map fun span => case (arr (span.map tokenJson))
+      cases := (boundSpans ++ farSpans).map fun span => case (arr (span.map tokenJson))
         (toJson ([0, 1].map fun keyword => boundAnchors meanings keyword 1 none span)) },
     { lean := "keptValues", rust := "kept_values",
       cases := checked.map fun items => case (checkedJson items) (toJson (keptValues items)) },
@@ -93,5 +98,12 @@ def query : List Token :=
 example : boundAnchors meanings 0 1 none query = true := by decide
 example : boundAnchors meanings 0 20 none query = false := by decide
 example : boundAnchors meanings 0 10 none [.label 3, .assign, .number 10] = false := by decide
+-- `limit: Annotated[int, Query(ge=1)] = 10`: the type keeps its bound, and the
+-- default is still labelled.
+def annotated : List Token :=
+  [.label 3, .assign, .symbol, .symbol, .symbol, .label 3, .opener, .label 1, .assign, .number 1,
+    .symbol, .symbol, .symbol, .label 3, .assign, .number 10]
+example : boundAnchors meanings 0 1 none annotated = true := by decide
+example : boundAnchors meanings 0 10 none annotated = false := by decide
 
 end Nasca.Oracle.ConstraintVectors
