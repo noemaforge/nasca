@@ -1252,6 +1252,7 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
         return walk;
     };
 
+    let key_headers = api_key_headers(spec);
     if let Some(paths) = root.get("paths").and_then(serde_yaml_ng::Value::as_mapping) {
         for (path_key, item) in paths {
             let Some(path) = path_key.as_str() else {
@@ -1269,7 +1270,7 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
                     continue;
                 }
                 let base = route_pointer(&method, path);
-                walk_operation(&mut walk, &base, &method, path, operation);
+                walk_operation(&mut walk, &base, &method, path, operation, &key_headers);
             }
         }
     }
@@ -1287,7 +1288,14 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
             .and_then(serde_yaml_ng::Value::as_str)
             .unwrap_or("/*")
             .to_owned();
-        walk_operation(&mut walk, STATIC_FALLBACK_POINTER, &method, &path, fallback);
+        walk_operation(
+            &mut walk,
+            STATIC_FALLBACK_POINTER,
+            &method,
+            &path,
+            fallback,
+            &key_headers,
+        );
     }
 
     if let Some(components) = root
@@ -1325,7 +1333,10 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
                     SpecElement {
                         label: "securityScheme",
                         gate_kind: ElementKind::Security,
-                        target: Some(AnchorTarget::security()),
+                        target: Some(match key_headers.get(name) {
+                            Some(header) => AnchorTarget::api_key(*header),
+                            None => AnchorTarget::security(),
+                        }),
                     },
                 );
             }
@@ -1334,12 +1345,53 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
     walk
 }
 
+/// The header of every declared API key that is sent in one, by scheme name.
+fn api_key_headers(spec: &serde_yaml_ng::Value) -> BTreeMap<&str, &str> {
+    let schemes = spec
+        .get("components")
+        .and_then(|components| components.get("securitySchemes"))
+        .and_then(serde_yaml_ng::Value::as_mapping);
+    schemes
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, scheme)| {
+            let text = |key: &str| scheme.get(key).and_then(serde_yaml_ng::Value::as_str);
+            (text("type") == Some("apiKey") && text("in") == Some("header"))
+                .then(|| Some((name.as_str()?, text("name")?)))
+                .flatten()
+        })
+        .collect()
+}
+
+/// What the citation of an operation's `security` must show. One citation can
+/// show that a header is read only for one scheme, so more than one need a
+/// guard.
+fn security_target(
+    security: &serde_yaml_ng::Value,
+    key_headers: &BTreeMap<&str, &str>,
+) -> AnchorTarget {
+    let mut names = security
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_yaml_ng::Value::as_mapping)
+        .flat_map(|requirement| requirement.keys());
+    match (names.next().and_then(|name| name.as_str()), names.next()) {
+        (Some(name), None) => match key_headers.get(name) {
+            Some(header) => AnchorTarget::api_key(*header),
+            None => AnchorTarget::security(),
+        },
+        _ => AnchorTarget::security(),
+    }
+}
+
 fn walk_operation(
     walk: &mut SpecWalk,
     base: &str,
     method: &str,
     path: &str,
     operation: &serde_yaml_ng::Value,
+    key_headers: &BTreeMap<&str, &str>,
 ) {
     walk.require(
         base.to_owned(),
@@ -1490,13 +1542,13 @@ fn walk_operation(
         }
     }
 
-    if operation.get("security").is_some() {
+    if let Some(security) = operation.get("security") {
         walk.require(
             append_token(base, "security"),
             SpecElement {
                 label: "security",
                 gate_kind: ElementKind::Security,
-                target: Some(AnchorTarget::security()),
+                target: Some(security_target(security, key_headers)),
             },
         );
     }

@@ -57,7 +57,7 @@ use crate::core::dependency::Dependency;
 use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{ParameterLocation, description_allowed, is_valid_route_path};
 use crate::core::lexical::{self, Family};
-use crate::core::param_source::{self, Syntax};
+use crate::core::param_source::{self, HeaderUse, Syntax};
 use crate::core::path_template::normalize_path_template;
 use crate::core::route_anchor::{self, LiteralSpan};
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
@@ -228,14 +228,22 @@ impl<'a> AnchorRules<'a> {
                 parameter_anchor_matches_in(text, name, *location, identifier, language)
             }
             (
-                ElementKind::RequestField | ElementKind::ResponseField | ElementKind::Header,
+                ElementKind::RequestField | ElementKind::ResponseField,
                 AnchorTarget::Identifier(name),
             ) => identifier_anchor_matches_in(text, name, language),
+            (ElementKind::Header, AnchorTarget::Identifier(name)) => {
+                let identifier = identifier_anchor_matches_in(text, name, language);
+                header_anchor_matches_in(text, name, HeaderUse::Set, identifier, language)
+            }
             (ElementKind::StatusCode, AnchorTarget::StatusCode(code)) => {
                 status_code_anchor_matches_in(text, *code, self, language)
             }
             (ElementKind::Security, AnchorTarget::Security) => {
                 security_anchor_matches_in(text, language)
+            }
+            (ElementKind::Security, AnchorTarget::ApiKey(header)) => {
+                let guard = security_anchor_matches_in(text, language);
+                header_anchor_matches_in(text, header, HeaderUse::Read, guard, language)
             }
             (ElementKind::Description, AnchorTarget::Description { parent_verified }) => {
                 description_allowed(*parent_verified)
@@ -289,6 +297,9 @@ pub enum AnchorTarget {
     StatusCode(u16),
     /// Auth guard, middleware call, or `requires_auth` declaration.
     Security,
+    /// [`Self::Security`] for an API key sent in this header, also anchored by
+    /// a call that reads the header ([`crate::core::param_key::key_anchors`]).
+    ApiKey(String),
     /// Description annotation, permitted only under a verified parent.
     Description {
         /// Whether the parent element passed verification.
@@ -331,6 +342,12 @@ impl AnchorTarget {
     #[must_use]
     pub const fn security() -> Self {
         Self::Security
+    }
+
+    /// Construct an [`AnchorTarget::ApiKey`].
+    #[must_use]
+    pub fn api_key(header: impl Into<String>) -> Self {
+        Self::ApiKey(header.into())
     }
 
     /// Construct an [`AnchorTarget::Description`] gated on parent verification.
@@ -3270,7 +3287,38 @@ pub fn parameter_anchor_matches_in(
     identifier: bool,
     language: AnchorLanguage,
 ) -> bool {
-    let syntax = match language {
+    // Only Blood's header calls are known, not its parameter lookups.
+    let Some(syntax) = lookup_syntax(language).filter(|syntax| *syntax != Syntax::Blood) else {
+        return identifier;
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let literals = literal_spans(text, language);
+    param_source::anchors(syntax, text, &literals, name, location, identifier)
+}
+
+/// Whether `text` has a call that sets or reads the header `name`, where
+/// `other` is what the older rule says of the same text.
+fn header_anchor_matches_in(
+    text: &str,
+    name: &str,
+    header_use: HeaderUse,
+    other: bool,
+    language: AnchorLanguage,
+) -> bool {
+    if other || name.is_empty() {
+        return other;
+    }
+    lookup_syntax(language).is_some_and(|syntax| {
+        let literals = literal_spans(text, language);
+        param_source::header_anchors(syntax, text, &literals, name, header_use, other)
+    })
+}
+
+/// The language as [`crate::core::param_source`] knows it.
+const fn lookup_syntax(language: AnchorLanguage) -> Option<Syntax> {
+    Some(match language {
         AnchorLanguage::Rust => Syntax::Rust,
         AnchorLanguage::Python => Syntax::Python,
         AnchorLanguage::JavaScript => Syntax::JavaScript,
@@ -3280,16 +3328,16 @@ pub fn parameter_anchor_matches_in(
         AnchorLanguage::Other(Family::Csharp) => Syntax::Csharp,
         AnchorLanguage::Other(Family::Php) => Syntax::Php,
         AnchorLanguage::Other(Family::Ruby) => Syntax::Ruby,
-        AnchorLanguage::Other(_) => return identifier,
-    };
-    if name.is_empty() {
-        return false;
-    }
-    let literals: Vec<LiteralSpan> = find_string_spans(text, language)
+        AnchorLanguage::Other(Family::Blood) => Syntax::Blood,
+        AnchorLanguage::Other(_) => return None,
+    })
+}
+
+fn literal_spans(text: &str, language: AnchorLanguage) -> Vec<LiteralSpan> {
+    find_string_spans(text, language)
         .iter()
         .map(|span| literal_span(text, *span))
-        .collect();
-    param_source::anchors(syntax, text, &literals, name, location, identifier)
+        .collect()
 }
 
 /// Match a plain identifier outside string literals, without the serialization

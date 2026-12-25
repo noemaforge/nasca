@@ -23,6 +23,12 @@ call, as in `limit = int(limit or q.max)`, and a name given to a whole
 expression that only contains a lookup, as in `const search = (req) => {...}`,
 are bound like any other. A copy, as in `a = q.max; limit = a`, is not.
 
+`keyAnchors` uses the same table for two elements that no variable names: a
+response header, anchored by a call that sets it (issue #193), and an API key,
+anchored by a call that reads the header it is sent in (issue #192). That call
+shows that the code handles the header. It does not show that the route refuses a
+request without it.
+
 ## What the lexer and the table owe the model
 
 Openers and forms:
@@ -72,7 +78,16 @@ Statements:
 Ids:
 
 * They are made for one location. Header names that differ in case are equal
-  only when the parameter itself is a header.
+  only when the element itself is a header: a header parameter, a response
+  header, or the header of an API key.
+* A header that a response sets, and a header that holds an API key, are
+  locations of their own. The calls that set a response header are no evidence
+  for a request's header, nor the other way round. An API key has only those
+  lookups whose receiver is the request: `resp.Header.Get("X-Key")` reads what
+  another service answered, and so does `resp.request.headers["X-Key"]`. An
+  assignment to such a key, or its deletion, is no lookup. A call that sets a
+  header has a value after the name; without one it reads the header. What does
+  not count is made a `symbol`, which takes evidence away and adds none.
 * `identifier` is the older rule on the original text. Its other spellings of a
   name (`pageSize` for `page_size`) are never given to `anchors`.
 * PHP's `$` is left out of variables, but `$_GET` stays a word of its own.
@@ -524,5 +539,61 @@ theorem other_locations_do_not_count {forms : List Form} {location name : Nat}
     | nil => simp [accesses]
     | cons token rest ih => simp [accesses, ih, List.filter_filter]
   simp [anchors, h]
+
+/-! ## Evidence that names a key
+
+A header that a response sets (issue #193) and a header that holds an API key
+(issue #192) are anchored by a call that names exactly that header. The older
+rule for the element, given as `other`, still counts. -/
+
+/-- Whether the span is evidence for `name`: the older rule says so, or a call in
+`location` names it. -/
+def keyAnchors (forms : List Form) (location name : Nat) (other : Bool)
+    (tokens : List Token) : Bool :=
+  other || reads name (accesses forms location [] tokens)
+
+theorem keyAnchors_iff {forms : List Form} {location name : Nat} {other : Bool}
+    {tokens : List Token} :
+    keyAnchors forms location name other tokens = true ↔
+      other = true ∨ ∃ access ∈ accesses forms location [] tokens, access.key = name := by
+  simp [keyAnchors, reads_iff]
+
+/-- Nothing that the older rule accepts is refused. -/
+theorem key_rule_only_adds {forms : List Form} {location name : Nat} {tokens : List Token} :
+    keyAnchors forms location name true tokens = true := by
+  simp [keyAnchors]
+
+/-- A recognised call anchors the name that it has in the key's place. -/
+theorem named_key_anchors {forms : List Form} {form : Form} {location name : Nat}
+    {other : Bool} {before after rest : List Token} (hform : form ∈ forms)
+    (hloc : form.location = location) (hne : after ≠ [])
+    (hopen : afterOpening form.opening after = some rest)
+    (hkey : readKey form.shape rest = some name) :
+    keyAnchors forms location name other (before ++ after) = true := by
+  rw [keyAnchors_iff]
+  right
+  exact ⟨_, every_lookup_is_found (scopes := []) (before := before) hform hloc hne hopen hkey,
+    rfl⟩
+
+/-- Without the older rule, the evidence is a recognised call for that location
+whose key is the name: another key, another location or a mere mention of the
+name does not count. -/
+theorem key_evidence_is_a_call {forms : List Form} {location name : Nat} {tokens : List Token}
+    (h : keyAnchors forms location name false tokens = true) :
+    (∃ form ∈ forms, form.location = location ∧
+      ∃ before after rest, tokens = before ++ after ∧
+        afterOpening form.opening after = some rest ∧ readKey form.shape rest = some name) := by
+  rcases keyAnchors_iff.mp h with h | ⟨access, hmem, hname⟩
+  · cases h
+  · obtain ⟨form, hform, hloc, scopes', before, after, htokens, hat⟩ := access_has_form hmem
+    simp only [accessAt] at hat
+    split at hat
+    · cases hat
+    · rename_i rest hopen
+      split at hat
+      · cases hat
+      · rename_i key hkey
+        cases hat
+        exact ⟨form, hform, hloc, before, after, rest, htokens, hopen, by rw [hkey, ← hname]⟩
 
 end Nasca.ParamKey

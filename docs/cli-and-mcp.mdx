@@ -989,6 +989,20 @@ and the message still names the spec, pointer, and grade. Stable
 citation, and a delta-specific identity. `--sarif -` owns stdout and cannot be
 combined with `--json`; use a file path when both JSON and SARIF are needed.
 
+**Inline schemas (#190).** A port in a language without an adapter cannot declare
+shared schemas, so it writes them out. Where one side has a `$ref` and the other
+an inline schema, the port profile compares the inline schema with the one that
+the `$ref` names. A schema that only one side declares is not reported when every
+difference in its use is such a pair and nothing else mentions it. Two `$ref`s
+are still compared by name, so a rename is reported. The contracts are compared
+as they are written when either has a `discriminator`, a schema nested beyond the
+depth limit, a `$ref` that has percent encoding or goes to an `$id`, an `$anchor`
+or another file, or schemas that take too much work to unfold. The report then
+has a warning that says so, if there are differences. The fingerprint
+leaves out callbacks, webhooks and the `content` of a parameter, so a schema that
+one of them leads to is always expected on both sides. With `--briefs`, only the
+operations of the brief count.
+
 A faithful port passes with zero flags. A schema rename is never collapsed:
 it is a missing schema plus an added schema (`schema_removed` +
 `schema_added`), both carrying a `likely_rename { from, to }` hint in JSON and

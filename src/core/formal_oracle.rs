@@ -67,6 +67,7 @@ mod tests {
         from_git, pinned_commit, read_path, read_scope, scope_paths, to_git,
     };
     use crate::core::route_anchor::{Label, Token, anchor_matches};
+    use crate::core::schema_inline;
     use serde_json::{Value, json};
 
     const EVIDENCE_JSON: &str = include_str!("../../formal/oracle/Evidence.json");
@@ -82,6 +83,7 @@ mod tests {
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
+    const SCHEMA_INLINE_JSON: &str = include_str!("../../formal/oracle/SchemaInline.json");
     const PARAM_KEY_JSON: &str = include_str!("../../formal/oracle/ParamKey.json");
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
     const LOCK_JSON: &str = include_str!("../../formal/oracle/Lock.json");
@@ -302,6 +304,49 @@ mod tests {
                 parse_key_form,
             )
         })
+    }
+
+    fn parse_inline(value: &Value) -> schema_inline::Schema<u64, u64> {
+        let object = expect_object(value, "SchemaInline schema");
+        match object.get("ref") {
+            Some(name) => schema_inline::Schema::Ref(expect_u64(name, "SchemaInline ref")),
+            None => schema_inline::Schema::Node(
+                expect_u64(&value["label"], "SchemaInline label"),
+                parse_inline_fields(&value["fields"]),
+            ),
+        }
+    }
+
+    fn parse_inline_fields(value: &Value) -> schema_inline::Fields<u64, u64> {
+        parse_vec(value, "SchemaInline fields", |field| {
+            (
+                expect_u64(&field[0], "SchemaInline key"),
+                parse_inline(&field[1]),
+            )
+        })
+    }
+
+    fn parse_inline_contract(value: &Value) -> schema_inline::Contract<u64, u64> {
+        schema_inline::Contract {
+            declared: parse_inline_fields(&value["declared"]),
+            uses: parse_inline_fields(&value["uses"]),
+        }
+    }
+
+    fn inline_json(schema: &schema_inline::Schema<u64, u64>) -> Value {
+        match schema {
+            schema_inline::Schema::Ref(name) => json!({ "ref": name }),
+            schema_inline::Schema::Node(label, fields) => {
+                json!({ "label": label, "fields": inline_fields_json(fields) })
+            }
+        }
+    }
+
+    fn inline_fields_json(fields: &[(u64, schema_inline::Schema<u64, u64>)]) -> Value {
+        fields
+            .iter()
+            .map(|(key, schema)| json!([key, inline_json(schema)]))
+            .collect()
     }
 
     fn parse_statuses(value: &Value) -> Vec<u16> {
@@ -3152,6 +3197,104 @@ mod tests {
                     Value::clone,
                 ),
 
+                ("ParamKey", "key_anchors") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "keyAnchors input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_u64(get(object, "name", context), context),
+                            expect_bool(get(object, "other", context), context),
+                            parse_vec(get(object, "tokens", context), context, parse_key_token),
+                        )
+                    },
+                    |(name, other, tokens)| {
+                        [0, 1, 2]
+                            .map(|location| {
+                                param_key::key_anchors(key_forms(), location, name, other, &tokens)
+                            })
+                            .into_iter()
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+
+                // SchemaInline
+                ("SchemaInline", "align" | "replaced") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "align input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_inline_fields(get(object, "from", context)),
+                            parse_inline_fields(get(object, "to", context)),
+                            expect_u64(get(object, "fuel", context), context),
+                            parse_vec(get(object, "schemas", context), context, parse_inline),
+                        )
+                    },
+                    |(from, to, fuel, schemas)| {
+                        let fuel = usize::try_from(fuel).expect("fuel");
+                        let answer = |a, b| {
+                            let (aligned, replaced) = schema_inline::align(&from, &to, fuel, a, b);
+                            if rust_name == "align" {
+                                aligned.map_or(Value::Null, |(a, b)| {
+                                    json!([inline_json(&a), inline_json(&b)])
+                                })
+                            } else {
+                                replaced.into_iter().map(|name| json!(name)).collect()
+                            }
+                        };
+                        schemas
+                            .iter()
+                            .map(|a| schemas.iter().map(|b| answer(a, b)).collect::<Value>())
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("SchemaInline", "align_contracts") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "alignContracts input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_u64(get(object, "fuel", context), context),
+                            parse_u64s(get(object, "mentions", context)),
+                            parse_inline_contract(get(object, "a", context)),
+                            parse_inline_contract(get(object, "b", context)),
+                        )
+                    },
+                    |(fuel, mentions, a, b)| {
+                        schema_inline::align_contracts(
+                            usize::try_from(fuel).expect("fuel"),
+                            |_| 0,
+                            &mentions.into_iter().collect(),
+                            &a,
+                            &b,
+                        )
+                        .map_or(Value::Null, |(a, b)| {
+                            [a, b]
+                                .iter()
+                                .map(|contract| {
+                                    json!({
+                                        "declared": inline_fields_json(&contract.declared),
+                                        "uses": inline_fields_json(&contract.uses),
+                                    })
+                                })
+                                .collect()
+                        })
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+
                 // ProbeReplay
                 ("ProbeReplay", "plan_problems") => replay(
                     model,
@@ -3555,13 +3698,13 @@ mod tests {
     #[test]
     fn replays_route_anchor_oracle_vectors() {
         let (functions, cases) = replay_model("RouteAnchor", ROUTE_ANCHOR_JSON);
-        assert_eq!((functions, cases), (1, 3598));
+        assert_eq!((functions, cases), (1, 4326));
     }
 
     #[test]
     fn replays_param_key_oracle_vectors() {
         let (functions, cases) = replay_model("ParamKey", PARAM_KEY_JSON);
-        assert_eq!((functions, cases), (3, 14709));
+        assert_eq!((functions, cases), (4, 14921));
     }
 
     #[test]
@@ -3583,6 +3726,12 @@ mod tests {
     }
 
     #[test]
+    fn replays_schema_inline_oracle_vectors() {
+        let (functions, cases) = replay_model("SchemaInline", SCHEMA_INLINE_JSON);
+        assert_eq!((functions, cases), (3, 4850));
+    }
+
+    #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
         assert_eq!((functions, cases), (7, 719));
@@ -3595,7 +3744,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_96_function_entries_and_37331_cases() {
+    fn oracle_files_contain_all_100_function_entries_and_43121_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3608,13 +3757,14 @@ mod tests {
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
             ("Lexical", LEXICAL_JSON, 2, 4090),
-            ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 3598),
+            ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
             ("Bundle", BUNDLE_JSON, 7, 719),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
-            ("ParamKey", PARAM_KEY_JSON, 3, 14709),
+            ("ParamKey", PARAM_KEY_JSON, 4, 14921),
             ("Lock", LOCK_JSON, 4, 748),
             ("BundleTrust", BUNDLE_TRUST_JSON, 4, 4299),
             ("Context", CONTEXT_JSON, 6, 4132),
+            ("SchemaInline", SCHEMA_INLINE_JSON, 3, 4850),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3628,7 +3778,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 96);
-        assert_eq!(total_cases, 37331);
+        assert_eq!(total_functions, 100);
+        assert_eq!(total_cases, 43121);
     }
 }

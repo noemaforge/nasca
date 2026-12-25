@@ -1256,6 +1256,7 @@ language accept these forms:
 | --- | --- |
 | The method applied to the path | `get "/nodes"` (Rails, Phoenix, Sinatra), `get("/nodes")` (Ktor), `router.get("/nodes", h)` (Zig), `Route::get("/nodes", ...)` (Laravel), `@GetMapping("/nodes")` (Spring), `app.MapGet("/nodes", ...)`, `[HttpGet("/nodes")]` (ASP.NET), `#[Get("/nodes")]` (PHP), `@http.get(path: "/nodes")` (Blood) |
 | A call or tuple that holds the path and names the method | `@RequestMapping(value = "/nodes", method = RequestMethod.GET)` (Spring), `{"/nodes", handler, [get]}` (Erlang), `#[Route("/nodes", methods: ["GET"])]` (Symfony), `match("/nodes", via: [:get])` (Rails) |
+| A call whose first two arguments are the method, as an enum case, and the path | `b.add(.Get, "/nodes", 0)` (Blood), `app.on(.GET, "/nodes") { ... }` (Vapor) |
 
 - The path is a whole string literal: the first argument, or labelled `path` or
   `value` with no unlabelled argument before it. A concatenated or interpolated
@@ -1271,6 +1272,9 @@ language accept these forms:
   is used (`x = get("/nodes")`, `return get("/nodes")`, `new HttpGet("/nodes")`),
   it needs a sign that it declares a route: a further argument, a block (`{` or
   `do`) directly after it, or an annotation (`@http.get(...)`).
+- The third form always needs a further argument that is not a string literal, or
+  a block. `client.send(.Get, "/nodes")` is refused, but a client call or a test
+  with a further argument, such as `client.send(.Get, "/nodes", body)`, is not.
 - Register the path as the declaration spells it. A prefix declared elsewhere,
   such as a class-level `@RequestMapping("/api")`, is not joined.
 

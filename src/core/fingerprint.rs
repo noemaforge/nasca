@@ -379,6 +379,25 @@ pub struct SchemaShape {
 }
 
 impl SchemaShape {
+    /// Every direct subschema, whatever keyword holds it.
+    pub(crate) fn children(&self) -> impl Iterator<Item = &Self> {
+        let additional = match &self.additional_properties {
+            Some(AdditionalProperties::Schema(schema)) => Some(schema.as_ref()),
+            _ => None,
+        };
+        self.items
+            .as_deref()
+            .into_iter()
+            .chain(self.not.as_deref())
+            .chain(additional)
+            .chain(self.properties.values())
+            .chain(self.pattern_properties.values())
+            .chain(&self.one_of)
+            .chain(&self.any_of)
+            .chain(&self.all_of)
+            .chain(&self.prefix_items)
+    }
+
     fn bounds_value(&self) -> BTreeMap<&'static str, Value> {
         let mut bounds = BTreeMap::new();
         let fields: [(&'static str, Option<&Value>); 11] = [
@@ -775,6 +794,104 @@ pub(crate) fn normalize_media_type(media_type: &str) -> String {
     out
 }
 
+/// The parts of a contract that [`fingerprint`] reads for some operations.
+#[derive(Debug, Default)]
+pub(crate) struct SeenParts<'a> {
+    /// The schemas that operations use.
+    pub schemas: Vec<&'a Value>,
+    /// Values whose `$ref` was followed, and nothing else in them read.
+    pub holders: Vec<&'a Value>,
+    /// The path items, and what the holders' references lead to.
+    pub read: Vec<&'a Value>,
+    /// The operations.
+    pub operations: Vec<&'a Value>,
+    /// The operations of the same path items that were not asked for.
+    pub others: Vec<&'a Value>,
+}
+
+impl<'a> SeenParts<'a> {
+    /// [`resolve_local_ref`], noting the steps.
+    fn resolve(&mut self, contract: &'a Value, mut value: &'a Value) -> &'a Value {
+        let mut depth = 0;
+        while depth <= 8
+            && let Some(next) = local_ref_target(contract, value)
+        {
+            self.holders.push(value);
+            self.read.push(next);
+            value = next;
+            depth += 1;
+        }
+        value
+    }
+
+    fn content(&mut self, contract: &'a Value, content: Option<&'a Value>) {
+        // A later entry replaces an earlier one of the same key.
+        let mut schemas = BTreeMap::new();
+        for (media, entry) in content.and_then(Value::as_object).into_iter().flatten() {
+            let entry = self.resolve(contract, entry);
+            schemas.insert(normalize_media_type(media), entry.get("schema"));
+        }
+        self.schemas.extend(schemas.into_values().flatten());
+    }
+
+    fn operation(&mut self, contract: &'a Value, item: &'a Value, operation: &'a Value) {
+        let operation = self.resolve(contract, operation);
+        let mut parameters = BTreeMap::new();
+        for source in [item.get("parameters"), operation.get("parameters")] {
+            for parameter in source.and_then(Value::as_array).into_iter().flatten() {
+                let parameter = self.resolve(contract, parameter);
+                let text = |key| parameter.get(key).and_then(Value::as_str).unwrap_or("");
+                parameters.insert((text("in"), text("name")), parameter.get("schema"));
+            }
+        }
+        self.schemas.extend(parameters.into_values().flatten());
+        if let Some(body) = operation.get("requestBody") {
+            let body = self.resolve(contract, body);
+            self.content(contract, body.get("content"));
+        }
+        let responses = operation.get("responses").and_then(Value::as_object);
+        for response in responses.into_iter().flat_map(|map| map.values()) {
+            let response = self.resolve(contract, response);
+            let mut headers = BTreeMap::new();
+            let map = response.get("headers").and_then(Value::as_object);
+            for (name, header) in map.into_iter().flatten() {
+                let header = self.resolve(contract, header);
+                headers.insert(name.to_ascii_lowercase(), header.get("schema"));
+            }
+            self.schemas.extend(headers.into_values().flatten());
+            self.content(contract, response.get("content"));
+        }
+    }
+}
+
+/// What [`fingerprint`] reads for the operations that `wanted` picks by method
+/// and path. It must take the same steps, so that nothing counts as read that is
+/// not.
+pub(crate) fn seen_parts(contract: &Value, wanted: impl Fn(&str, &str) -> bool) -> SeenParts<'_> {
+    let mut seen = SeenParts::default();
+    let paths = contract.get("paths").and_then(Value::as_object);
+    for (path, raw_item) in paths.into_iter().flatten() {
+        let item = resolve_local_ref(contract, raw_item, 0);
+        let mut any = false;
+        for method in HTTP_METHODS {
+            if let Some(operation) = item.get(method) {
+                if wanted(&method.to_ascii_uppercase(), path) {
+                    any = true;
+                    seen.operations.push(operation);
+                    seen.operation(contract, item, operation);
+                } else {
+                    seen.others.push(operation);
+                }
+            }
+        }
+        if any {
+            seen.read.push(raw_item);
+            seen.resolve(contract, raw_item);
+        }
+    }
+    seen
+}
+
 fn canonical_security(security: Option<&Value>) -> Vec<BTreeMap<String, Vec<String>>> {
     let Some(array) = security.and_then(Value::as_array) else {
         return Vec::new();
@@ -811,7 +928,7 @@ fn canonical_security(security: Option<&Value>) -> Vec<BTreeMap<String, Vec<Stri
     requirements
 }
 
-fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
+pub(crate) fn extract_schema(value: &Value, depth: usize) -> SchemaShape {
     if depth > MAX_FINGERPRINT_DEPTH {
         let canonical = canonical_value(value);
         return SchemaShape {
@@ -1027,19 +1144,21 @@ pub(crate) fn resolve_local_ref<'a>(
     if depth > 8 {
         return value;
     }
-    let Some(reference) = value.get("$ref").and_then(Value::as_str) else {
-        return value;
-    };
-    let Some(pointer) = reference.strip_prefix('#') else {
-        return value;
-    };
-    let Some(resolved) = resolve_pointer(contract, pointer) else {
-        return value;
-    };
-    if std::ptr::eq(resolved, value) {
-        return value;
+    match local_ref_target(contract, value) {
+        Some(target) => resolve_local_ref(contract, target, depth + 1),
+        None => value,
     }
-    resolve_local_ref(contract, resolved, depth + 1)
+}
+
+/// What the `$ref` of `value` leads to in this document.
+fn local_ref_target<'a>(contract: &'a Value, value: &'a Value) -> Option<&'a Value> {
+    let target = local_target(contract, value.get("$ref")?.as_str()?)?;
+    (!std::ptr::eq(target, value)).then_some(target)
+}
+
+/// What a reference such as `#/components/schemas/Health` leads to.
+pub(crate) fn local_target<'a>(contract: &'a Value, reference: &str) -> Option<&'a Value> {
+    resolve_pointer(contract, reference.strip_prefix('#')?)
 }
 
 fn resolve_pointer<'a>(contract: &'a Value, pointer: &str) -> Option<&'a Value> {

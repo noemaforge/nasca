@@ -287,3 +287,20 @@ pub fn anchors(
         || (identifier
             && (!found.iter().any(|access| access.bound.contains(&name)) || passed(name, tokens)))
 }
+
+/// Whether the span is evidence for `name`: the older rule, given as `other`,
+/// says so, or a call in `location` names it. A response header and the header
+/// of an API key are anchored this way (issues #193 and #192).
+#[must_use]
+pub fn key_anchors(
+    forms: &[Form],
+    location: u64,
+    name: u64,
+    other: bool,
+    tokens: &[Token],
+) -> bool {
+    other
+        || accesses(forms, location, tokens)
+            .iter()
+            .any(|access| access.key == name)
+}

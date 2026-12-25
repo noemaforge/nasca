@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
 use crate::core::brief::{acceptance_checklist, reference_closure};
 use crate::core::fragment::{Citation, SchemaFragment};
+use crate::core::schema_places::{mentioned_name, shape_references};
 use crate::fingerprint::{
     FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
     ResponseFingerprint, SchemaShape, fingerprint,
@@ -1663,23 +1664,12 @@ pub fn operation_schema_closure(
     closure
 }
 
+/// The schemas that `schema` refers to, in any subschema and in the keywords that
+/// the fingerprint keeps as they are written.
 fn collect_shape_refs(schema: &SchemaShape, refs: &mut BTreeSet<String>) {
-    if let Some(reference) = &schema.reference
-        && let Some(name) = reference.strip_prefix(SCHEMA_REF_PREFIX)
-        && let Ok(name) = unescape_token(name)
-    {
-        refs.insert(name);
-    }
-    if let Some(items) = &schema.items {
-        collect_shape_refs(items, refs);
-    }
-    for property in schema.properties.values() {
-        collect_shape_refs(property, refs);
-    }
-    if let Some(crate::fingerprint::AdditionalProperties::Schema(schema)) =
-        &schema.additional_properties
-    {
-        collect_shape_refs(schema, refs);
+    refs.extend(shape_references(schema).filter_map(mentioned_name));
+    for child in schema.children() {
+        collect_shape_refs(child, refs);
     }
 }
 

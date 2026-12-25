@@ -183,7 +183,7 @@ def runs : List (List Token) :=
 def vectors : Vectors := {
   model := "ParamKey"
   leanFile := "formal/NascaProofs/ParamKey.lean"
-  notes := ["Texts, openers and locations are ids; openers 0, 1 and 2 are `(`, `[` and `{`. A literal's `stem` is the id of its text without a final `=`, or null. The `anchors` cases use the form table given under `forms` in the `accesses` cases."]
+  notes := ["Texts, openers and locations are ids; openers 0, 1 and 2 are `(`, `[` and `{`. A literal's `stem` is the id of its text without a final `=`, or null. The `anchors` and `keyAnchors` cases use the form table given under `forms` in the `accesses` cases."]
   fns := [
     { lean := "readKey", rust := "read_key",
       cases := [Shape.argument, .stem, .labelled 16, .record].flatMap fun shape =>
@@ -201,7 +201,11 @@ def vectors : Vectors := {
         case (Json.mkObj [("name", toJson name), ("identifier", toJson identifier),
           ("tokens", arr (span.map tokenJson))])
           (toJson ([0, 1, 2].map fun location =>
-            anchors forms location name identifier span)) }
+            anchors forms location name identifier span)) },
+    { lean := "keyAnchors", rust := "key_anchors",
+      cases := pieces.flatMap fun span => [1, 2].flatMap fun name => [false, true].map fun other =>
+        case (Json.mkObj [("name", toJson name), ("other", toJson other), ("tokens", arr (span.map tokenJson))])
+          (toJson ([0, 1, 2].map fun location => keyAnchors forms location name other span)) }
   ]
 }
 

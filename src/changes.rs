@@ -66,6 +66,7 @@ use crate::core::port_gate::{
     PortEvidence, PortFlags, classify_delta, decide_gate, evidence_gap, evidence_missing_fails,
     skew_accepted, skew_fails, uncovered,
 };
+use crate::core::schema_places::{ContractSide, align_fingerprints};
 use crate::fingerprint::{
     FINGERPRINT_FILENAME, FingerprintDeltaClass, FingerprintDocument, LikelyRename,
     changed_fields_between, diff_fingerprints, fingerprint, normalize_media_type,
@@ -1449,6 +1450,7 @@ fn build_port_report(
         .unwrap_or_else(|| fingerprint(&to_side.spec));
     let mut brief_manifest = None;
     let mut evidence_scope = None;
+    let mut operation_scope = None;
     let mut out_of_scope_operations = Vec::new();
     if let Some(dir) = &options.briefs {
         let manifest = BriefManifest::read(dir).map_err(|err| match err {
@@ -1542,6 +1544,7 @@ fn build_port_report(
                 .chain(schema_scope.iter().map(|name| schema_pointer(name)))
                 .collect::<BTreeSet<_>>(),
         );
+        operation_scope = Some(scope);
         brief_manifest = Some(manifest);
     }
 
@@ -1556,7 +1559,33 @@ fn build_port_report(
     let mut missing = 0usize;
     let mut changed = 0usize;
     let mut drift_failed = false;
-    let deltas = diff_fingerprints(&from_fingerprint, &to_fingerprint);
+    // A port in a language without an adapter writes out the schemas that the
+    // original refers to, so a reference and an inline schema are compared by
+    // what they say (issue #190).
+    let side = |contract, fingerprint| ContractSide {
+        contract,
+        fingerprint,
+    };
+    let aligned = align_fingerprints(
+        side(&from_side.spec, &from_fingerprint),
+        side(&to_side.spec, &to_fingerprint),
+        operation_scope.as_ref(),
+    );
+    let (from_schemas, to_schemas) = aligned
+        .as_ref()
+        .map_or((&from_fingerprint, &to_fingerprint), |(from, to)| {
+            (from, to)
+        });
+    let deltas = diff_fingerprints(from_schemas, to_schemas);
+    if aligned.is_none() && !deltas.is_empty() {
+        warnings.push(
+            "inline schemas were not compared with the schemas that a `$ref` names, so a schema \
+             that the port writes out is reported as a difference: a contract has a \
+             `discriminator`, a schema nested beyond the depth limit, a `$ref` that cannot be \
+             followed by name, or schemas that take too much work to unfold"
+                .to_owned(),
+        );
+    }
     for delta in deltas {
         let decision = classify_delta(flags, delta.class);
         let grade = decision.grade;

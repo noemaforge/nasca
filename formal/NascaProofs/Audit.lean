@@ -24,6 +24,7 @@ import NascaProofs.ParamKey
 import NascaProofs.Lock
 import NascaProofs.BundleTrust
 import NascaProofs.Context
+import NascaProofs.SchemaInline
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -349,6 +350,10 @@ import NascaProofs.Context
 #print axioms Nasca.RouteAnchor.block_forms
 #print axioms Nasca.RouteAnchor.label_after_positional_is_refused
 #print axioms Nasca.RouteAnchor.computed_method_is_refused
+#print axioms Nasca.RouteAnchor.enumForm_iff
+#print axioms Nasca.RouteAnchor.enumForm_spec
+#print axioms Nasca.RouteAnchor.enum_case_form
+#print axioms Nasca.RouteAnchor.enum_case_near_misses
 #print axioms Nasca.Bundle.lookup_spec
 #print axioms Nasca.Bundle.sourceMap_isSome_iff
 #print axioms Nasca.Bundle.sourceMap_eq_rows
@@ -399,6 +404,10 @@ import NascaProofs.Context
 #print axioms Nasca.ParamKey.no_lookup_keeps_identifier_rule
 #print axioms Nasca.ParamKey.anchor_needs_evidence
 #print axioms Nasca.ParamKey.other_locations_do_not_count
+#print axioms Nasca.ParamKey.keyAnchors_iff
+#print axioms Nasca.ParamKey.key_rule_only_adds
+#print axioms Nasca.ParamKey.named_key_anchors
+#print axioms Nasca.ParamKey.key_evidence_is_a_call
 
 #print axioms Nasca.Lock.drifts_eq_nil_iff
 #print axioms Nasca.Lock.matched_iff
@@ -476,3 +485,23 @@ import NascaProofs.Context
 #print axioms Nasca.Context.roundsUpTo_fair
 #print axioms Nasca.Context.details_shared_evenly
 #print axioms Nasca.Context.citations_rendered_exist
+#print axioms Nasca.SchemaInline.alignPairs_map
+#print axioms Nasca.SchemaInline.replaceEach_keys
+#print axioms Nasca.SchemaInline.alignFields_map
+#print axioms Nasca.SchemaInline.aligned_same_shape
+#print axioms Nasca.SchemaInline.find_replaceEach
+#print axioms Nasca.SchemaInline.find_filter
+#print axioms Nasca.SchemaInline.find_key
+#print axioms Nasca.SchemaInline.find_of_key
+#print axioms Nasca.SchemaInline.alignContracts_shared
+#print axioms Nasca.SchemaInline.pass_means_same_shape
+#print axioms Nasca.SchemaInline.alignPairs_written
+#print axioms Nasca.SchemaInline.written_out_aligns
+#print axioms Nasca.SchemaInline.renamed_reference_stays
+#print axioms Nasca.SchemaInline.unexplained_schema_is_reported
+#print axioms Nasca.SchemaInline.unexplained_port_schema_is_reported
+#print axioms Nasca.SchemaInline.mentioned_schema_is_the_same
+#print axioms Nasca.SchemaInline.inline_port_passes
+#print axioms Nasca.SchemaInline.different_inline_port_fails
+#print axioms Nasca.SchemaInline.renamed_port_fails
+#print axioms Nasca.SchemaInline.mentioned_schema_is_not_dropped
