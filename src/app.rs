@@ -4591,36 +4591,55 @@ impl App {
     /// drops, or requeues are mutated. Stale citations and unexpressible route
     /// paths fail closed instead of producing an incomplete brief.
     pub fn verified_contract_for_brief(&self) -> Result<VerifiedContract, AppError> {
-        Ok(self.verified_contract("generate port briefs", None)?.0)
+        Ok(self
+            .verified_contract("generate port briefs", None, false)?
+            .0)
     }
 
     /// Re-verify the workspace and return the `openapi.yaml` and
     /// `evidence.json` contents that assembly would write, without writing
     /// them or changing the store (issue #136). Stale citations fail closed.
     pub fn verified_outputs(&self) -> Result<(String, String), AppError> {
+        let (yaml, evidence_json, _) = self.outputs(false)?;
+        Ok((yaml, evidence_json))
+    }
+
+    /// [`Self::verified_outputs`] for a reader who is told about stale
+    /// citations (issue #147): the outputs leave the stale elements out, as
+    /// assembly does, and the stale citations are returned.
+    pub fn verified_outputs_and_stale(
+        &self,
+    ) -> Result<(String, String, Vec<StaleCitation>), AppError> {
+        self.outputs(true)
+    }
+
+    fn outputs(&self, allow_stale: bool) -> Result<(String, String, Vec<StaleCitation>), AppError> {
         let commit = self.repo_root.as_deref().map(git_head).unwrap_or_default();
         let provenance = EvidenceProvenance {
             commit,
             nasca_version: NASCA_VERSION.to_owned(),
             generated_at: format_timestamp(unix_now()),
         };
-        let (contract, evidence_json) = self.verified_contract("export", Some(provenance))?;
-        Ok((contract.yaml, evidence_json))
+        let (contract, evidence_json, stale) =
+            self.verified_contract("export", Some(provenance), allow_stale)?;
+        Ok((contract.yaml, evidence_json, stale))
     }
 
-    /// Shared read-only assembly: the contract and its sidecar JSON.
+    /// Shared read-only assembly: the contract, its sidecar JSON, and the stale
+    /// citations whose elements both leave out.
     fn verified_contract(
         &self,
         purpose: &str,
         provenance: Option<EvidenceProvenance>,
-    ) -> Result<(VerifiedContract, String), AppError> {
+        allow_stale: bool,
+    ) -> Result<(VerifiedContract, String, Vec<StaleCitation>), AppError> {
         let repo_root = self
             .repo_root
             .clone()
             .ok_or_else(|| AppError::WorkspaceNotOpen { repo_root: None })?;
         let store = self.require_store()?;
         let report = reverify_stored_rows(store, &repo_root)?;
-        if !report.verify.stale.is_empty() {
+        if !allow_stale && !report.verify.stale.is_empty() {
             return Err(AppError::StaleCitations {
                 count: report.verify.stale.len(),
                 stale: report.verify.stale.clone(),
@@ -4666,7 +4685,7 @@ impl App {
             routes: effective.routes,
             evidence: effective.evidence,
         };
-        Ok((contract, output.evidence_json))
+        Ok((contract, output.evidence_json, report.verify.stale))
     }
 
     /// Explain stored provenance for one target (issue #109).
@@ -5263,7 +5282,7 @@ fn task_requeue_payload(task: &Task) -> Option<RequeuePayload> {
     }
 }
 
-fn task_requeue_reason(task: &Task) -> Option<String> {
+pub(crate) fn task_requeue_reason(task: &Task) -> Option<String> {
     task_requeue_payload(task).map(|payload| payload.reason)
 }
 

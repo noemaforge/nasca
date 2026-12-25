@@ -159,12 +159,24 @@ impl fmt::Display for SigningError {
 
 impl std::error::Error for SigningError {}
 
-/// Text from a bundle or lockfile with control and direction characters
-/// escaped, so that it cannot rewrite the lines around it.
+/// Text from a repository, bundle or lockfile with control, direction and
+/// invisible characters escaped, so that it cannot rewrite the lines around it
+/// or hide text in them.
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            let hidden = matches!(
+                c,
+                '\u{ad}'
+                    | '\u{61c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
+            );
+            if c.is_control() || hidden {
                 c.escape_unicode().to_string()
             } else {
                 c.to_string()

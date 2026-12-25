@@ -20,6 +20,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/ParamKey.json`
 - `formal/oracle/Lock.json`
 - `formal/oracle/BundleTrust.json`
+- `formal/oracle/Context.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -154,3 +155,6 @@ T2.7 decoder must map:
   `judge` (3 manifests, 7 signatures, 5 trusted-key lists, 27 directories), and
   `exitCode`. A signature is valid when it equals a sum over the key and the whole
   manifest body.
+- **Context**: `items`, `markers`, `cost`, `plan`, `smallest` and `citations`, for
+  75 small contracts with every number of shown lines and every budget. The marker
+  cost goes up and down with the number, so a longer view can cost less.

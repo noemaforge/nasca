@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 392
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 438
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -82,7 +82,8 @@ Repository layout:
 | `formal/NascaProofs/ParamKey.lean` | Which key a handler reads a parameter by, as opposed to the variable that holds it. Mirrors `src/core/param_key.rs`. |
 | `formal/NascaProofs/Lock.lean` | When a contract still matches its lockfile. Mirrors `src/core/lock.rs`. |
 | `formal/NascaProofs/BundleTrust.lean` | When a signed bundle is accepted. Mirrors `src/core/bundle_trust.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (392 in total). |
+| `formal/NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out. Mirrors `src/core/context.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (438 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -114,7 +115,8 @@ from a repository checkout.
 | `ParamKey.lean` | `src/core/param_key.rs` | `Form`, `readKey`, `accesses`, `anchors` | `Nasca.ParamKey.anchors_iff`, `Nasca.ParamKey.read_key_anchors`, `Nasca.ParamKey.variable_name_refused`, `Nasca.ParamKey.newly_refused_iff` |
 | `Lock.lean` | `src/core/lock.rs` | `Lock`, `writeLock`, `checkLock`, `exitCode` | `Nasca.Lock.matched_iff`, `Nasca.Lock.exit_zero_iff`, `Nasca.Lock.mem_drifts`, `Nasca.Lock.written_lock_matches` |
 | `BundleTrust.lean` | `src/core/bundle_trust.rs` | `Manifest`, `TrustedKey`, `judge` | `Nasca.BundleTrust.accepted_iff`, `Nasca.BundleTrust.accepted_directory_was_signed`, `Nasca.BundleTrust.tampered_directory_is_refused` |
-| `Audit.lean` | none (the axiom audit) | 392 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Context.lean` | `src/core/context.rs` | `Contract`, `items`, `markers`, `cost`, `plan` | `Nasca.Context.plan_within_budget`, `Nasca.Context.plan_is_maximal`, `Nasca.Context.truncation_markers_accurate`, `Nasca.Context.no_silent_omission` |
+| `Audit.lean` | none (the axiom audit) | 438 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -182,7 +184,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
 1. **Export:** `lake exe oracle` (from `formal/`) runs
    `formal/OracleExport/Main.lean`, evaluating `Evidence`, `Citation`,
    `Discovery`, `Merge`, `Probe`, `Brief`, `Fingerprint`, `PortGate`,
-   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, and `BundleTrust` over
+   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, and `Context` over
    exhaustive or fixed representative inputs. The generator is deterministic (no PRNG), so rerunning produces the
    same files byte for byte. It writes:
 
@@ -204,6 +206,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
    formal/oracle/ParamKey.json
    formal/oracle/Lock.json
    formal/oracle/BundleTrust.json
+   formal/oracle/Context.json
    ```
 
    An optional argument overrides the output directory, for example

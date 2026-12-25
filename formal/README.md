@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, and BundleTrust. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, and Context. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -62,6 +62,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/ParamKey.lean` | Which key a handler reads a parameter by, as opposed to the variable that holds it (issue #162) — mirrors `src/core/param_key.rs`. |
 | `NascaProofs/Lock.lean` | When a contract still matches its lockfile (issue #146) — mirrors `src/core/lock.rs`. |
 | `NascaProofs/BundleTrust.lean` | When a signed bundle is accepted (issue #146) — mirrors `src/core/bundle_trust.rs`. |
+| `NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out (issue #147) — mirrors `src/core/context.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -84,7 +85,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(392 in total), including all supporting lemmas, and
+(438 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -318,6 +319,30 @@ trusted, not proved.
 | `added_key_keeps_verdicts` / `retired_key_accepts_nothing` | Rotation: trusting a new key changes nothing for the others, and nothing is accepted under a removed id. |
 | Supporting lemmas (`trustedKey_mem`, `digestOf_eq_none_iff`, `digestOf_of_mem`, `digestOf_eq_some_mem`, `contents_agree_iff`) | Used above; all are audited. |
 
+### `Context.lean` (`src/core/context.rs`)
+
+A line is its cost in characters and the element it cites. The text of lines and
+markers and the order of the schemas are made in `src/context.rs`. The cost of a
+marker is a parameter of the model.
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `plan_within_budget` | The view never exceeds the budget, its truncation markers included. |
+| `plan_is_maximal` / `everything_shown_when_it_fits` / `larger_budget_shows_no_less` | Every longer view is over budget, a view that fits whole is whole, and a larger budget never shows less. |
+| `plan_none_iff` / `plan_none_iff_lt_smallest` | A budget is refused exactly when it is below the smallest budget that the error names. |
+| `operations_always_shown` | Every operation's heading is printed, whatever the budget. |
+| `items_lines` / `shown_lines_are_first` / `group_counted` | Every optional line is in the priority list once, and the shown lines of an operation or schema are its first ones. |
+| `truncation_markers_accurate` / `shown_add_hidden` | A marker states exactly how many lines of its group are missing. |
+| `no_silent_omission` / `marker_groups_opened` / `markers_unique` | Every hidden line is counted by its group's marker, or belongs to a schema that the schema marker counts. No group has two markers. |
+| `details_before_schemas` / `schemas_before_flags` / `details_shared_evenly` | The priority: operation details, shared evenly over the operations, then schemas, then flags. |
+| `shown_fields_have_their_schema` | A field is printed only under its schema's heading. |
+| `citations_rendered_exist` | Every printed citation is the one of the sidecar's entry for that element. |
+| `full_view_has_no_markers` | The complete view has no marker. |
+| Supporting lemmas (the rest of the file) | Used above; all are audited. |
+
+The issue also asked for a `deterministic` theorem. It would hold for any Lean
+function, so `tests/issue147.rs` compares the bytes instead.
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -372,7 +397,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, and `BundleTrust` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, and `Context` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

@@ -422,7 +422,10 @@ fn read_evidence(path: &Path) -> Result<(String, Option<String>), String> {
 fn is_repository_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':'])
-        && printable(path) == path
+        // Joiners and the like are allowed: names in some scripts need them.
+        && !path.contains(|c: char| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")

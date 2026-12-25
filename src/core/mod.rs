@@ -11,6 +11,7 @@ pub mod bundle;
 pub mod bundle_trust;
 pub mod citation;
 pub mod claim_scan;
+pub mod context;
 pub mod dependency;
 pub mod discovery;
 pub mod evidence;

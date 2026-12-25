@@ -633,6 +633,78 @@ The JSON files follow
 [`schemas/bundle-v1.schema.json`](https://github.com/noemaforge/nasca/blob/main/schemas/bundle-v1.schema.json),
 served at `https://vimanam.dev/nasca/schemas/bundle-v1.schema.json`.
 
+### `nasca export --format agent [--budget N] [--spec PATH [--evidence PATH]]`
+
+Print one Markdown view of a contract's operations and schemas to stdout, with
+the evidence of each element at the end of its line (issue #147). It is for an agent's context, where
+`openapi.yaml` is long and has no citations.
+
+```bash
+nasca export --format agent --budget 20000
+nasca export --format agent --spec openapi.yaml > contract.md
+```
+
+```text
+### /nodes/{id}
+
+- GET getNode [cited src/main.rs:25]
+  - security: bearerAuth (http bearer) [cited src/main.rs:56]
+  - path id: string (uuid), required [cited src/main.rs:55]
+  - … 3 more details
+
+## Schemas
+
+- … 3 schemas not shown
+```
+
+**Budget.** `--budget` is the longest output in characters (Unicode scalar
+values), not bytes or tokens. English text and code have about 4 characters per
+token. Nasca does not use a tokenizer, so the output does not depend on a model.
+Without `--budget` nothing is left out for length.
+
+**What is left out first.** The view shows as many lines as fit, in this order:
+
+1. The title and every operation's heading. These are always shown. If they do
+   not fit, the command fails with `budget_too_small` and names the smallest
+   budget that works.
+2. Operation details: security, parameters, body, responses. Every operation gets
+   its first detail before any gets its second, so a security requirement is the
+   last detail to go.
+3. Schemas with their fields, those that operations use directly first, then those
+   that these refer to, and unused ones last. Each schema is listed once, not under
+   every operation that uses it.
+4. Attention flags. Their numbers are always in the title.
+
+Whatever is left out is counted where it is missing (`… 3 more details`). On one
+line, an `enum` shows at most 24 values and counts the rest.
+
+- Summaries, descriptions, examples and `x-` extensions are not in the view. They
+  are free text from the repository, and an agent could take them for
+  instructions. Names in the view are still the repository's text: treat them as
+  data.
+- Webhooks, callbacks, unresolved path items, servers of single paths or
+  operations, encodings and links have no lines. A `Not in this view` line in the
+  title gives their numbers. For a security scheme, only its type and where its key
+  goes are shown, not OAuth flows or an OpenID Connect address.
+- Array `items` and security schemes have no lines of their own, so their evidence
+  is not in the view.
+- A reference that is not in this document is printed as it is, such as
+  `200: see common.yaml#/Ok`.
+- Members that a path item has beside its `$ref` are shown, and win over those of
+  the item it refers to. The operation index of a bundle leaves them out.
+- `[no evidence]` marks what has no element of its own in the sidecar, such as a
+  parameter of the path item or the document's `security`.
+- From the workspace, citations are re-verified. Stale elements are left out, as
+  in `nasca assemble`, and flagged. A bundle is refused in that case. Requeued
+  tasks and unknowns (see `nasca report`) are flagged too. With `--spec` these are
+  not known, and the view says so.
+- `--json` returns `markdown`, `characters`, `budget`, `operations`, `omitted`
+  (numbers of `details`, `schemas`, `fields` and `flags`), `stale_citations` (null
+  with `--spec`) and `citations` (the
+  printed location of each pointer).
+- The same contract and budget give identical bytes. `--out` and `--sign-key` are
+  for bundles only, and `--budget` for this view only; mixing them exits 2.
+
 ### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR [--sign-key PATH]`
 
 Generate a deterministic, self-contained porting bundle from the current
@@ -3738,7 +3810,10 @@ optional `nasca_check` and `nasca_probe`, with the read-only query tools
 available for follow-up questions. The prompt also tells agents to use typed
 JSON filters rather than any query DSL.
 
-**Arguments:** two optional string arguments, both `required: false`:
+When the workspace has verified operations, the prompt ends with the view that
+[`nasca export --format agent`](#nasca-export---format-agent---budget-n---spec-path---evidence-path) prints.
+
+**Arguments:** three optional string arguments, all `required: false`:
 
 - `include`: comma- or whitespace-separated include globs forwarded to
   `nasca_discover` (for example `src/api/**,src/routes/**`). Commas inside
@@ -3748,15 +3823,18 @@ JSON filters rather than any query DSL.
 - `max_tasks`: positive integer cap (passed as a string, at least `1`) on how
   many task fragments to draft and submit in one run; omit to process pending
   tasks until none remain.
+- `budget`: positive integer cap on the characters of the contract view (default
+  `20000`). If the operations do not fit, the prompt says so and names the
+  smallest budget.
 
 Malformed prompt arguments (non-string values, empty `include`, non-positive
-or non-integer `max_tasks`, unknown keys) and unknown prompt names return
+or non-integer `max_tasks` or `budget`, unknown keys) and unknown prompt names return
 protocol `invalidParams` errors (code `-32602`). `prompts/get` returns one
 `user` `PromptMessage` with self-contained guidance, exact `include` call
 rendering when supplied, citation rules, and a note that downstream
 `vimanam openapi.yaml --output-mode skill`, `vimanam diff`, and
 `vimanam history` are external CLI commands rather than Nasca MCP tools. The
-prompt carries no hidden workflow state; every action delegates to the tools
+guidance carries no hidden workflow state; every action delegates to the tools
 above.
 
 Example `prompts/get` arguments:

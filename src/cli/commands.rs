@@ -460,9 +460,19 @@ pub struct ChangesArgs {
 /// Arguments for `nasca export`.
 #[derive(Debug, Args)]
 pub struct ExportArgs {
-    /// New or empty output directory for the bundle.
-    #[arg(long = "out", value_name = "DIR", required = true)]
-    pub out: PathBuf,
+    /// What to write: a bundle directory, or one Markdown view for an agent on
+    /// stdout.
+    #[arg(long = "format", value_name = "FORMAT", value_enum, default_value_t = ExportFormat::Bundle)]
+    pub format: ExportFormat,
+
+    /// New or empty output directory for the bundle. Required for a bundle.
+    #[arg(long = "out", value_name = "DIR")]
+    pub out: Option<PathBuf>,
+
+    /// Longest agent view, in characters (about 4 per token). What does not fit
+    /// is counted in the view. Without it the view is complete.
+    #[arg(long = "budget", value_name = "CHARACTERS")]
+    pub budget: Option<usize>,
 
     /// Export this OpenAPI document instead of the workspace. No workspace or
     /// source checkout is needed, and citations are not re-verified.
@@ -476,6 +486,15 @@ pub struct ExportArgs {
     /// Sign the manifest with this secret key file (see `nasca keygen`).
     #[arg(long = "sign-key", value_name = "PATH")]
     pub sign_key: Option<PathBuf>,
+}
+
+/// What `nasca export` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExportFormat {
+    /// The contract bundle directory.
+    Bundle,
+    /// One Markdown view with inline citations, for an agent's context.
+    Agent,
 }
 
 /// Arguments for `nasca port`.
@@ -2013,21 +2032,45 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Export(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            let (source, out) = match args.spec {
+            let out = args.out.map(|out| match args.spec {
+                Some(_) => out,
+                None => repo.join(out),
+            });
+            let source = match args.spec {
                 Some(spec) => {
                     let evidence = args
                         .evidence
                         .unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
-                    (
-                        crate::export::ExportSource::Files { spec, evidence },
-                        args.out,
-                    )
+                    crate::export::ExportSource::Files { spec, evidence }
                 }
-                None => {
-                    let out = repo.join(args.out);
-                    (crate::export::ExportSource::Workspace(repo), out)
-                }
+                None => crate::export::ExportSource::Workspace(repo),
             };
+            let usage = |message: &str| CliError::with_exit_code("usage_error", message, 2);
+            if args.format == ExportFormat::Agent {
+                if out.is_some() || args.sign_key.is_some() {
+                    return Err(usage(
+                        "--format agent writes to stdout; --out and --sign-key are for a bundle",
+                    ));
+                }
+                let view = crate::context::run(&source, args.budget).map_err(|err| match err {
+                    crate::context::ContextError::Export(crate::export::ExportError::App(err)) => {
+                        CliError::from(err)
+                    }
+                    other => CliError::new(other.code(), other.to_string()),
+                })?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    write_stdout(&view.markdown)?;
+                }
+                return Ok(0);
+            }
+            if args.budget.is_some() {
+                return Err(usage("--budget is for --format agent"));
+            }
+            let out = out.ok_or_else(|| {
+                usage("the following required argument was not provided: --out <DIR>")
+            })?;
             let key = args
                 .sign_key
                 .as_deref()

@@ -301,21 +301,30 @@ pub fn build(source: &ExportSource) -> Result<Bundle, ExportError> {
         ExportSource::Workspace(repo) => {
             let app = App::open(repo).map_err(ExportError::App)?;
             let (openapi, evidence) = app.verified_outputs().map_err(ExportError::App)?;
-            let name = fs::canonicalize(repo)
-                .ok()
-                .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
-            from_documents(
-                openapi,
-                evidence,
-                name,
-                Path::new(OPENAPI_FILENAME),
-                Path::new(EVIDENCE_FILENAME),
-            )
+            from_workspace(openapi, evidence, repo)
         }
         ExportSource::Files { spec, evidence } => {
             from_documents(read(spec)?, read(evidence)?, None, spec, evidence)
         }
     }
+}
+
+/// The bundle of the documents that a workspace assembles to.
+pub(crate) fn from_workspace(
+    openapi: String,
+    evidence: String,
+    repo: &Path,
+) -> Result<Bundle, ExportError> {
+    let name = fs::canonicalize(repo)
+        .ok()
+        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+    from_documents(
+        openapi,
+        evidence,
+        name,
+        Path::new(OPENAPI_FILENAME),
+        Path::new(EVIDENCE_FILENAME),
+    )
 }
 
 fn from_documents(
@@ -431,17 +440,47 @@ fn from_documents(
 }
 
 /// One operation of the contract document.
-struct ContractOperation<'a> {
-    pointer: String,
-    method: String,
-    path: String,
-    body: &'a Value,
+pub(crate) struct ContractOperation<'a> {
+    pub(crate) pointer: String,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) body: &'a Value,
     /// Parameters shared by the operations of the path.
-    path_parameters: Option<&'a Value>,
+    pub(crate) path_parameters: Option<&'a Value>,
 }
 
-/// Every operation, including the static fallback extension.
+/// A path item and the items that its `$ref` leads to in this document, in that
+/// order. OpenAPI 3.1 lets an item have members beside its `$ref`.
+pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<&'a Value> {
+    let mut layers = vec![item];
+    let mut last = item;
+    while let Some(next) = last
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| contract.pointer(reference.strip_prefix('#')?))
+        && !layers.iter().any(|layer| std::ptr::eq(*layer, next))
+    {
+        layers.push(next);
+        last = next;
+    }
+    layers
+}
+
+/// Every operation, including the static fallback extension. Members beside the
+/// `$ref` of a path item are left out, as in the contract's fingerprint.
 fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
+    operations_of(contract, |item| vec![resolve_local_ref(contract, item, 0)])
+}
+
+/// [`contract_operations`] with those beside the `$ref` of a path item.
+pub(crate) fn all_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
+    operations_of(contract, |item| path_item_layers(contract, item))
+}
+
+fn operations_of<'a>(
+    contract: &'a Value,
+    layers: impl Fn(&'a Value) -> Vec<&'a Value>,
+) -> Vec<ContractOperation<'a>> {
     let mut operations = Vec::new();
     for (path, item) in contract
         .get("paths")
@@ -449,16 +488,17 @@ fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
         .into_iter()
         .flatten()
     {
-        let item = resolve_local_ref(contract, item, 0);
+        let layers = layers(item);
+        let member = |key: &str| layers.iter().find_map(|layer| layer.get(key));
         for method in HTTP_METHODS {
-            if let Some(body) = item.get(method) {
+            if let Some(body) = member(method) {
                 let method = method.to_ascii_uppercase();
                 operations.push(ContractOperation {
                     pointer: route_pointer(&method, path),
                     method,
                     path: path.clone(),
                     body,
-                    path_parameters: item.get("parameters"),
+                    path_parameters: member("parameters"),
                 });
             }
         }
@@ -495,8 +535,31 @@ fn owner_of(pointer: &str, operations: &BTreeSet<&str>) -> Option<String> {
 /// The operation's parameters and those it inherits from its path item.
 /// References are kept as written, and resolved only to compare parameters.
 fn parameters_in_force(contract: &Value, operation: &ContractOperation<'_>) -> Value {
-    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
-    let key = |parameter: &Value| {
+    Value::Array(
+        indexed_parameters(contract, operation.body, operation.path_parameters)
+            .into_iter()
+            .map(|(parameter, _)| parameter)
+            .collect(),
+    )
+}
+
+/// The parameters in force, each with its index in the operation's own list, or
+/// `None` when it comes from the path item.
+pub(crate) fn indexed_parameters(
+    contract: &Value,
+    operation: &Value,
+    path_parameters: Option<&Value>,
+) -> Vec<(Value, Option<usize>)> {
+    let list = |value: Option<&Value>, own: bool| -> Vec<(Value, Option<usize>)> {
+        value
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, parameter)| (parameter.clone(), own.then_some(index)))
+            .collect()
+    };
+    let key = |(parameter, _): &(Value, Option<usize>)| {
         let resolved = resolve_local_ref(contract, parameter, 0);
         let text = |name: &str| resolved.get(name).and_then(Value::as_str);
         match (text("in"), text("name")) {
@@ -505,11 +568,11 @@ fn parameters_in_force(contract: &Value, operation: &ContractOperation<'_>) -> V
             _ => (String::new(), parameter.to_string()),
         }
     };
-    Value::Array(effective_parameters(
-        &list(operation.body.get("parameters")),
-        &list(operation.path_parameters),
+    effective_parameters(
+        &list(operation.get("parameters"), true),
+        &list(path_parameters, false),
         key,
-    ))
+    )
 }
 
 /// The security that applies to an operation, or null.
