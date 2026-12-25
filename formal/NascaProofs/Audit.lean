@@ -19,6 +19,7 @@ import NascaProofs.ClaimScan
 import NascaProofs.Lexical
 import NascaProofs.RouteAnchor
 import NascaProofs.Bundle
+import NascaProofs.ProbeReplay
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -274,3 +275,16 @@ import NascaProofs.Bundle
 #print axioms Nasca.Bundle.entry_has_row
 #print axioms Nasca.Bundle.operation_pointer_in_source_map
 #print axioms Nasca.Bundle.operations_share_no_pointer
+#print axioms Nasca.ProbeReplay.selectOperation_spec
+#print axioms Nasca.ProbeReplay.identical_path_wins
+#print axioms Nasca.ProbeReplay.stepProblems_eq_nil_iff
+#print axioms Nasca.ProbeReplay.planProblemsFrom_mem
+#print axioms Nasca.ProbeReplay.problem_names_its_step
+#print axioms Nasca.ProbeReplay.planProblems_eq_nil_iff
+#print axioms Nasca.ProbeReplay.mem_observed
+#print axioms Nasca.ProbeReplay.sameMembers_iff
+#print axioms Nasca.ProbeReplay.classify_agreement_iff
+#print axioms Nasca.ProbeReplay.classify_one_side
+#print axioms Nasca.ProbeReplay.classify_swap
+#print axioms Nasca.ProbeReplay.mem_compare
+#print axioms Nasca.ProbeReplay.observation_is_reported

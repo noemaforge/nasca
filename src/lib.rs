@@ -32,6 +32,7 @@ pub mod io;
 pub mod mcp;
 pub mod path_parameters;
 pub mod policy;
+pub mod port_probe;
 pub mod query;
 pub mod sarif;
 pub mod semantic_checks;

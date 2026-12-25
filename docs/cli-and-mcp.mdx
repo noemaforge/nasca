@@ -565,6 +565,51 @@ a rename is remove+add under the gate.
 operation's own structured steps, including inactive/commented steps and their
 TOML, placeholder JSON, expected statuses, save hints, and review comments.
 
+### `nasca port check-plan [--config PATH] --spec PATH`
+
+Check that a port's contract covers a probe plan before probing the port (issue
+#142). No server and no workspace are needed, and no request is sent.
+
+For every active step, the contract must declare the operation, each query
+parameter, each header the step sets, every `expect_status`, and a request body if
+the step sends one. A `{{variable}}` or a concrete value fits a path parameter. A
+status is also covered by its class (`4XX`) or by `default`. API-key names count as
+declared, and headers that OpenAPI does not describe as parameters, such as
+`Accept` and `Authorization`, are ignored.
+
+`--config` defaults to `nasca.probe.toml`; both paths are relative to the current
+directory. A covered plan exits `0`. Otherwise the report names each step and what
+the contract lacks, and the exit code is `1`:
+
+```text
+incompatible: 1 problem(s) in 2 step(s)
+  step "search" (GET /nodes?limit=5): the operation declares no query parameter "limit"
+```
+
+JSON: `compatible`, `steps`, and `problems[]` with `step_index`, `step`, `method`,
+`path`, `problem` (`undeclared_operation`, `undeclared_parameter`,
+`undeclared_status`, `undeclared_body`) and `message`.
+
+### `nasca port compare-probes --original DIR --port DIR`
+
+Compare the latest finished probe run of two workspaces (issue #142). It sends no
+request and changes neither workspace. The report is advisory: differences do not
+affect the exit code, which is `0` whenever the report was made.
+
+| Section | One row per | Compared |
+| --- | --- | --- |
+| `steps` | Plan step | Response status, and the status without credentials when that was probed |
+| `elements` | Contract element that a run observed | Verdict, and the JSON type, status or media type seen. Never a value. |
+| `operations` | Operation in either contract | Whether each run got a response for it (`null`: not in that contract) |
+
+A step or element has one `result`: `agreement`, `mismatch`, `original_only` or
+`port_only`. The human report lists everything except agreements, which it counts.
+`warnings` says when the two runs used different plan steps or the same `base_url`.
+
+Errors exit `1`: `workspace_not_initialized`, `invalid_arguments` (the same
+workspace twice), and `no_probe_run` (no finished run, a run that failed before its
+first step, or one recorded by a Nasca version without per-element observations).
+
 ### `nasca changes` — git revisions, plain files, standard report, or port gate
 
 Report what changed in the OpenAPI contract between two revisions of one

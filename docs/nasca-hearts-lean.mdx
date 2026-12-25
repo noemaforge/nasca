@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 244
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 257
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -78,7 +78,8 @@ Repository layout:
 | `formal/NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer. Mirrors `src/core/lexical.rs`. |
 | `formal/NascaProofs/RouteAnchor.lean` | Which token spans declare a route in files without an adapter. Mirrors `src/core/route_anchor.rs`. |
 | `formal/NascaProofs/Bundle.lean` | What an exported contract bundle may claim. Mirrors `src/core/bundle.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (244 in total). |
+| `formal/NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare. Mirrors `src/core/probe_replay.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (257 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -106,7 +107,8 @@ from a repository checkout.
 | `Lexical.lean` | `src/core/lexical.rs` | `Family`, `rulesOf`, `familyOf`, `step`, `scanLine`, `scanText` | `Nasca.Lexical.quote_never_crosses_line`, `Nasca.Lexical.lines_independent`, `Nasca.Lexical.marker_blanks_rest`, `Nasca.Lexical.scanFrom_only_blanks` |
 | `RouteAnchor.lean` | `src/core/route_anchor.rs` | `Token`, `pathArgument`, `methodArgument`, `anchorMatches` | `Nasca.RouteAnchor.anchor_needs_path`, `Nasca.RouteAnchor.anchor_needs_method`, `Nasca.RouteAnchor.other_method_head_never_matches` |
 | `Bundle.lean` | `src/core/bundle.rs` | `gaps`, `orphans`, `sourceMap`, `operationPointers` | `Nasca.Bundle.sourceMap_isSome_iff`, `Nasca.Bundle.row_comes_from_evidence`, `Nasca.Bundle.operations_share_no_pointer` |
-| `Audit.lean` | none (the axiom audit) | 244 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `ProbeReplay.lean` | `src/core/probe_replay.rs` | `planProblems`, `classify`, `compare` | `Nasca.ProbeReplay.planProblems_eq_nil_iff`, `Nasca.ProbeReplay.classify_agreement_iff`, `Nasca.ProbeReplay.observation_is_reported` |
+| `Audit.lean` | none (the axiom audit) | 257 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -174,7 +176,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
 1. **Export:** `lake exe oracle` (from `formal/`) runs
    `formal/OracleExport/Main.lean`, evaluating `Evidence`, `Citation`,
    `Discovery`, `Merge`, `Probe`, `Brief`, `Fingerprint`, `PortGate`,
-   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, and `Bundle` over
+   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, and `ProbeReplay` over
    exhaustive or fixed representative inputs. The generator is deterministic (no PRNG), so rerunning produces the
    same files byte for byte. It writes:
 
@@ -192,6 +194,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
    formal/oracle/Lexical.json
    formal/oracle/RouteAnchor.json
    formal/oracle/Bundle.json
+   formal/oracle/ProbeReplay.json
    ```
 
    An optional argument overrides the output directory, for example

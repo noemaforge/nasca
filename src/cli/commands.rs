@@ -482,6 +482,34 @@ pub struct PortArgs {
 pub enum PortCommand {
     /// Generate deterministic JSON + Markdown operation briefs.
     Brief(PortBriefArgs),
+    /// Check that a port's contract covers a probe plan, without a server.
+    CheckPlan(PortCheckPlanArgs),
+    /// Compare the latest probe runs of two workspaces (advisory).
+    CompareProbes(PortCompareProbesArgs),
+}
+
+/// Arguments for `nasca port check-plan`.
+#[derive(Debug, Args)]
+pub struct PortCheckPlanArgs {
+    /// Probe plan TOML, usually generated from the original.
+    #[arg(long = "config", value_name = "PATH", default_value = DEFAULT_PROBE_CONFIG)]
+    pub config: PathBuf,
+
+    /// The port's OpenAPI document.
+    #[arg(long = "spec", value_name = "PATH", required = true)]
+    pub spec: PathBuf,
+}
+
+/// Arguments for `nasca port compare-probes`.
+#[derive(Debug, Args)]
+pub struct PortCompareProbesArgs {
+    /// Repository root of the original, with its Nasca workspace.
+    #[arg(long = "original", value_name = "DIR", required = true)]
+    pub original: PathBuf,
+
+    /// Repository root of the port, with its Nasca workspace.
+    #[arg(long = "port", value_name = "DIR", required = true)]
+    pub port: PathBuf,
 }
 
 /// Arguments for `nasca port brief`.
@@ -2024,7 +2052,28 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Port(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
+            let probe_error =
+                |err: crate::port_probe::PortProbeError| CliError::new(err.code(), err.to_string());
             match args.command {
+                PortCommand::CheckPlan(args) => {
+                    let check = crate::port_probe::check_plan(&args.config, &args.spec)
+                        .map_err(probe_error)?;
+                    if json {
+                        print_json(&check)?;
+                    } else {
+                        write_stdout(&check.render())?;
+                    }
+                    return Ok(i32::from(!check.compatible));
+                }
+                PortCommand::CompareProbes(args) => {
+                    let comparison = crate::port_probe::compare_probes(&args.original, &args.port)
+                        .map_err(probe_error)?;
+                    if json {
+                        print_json(&comparison)?;
+                    } else {
+                        write_stdout(&comparison.render())?;
+                    }
+                }
                 PortCommand::Brief(args) => {
                     let out = if args.out.is_absolute() {
                         args.out

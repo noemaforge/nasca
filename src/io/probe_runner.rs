@@ -2218,7 +2218,7 @@ impl ProbeTarget<'_> {
 /// path templates only), then `{{var}}` placeholders collapse to `{}` (they
 /// are not simple route placeholders), then the shared adapter
 /// canonicalization collapses `{name}`/`:name`/`<name>` placeholders.
-fn canonical_step_path(template: &str) -> String {
+pub(crate) fn canonical_step_path(template: &str) -> String {
     let path = template
         .split_once('?')
         .map_or(template, |(path, _query)| path);
@@ -2347,6 +2347,20 @@ impl ProbeRequeue {
     }
 }
 
+/// What one run observed at one contract element. Never holds response values.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ElementObservation {
+    /// Canonical pointer.
+    pub pointer: String,
+    /// Stable model spelling of the element kind.
+    pub element_kind: String,
+    /// Verdict spelling (`confirmed`, `typeMismatch`, ...).
+    pub verdict: String,
+    /// The JSON type, status or media type seen; `None` when it was absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
+}
+
 /// Result of reconciling one probe run against drafted fragments.
 ///
 /// Pure: no store writes, no HTTP. T5.4 persists [`Self::updates`] into
@@ -2359,6 +2373,10 @@ pub struct ReconciliationResult {
     /// Mismatch requeue tasks, deduplicated by `(task_id, pointer, verdict)`
     /// with the first witness's `http_status` and `response_json` retained.
     pub requeues: Vec<ProbeRequeue>,
+    /// Every distinct observation, sorted. Unlike [`Self::updates`] and the
+    /// requeue tasks, this keeps all mismatches of a target (issue #142).
+    #[serde(default)]
+    pub observations: Vec<ElementObservation>,
     /// Number of confirmed observations (including status/header checks).
     pub confirmed: usize,
     /// Number of mismatch observations.
@@ -2475,6 +2493,7 @@ pub fn reconcile_run(
         working: existing.clone(),
         updates: BTreeMap::new(),
         requeues: Vec::new(),
+        observations: BTreeSet::new(),
         confirmed: 0,
         mismatched: 0,
         skipped: 0,
@@ -2492,6 +2511,15 @@ pub fn reconcile_run(
         };
         reconciler.reconcile_step(step, &target);
     }
+    let mut observations = reconciler.observations;
+    observations.extend(reconciler.requeues.iter().filter_map(|requeue| {
+        Some(ElementObservation {
+            pointer: requeue.pointer.clone()?,
+            element_kind: requeue.element_kind.clone().unwrap_or_default(),
+            verdict: requeue.verdict.clone(),
+            observed: requeue.observed.clone(),
+        })
+    }));
     let mut seen = BTreeSet::new();
     // `Vec::retain` preserves the first witness in place, so the retained
     // requeue keeps its original `http_status` and `response_json`.
@@ -2505,6 +2533,7 @@ pub fn reconcile_run(
     ReconciliationResult {
         updates: reconciler.updates.into_values().collect(),
         requeues: reconciler.requeues,
+        observations: observations.into_iter().collect(),
         confirmed: reconciler.confirmed,
         mismatched: reconciler.mismatched,
         skipped: reconciler.skipped,
@@ -2519,6 +2548,8 @@ struct Reconciler {
     /// cumulative merging.
     updates: BTreeMap<String, EvidenceUpdate>,
     requeues: Vec<ProbeRequeue>,
+    /// Confirmed observations; mismatches are added from `requeues`.
+    observations: BTreeSet<ElementObservation>,
     confirmed: usize,
     mismatched: usize,
     skipped: usize,
@@ -2572,6 +2603,7 @@ impl Reconciler {
                 target.route_task_id,
                 Evidence::Cited,
                 Some(security.citation.clone()),
+                Some(unauthenticated.to_string()),
             );
         } else if let Some(unauthenticated) = step.unauthenticated_status
             && let Some(_security) = target.route.security.as_ref()
@@ -2693,6 +2725,7 @@ impl Reconciler {
             target.route_task_id,
             Evidence::Cited,
             Some(draft.citation.clone()),
+            self.step_status.map(|status| status.to_string()),
         );
     }
 
@@ -2812,6 +2845,7 @@ impl Reconciler {
                     owning_task,
                     origin.default_grade(draft.schema_type),
                     Some(draft.citation.clone()),
+                    presence_spelling(presence),
                 );
                 // Recurse into nested object properties.
                 if let Some(serde_json::Value::Object(nested)) = observed
@@ -2853,6 +2887,7 @@ impl Reconciler {
                             owning_task,
                             origin.default_grade(items.schema_type),
                             Some(items.citation.clone()),
+                            presence_spelling(items_presence),
                         );
                         if let serde_json::Value::Object(nested) = first
                             && !items.properties.is_empty()
@@ -2940,8 +2975,15 @@ impl Reconciler {
         task_id: &str,
         default_grade: Evidence,
         citation: Option<Citation>,
+        observed: Option<String>,
     ) {
         self.confirmed += 1;
+        self.observations.insert(ElementObservation {
+            pointer: pointer.to_owned(),
+            element_kind: element_kind.as_str().to_owned(),
+            verdict: ProbeVerdict::Confirmed.as_str().to_owned(),
+            observed,
+        });
         let current = self.working.get(pointer).copied().unwrap_or(default_grade);
         let upgraded = confirm(current);
         self.working.insert(pointer.to_owned(), upgraded);
@@ -3045,6 +3087,13 @@ fn media_types_compatible(draft: &str, observed: &str) -> bool {
 }
 
 /// Stable model spelling of a [`PrimType`].
+fn presence_spelling(presence: ObservedPresence) -> Option<String> {
+    match presence {
+        ObservedPresence::Missing => None,
+        ObservedPresence::Present(prim) => Some(prim_spelling(prim).to_owned()),
+    }
+}
+
 fn prim_spelling(prim: PrimType) -> &'static str {
     match prim {
         PrimType::Null => "null",

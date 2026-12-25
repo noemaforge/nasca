@@ -81,6 +81,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
+read_against = "16ce5c36be1a"
 read_digest = "v1:sha256:9ece13bb815151edd7f96cdc868a70bdc4623ce7ce11b1fe38c4c9078ce460df"
 rust = [
   "src/core/port_gate.rs",
@@ -120,7 +121,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
-read_against = "bf8272ab8bf8"
+read_against = "16ce5c36be1a"
 read_digest = "v1:sha256:c4dc503e92bb56cd43925cab903f4c12ddf786165658e1b791a8407313c0f654"
 # `string_span_at` and `string_spans` find literals in already scanned text
 # and are outside the model.
@@ -130,6 +131,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RouteAnchor.lean"
+read_against = "16ce5c36be1a"
 read_digest = "v1:sha256:4d93a2b4e5fb325a294badf5fe103f46479ac5ab3f6dd8297dae038ec4abe75c"
 # Lexing and the spelling of method names (`tokenize`) are outside the model.
 rust = [
@@ -138,9 +140,19 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Bundle.lean"
+read_against = "16ce5c36be1a"
 read_digest = "v1:sha256:ac31fe14e44883425929130988e80a03f8c54aaf68c7ee82a54e1d3afdaad062"
 # Walking the documents, naming operations and writing files (`src/export.rs`)
 # are outside the model.
 rust = [
   "src/core/bundle.rs",
+]
+
+[[model]]
+lean = "formal/NascaProofs/ProbeReplay.lean"
+read_digest = "v1:sha256:e859e067cedfeeb5934d34a1c2175032568b0f5a1a466e91e9d426430b3f9539"
+# Reading plans, contracts and workspaces (`src/port_probe.rs`) is outside the
+# model.
+rust = [
+  "src/core/probe_replay.rs",
 ]

@@ -51,6 +51,7 @@ mod tests {
         Observation, ObservedPresence, PrimType, ProbeOutcome, ProbeState, ProbeVerdict,
         apply_verdict, confirm, emits_task, reconcile, verdict_of,
     };
+    use crate::core::probe_replay::{self as replay_core, Problem, Segment, plan_problems};
     use crate::core::repo_scope::{
         Location, ReadScope, ReadTarget, Refusal, RepoPath, RootFacts, TrackProbe, classify,
         from_git, pinned_commit, read_path, read_scope, scope_paths, to_git,
@@ -70,7 +71,73 @@ mod tests {
     const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
+    const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
+
+    fn parse_segments(value: &Value) -> Vec<Segment<u64>> {
+        parse_vec(value, "ProbeReplay path", |segment| {
+            if segment.is_null() {
+                Segment::Hole
+            } else {
+                Segment::Literal(expect_u64(segment, "ProbeReplay segment"))
+            }
+        })
+    }
+
+    fn parse_statuses(value: &Value) -> Vec<u16> {
+        parse_u64s(value)
+            .into_iter()
+            .map(|status| u16::try_from(status).expect("status"))
+            .collect()
+    }
+
+    fn parse_replay_operation(value: &Value) -> replay_core::Operation<u64> {
+        let context = "ProbeReplay operation";
+        let object = expect_object(value, context);
+        replay_core::Operation {
+            method: expect_u64(get(object, "method", context), context),
+            path: parse_segments(get(object, "path", context)),
+            params: parse_u64s(get(object, "params", context)),
+            statuses: parse_statuses(get(object, "statuses", context)),
+            classes: parse_statuses(get(object, "classes", context)),
+            has_default: expect_bool(get(object, "hasDefault", context), context),
+            has_body: expect_bool(get(object, "hasBody", context), context),
+        }
+    }
+
+    fn parse_replay_step(value: &Value) -> replay_core::Step<u64> {
+        let context = "ProbeReplay step";
+        let object = expect_object(value, context);
+        replay_core::Step {
+            method: expect_u64(get(object, "method", context), context),
+            path: parse_segments(get(object, "path", context)),
+            params: parse_u64s(get(object, "params", context)),
+            statuses: parse_statuses(get(object, "statuses", context)),
+            has_body: expect_bool(get(object, "hasBody", context), context),
+        }
+    }
+
+    fn encode_problem((step, problem): &(usize, Problem<u64>)) -> Value {
+        match problem {
+            Problem::NoOperation => json!({"step": step, "problem": "noOperation"}),
+            Problem::UndeclaredParam(name) => {
+                json!({"step": step, "problem": "undeclaredParam", "value": name})
+            }
+            Problem::UndeclaredStatus(status) => {
+                json!({"step": step, "problem": "undeclaredStatus", "value": status})
+            }
+            Problem::UndeclaredBody => json!({"step": step, "problem": "undeclaredBody"}),
+        }
+    }
+
+    fn parse_run(value: &Value) -> BTreeMap<u64, BTreeSet<u64>> {
+        let mut run: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        for pair in expect_array(value, "ProbeReplay run") {
+            let pair = parse_u64s(pair);
+            run.entry(pair[0]).or_default().insert(pair[1]);
+        }
+        run
+    }
 
     type BundleElements = Vec<Element<u64>>;
     type BundleEntries = Vec<Entry<u64, u64, u64>>;
@@ -2467,6 +2534,73 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // ProbeReplay
+                ("ProbeReplay", "plan_problems") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "planProblems input");
+                        (
+                            parse_vec(
+                                get(object, "operations", "planProblems input"),
+                                "planProblems.operations",
+                                parse_replay_operation,
+                            ),
+                            parse_vec(
+                                get(object, "steps", "planProblems input"),
+                                "planProblems.steps",
+                                parse_replay_step,
+                            ),
+                        )
+                    },
+                    |(operations, steps)| {
+                        plan_problems(&operations, &steps)
+                            .iter()
+                            .map(encode_problem)
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("ProbeReplay", "classify") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "classify input");
+                        let seen = |key| {
+                            parse_u64s(get(object, key, "classify input"))
+                                .into_iter()
+                                .collect::<BTreeSet<u64>>()
+                        };
+                        (seen("original"), seen("port"))
+                    },
+                    |(original, port)| json!(replay_core::classify(&original, &port)),
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("ProbeReplay", "compare") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "compare input");
+                        (
+                            parse_run(get(object, "original", "compare input")),
+                            parse_run(get(object, "port", "compare input")),
+                        )
+                    },
+                    |(original, port)| {
+                        replay_core::compare(&original, &port)
+                            .into_iter()
+                            .map(|(element, result)| json!({"element": element, "result": result}))
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+
                 // Bundle
                 ("Bundle", "gaps") => replay(
                     model,
@@ -2734,7 +2868,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_73_function_entries_and_6163_cases() {
+    fn replays_probe_replay_oracle_vectors() {
+        let (functions, cases) = replay_model("ProbeReplay", PROBE_REPLAY_JSON);
+        assert_eq!((functions, cases), (3, 557));
+    }
+
+    #[test]
+    fn oracle_files_contain_all_76_function_entries_and_6720_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2749,6 +2889,7 @@ mod tests {
             ("Lexical", LEXICAL_JSON, 2, 593),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 854),
             ("Bundle", BUNDLE_JSON, 4, 594),
+            ("ProbeReplay", PROBE_REPLAY_JSON, 3, 557),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -2762,7 +2903,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 73);
-        assert_eq!(total_cases, 6163);
+        assert_eq!(total_functions, 76);
+        assert_eq!(total_cases, 6720);
     }
 }

@@ -4395,7 +4395,7 @@ impl App {
         };
 
         let summary = run.summary();
-        let summary_json = run.summary_json()?;
+        let mut summary_value = serde_json::to_value(run.summary())?;
         let finished_at = format_timestamp(unix_now());
         let base_url = run.base_url.clone();
         let mut fixture_error: Option<AppError> = None;
@@ -4445,6 +4445,10 @@ impl App {
                 }
             }
             let reconciliation = reconcile_run(&run, &targets, &existing);
+            // `nasca port compare-probes` reads these; requeue tasks keep only
+            // one mismatch per target.
+            summary_value["observations"] = serde_json::json!(reconciliation.observations);
+            let summary_json = summary_value.to_string();
             let probe_run = ProbeRun {
                 id: None,
                 base_url: base_url.clone(),
@@ -4916,8 +4920,12 @@ impl App {
                 finished += 1;
             }
             let summary = run.summary_json.as_deref().map(|raw| {
-                serde_json::from_str::<serde_json::Value>(raw)
-                    .unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()))
+                let mut summary = serde_json::from_str::<serde_json::Value>(raw)
+                    .unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()));
+                if let Some(summary) = summary.as_object_mut() {
+                    summary.remove("observations");
+                }
+                summary
             });
             probe_entries.push(ProbeRunReport {
                 id: run.id,

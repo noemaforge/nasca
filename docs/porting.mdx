@@ -168,7 +168,55 @@ The integration tests mutate the FastAPI side to remove a field, add an
 endpoint, and change the UUID format; each fails with its corresponding
 `PORT-MISSING`, `PORT-ADDED`, or `PORT-DRIFT` record.
 
-## 5. Run the gate in CI
+## 5. Compare behaviour (advisory)
+
+Two services can have the same contract and still answer the same request
+differently. Run one probe plan against both and compare what came back.
+
+First check that the port's contract covers the plan. In the original's checkout:
+
+```bash
+nasca probe --plan-from-spec --out nasca.probe.toml
+nasca port check-plan --config nasca.probe.toml --spec ../port/openapi.yaml
+```
+
+Then probe each implementation from its own workspace. Copy the plan to the port
+and change only `base_url`; the servers need different localhost ports, and the
+runs are made one after the other:
+
+```bash
+nasca --repo original probe
+nasca --repo port probe
+nasca port compare-probes --original original --port port
+```
+
+For the example pair, a plan that creates a node with an all-zero id and reads it
+back, expecting `404`, finds a difference that the gate cannot see. Only the axum
+service has that check:
+
+```text
+steps: 4 agree, 1 differ, 0 on the original only, 0 on the port only
+  MISMATCH read-nil (GET /nodes/{{nil_id}}): original 404; port 200
+```
+
+**This comparison is not a conformance check.** The gate in step 4 is. Matching
+probes do not show that a port is correct:
+
+- A generated plan covers part of the contract. It comments out steps that change
+  state and steps whose path parameter no earlier step supplies. The `operations`
+  section lists what was not reached.
+- Only the statuses that the plan provoked were observed. Error paths need steps
+  of their own.
+- Element rows compare JSON types, not values. An optional field that one side left
+  out is a mismatch even if both contracts allow it.
+- Elements are observed only for steps that `nasca probe` can match to a verified
+  route. Write path parameters as `{{variables}}`; a step with a concrete id is
+  compared by status only.
+
+A mismatch is a reason to look, not a verdict. It can come from different data in
+the two servers.
+
+## 6. Run the gate in CI
 
 The CLI is strict by default: do not add relaxation flags just to make a port
 green. Fix `PORT-DRIFT` first. Use `--allow-added` or `--allow-missing` only for

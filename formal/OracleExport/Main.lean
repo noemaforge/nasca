@@ -3,7 +3,7 @@
 
 Evaluates the twelve Lean models (`Evidence`, `Citation`, `Discovery`, `Merge`,
 `Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`,
-`RouteAnchor`, `Bundle`) over exhaustive or fixed representative inputs and writes one JSON
+`RouteAnchor`, `Bundle`, `ProbeReplay`) over exhaustive or fixed representative inputs and writes one JSON
 file per model to `formal/oracle/` (or to the directory given as the only
 argument). `src/core/formal_oracle.rs` replays the inputs through the Rust
 `src/core/` functions and asserts the same outputs. See `formal/README.md`,
@@ -23,6 +23,7 @@ import OracleExport.ClaimScanVectors
 import OracleExport.LexicalVectors
 import OracleExport.RouteAnchorVectors
 import OracleExport.BundleVectors
+import OracleExport.ProbeReplayVectors
 
 open Nasca.Oracle
 
@@ -39,7 +40,8 @@ def allVectors : List Vectors := [
   ClaimScanVectors.vectors,
   LexicalVectors.vectors,
   RouteAnchorVectors.vectors,
-  BundleVectors.vectors
+  BundleVectors.vectors,
+  ProbeReplayVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do

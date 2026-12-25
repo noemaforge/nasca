@@ -21,5 +21,6 @@ pub mod merge;
 pub mod path_template;
 pub mod port_gate;
 pub mod probe;
+pub mod probe_replay;
 pub mod repo_scope;
 pub mod route_anchor;

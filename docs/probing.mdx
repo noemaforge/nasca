@@ -545,7 +545,10 @@ SQLite transaction with `probe_runs`, evidence updates, and requeues:
    finished `finished_at`, and sanitized `summary_json`. Failed preflight rows
    are marked finished with the failure summary. `nasca report` reads these
    rows into `probes` counts (`runs`, `finished`, `unfinished`, and per-run
-   entries with parsed `summary_json`).
+   entries with parsed `summary_json`). An executed run also stores
+   `observations`: every distinct pointer, verdict, and JSON type, status or media
+   type seen, without values. `nasca port compare-probes` reads them, and
+   `nasca report` leaves them out.
 2. **Evidence updates:** only existing kept records are updated in place.
    Each update finds its `(task_id, pointer)` record in the fragment's
    `evidence_json` and rewrites **only** the evidence grade; citation, element

@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and described by `schemas/bundle-v1.schema.json`. What a bundle may claim is
   modelled and proved in `formal/NascaProofs/Bundle.lean`.
 
+- Probe replay for ports (issue #142). `nasca port check-plan` rejects a probe plan
+  that uses an operation, parameter, status or body missing from the port's
+  contract, and names the step. `nasca port compare-probes` compares the latest
+  probe runs of two workspaces per step, element and operation. It is advisory and
+  does not replace the port gate. Probe runs now record what they observed at each
+  element, without values, so runs made by earlier versions must be repeated before
+  they can be compared. The rules are modelled and proved in
+  `formal/NascaProofs/ProbeReplay.lean`.
+
 ### Fixed
 
 - `register-route` accepts ordinary route declarations from frameworks without

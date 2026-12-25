@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, and Bundle. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, and ProbeReplay. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -58,6 +58,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
 | `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issue #185) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
+| `NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare (issue #142) — mirrors `src/core/probe_replay.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -80,7 +81,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(244 in total), including all supporting lemmas, and
+(257 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -246,6 +247,19 @@ refusal.
 | `operations_share_no_pointer` | No element is listed for two operations. |
 | Supporting lemmas (`lookup_spec`, `sourceMap_eq_rows`) | Used above; all are audited. |
 
+### `ProbeReplay.lean` (`src/core/probe_replay.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `planProblems_eq_nil_iff` / `stepProblems_eq_nil_iff` | `nasca port check-plan` accepts a plan exactly when every step has an operation that declares its parameters, statuses and body. |
+| `problem_names_its_step` | Every reported problem names the step that has it, and every step's problems are reported. |
+| `identical_path_wins` | `/nodes/search` is checked against `/nodes/search`, not `/nodes/{id}`. |
+| `classify_agreement_iff` | Agreement means that both runs observed the element and observed the same. |
+| `classify_one_side` | An element that one run did not observe is never an agreement or a mismatch. |
+| `classify_swap` | Swapping the two sides only swaps `original_only` and `port_only`. |
+| `mem_compare` / `observation_is_reported` | A row is the comparison of what the runs observed, and nothing observed is left out. |
+| Supporting lemmas (`selectOperation_spec`, `planProblemsFrom_mem`, `mem_observed`, `sameMembers_iff`) | Used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -300,7 +314,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, and `Bundle` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, and `ProbeReplay` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`
