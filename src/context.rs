@@ -22,7 +22,7 @@ use crate::core::context::{
 };
 use crate::core::fingerprint::resolve_local_ref;
 use crate::export::{
-    Bundle, ExportError, ExportSource, SourceMapEntry, contract_operations, path_item_layers,
+    Bundle, ExportError, ExportSource, SourceMapEntry, all_operations, path_item_layers,
 };
 use crate::io::pointer::{append_token, schema_pointer, unescape_token};
 use crate::io::store::{TaskKind, TaskStatus};
@@ -484,7 +484,7 @@ impl Writer<'_> {
                 .flat_map(serde_json::Map::values)
                 .map(|item| path_item_layers(self.document, item))
         };
-        let operations = contract_operations(self.document);
+        let operations = all_operations(self.document);
         let mut encodings = 0;
         let mut links = 0;
         for operation in &operations {
@@ -535,7 +535,7 @@ impl Writer<'_> {
 
     fn operations(&self) -> Vec<Section> {
         let mut previous = None;
-        contract_operations(self.document)
+        all_operations(self.document)
             .into_iter()
             .map(|operation| {
                 let heading = if previous.as_ref() == Some(&operation.path) {
@@ -765,7 +765,7 @@ impl Writer<'_> {
         let mut names: Vec<String> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut next: BTreeSet<String> = BTreeSet::new();
-        for operation in contract_operations(self.document) {
+        for operation in all_operations(self.document) {
             self.references(operation.body, &mut next, &mut BTreeSet::new());
             if let Some(parameters) = operation.path_parameters {
                 self.references(parameters, &mut next, &mut BTreeSet::new());

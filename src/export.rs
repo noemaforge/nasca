@@ -466,8 +466,21 @@ pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<
     layers
 }
 
-/// Every operation, including the static fallback extension.
-pub(crate) fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
+/// Every operation, including the static fallback extension. Members beside the
+/// `$ref` of a path item are left out, as in the contract's fingerprint.
+fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
+    operations_of(contract, |item| vec![resolve_local_ref(contract, item, 0)])
+}
+
+/// [`contract_operations`] with those beside the `$ref` of a path item.
+pub(crate) fn all_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
+    operations_of(contract, |item| path_item_layers(contract, item))
+}
+
+fn operations_of<'a>(
+    contract: &'a Value,
+    layers: impl Fn(&'a Value) -> Vec<&'a Value>,
+) -> Vec<ContractOperation<'a>> {
     let mut operations = Vec::new();
     for (path, item) in contract
         .get("paths")
@@ -475,7 +488,7 @@ pub(crate) fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>
         .into_iter()
         .flatten()
     {
-        let layers = path_item_layers(contract, item);
+        let layers = layers(item);
         let member = |key: &str| layers.iter().find_map(|layer| layer.get(key));
         for method in HTTP_METHODS {
             if let Some(body) = member(method) {

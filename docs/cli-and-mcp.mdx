@@ -690,6 +690,8 @@ line, an `enum` shows at most 24 values and counts the rest.
   is not in the view.
 - A reference that is not in this document is printed as it is, such as
   `200: see common.yaml#/Ok`.
+- Members that a path item has beside its `$ref` are shown, and win over those of
+  the item it refers to. The operation index of a bundle leaves them out.
 - `[no evidence]` marks what has no element of its own in the sidecar, such as a
   parameter of the path item or the document's `security`.
 - From the workspace, citations are re-verified. Stale elements are left out, as
