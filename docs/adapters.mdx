@@ -1273,7 +1273,8 @@ language accept these forms:
   it needs a sign that it declares a route: a further argument, a block (`{` or
   `do`) directly after it, or an annotation (`@http.get(...)`).
 - The third form always needs a further argument that is not a string literal, or
-  a block. `client.send(.Get, "/nodes")` is refused.
+  a block. `client.send(.Get, "/nodes")` is refused, but a client call or a test
+  with a further argument, such as `client.send(.Get, "/nodes", body)`, is not.
 - Register the path as the declaration spells it. A prefix declared elsewhere,
   such as a class-level `@RequestMapping("/api")`, is not joined.
 

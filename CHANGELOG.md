@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a `$ref` that the port does not declare are still reported. The rules are
   modelled and proved in `formal/NascaProofs/SchemaInline.lean`.
 
+- `changes --profile port --briefs` and the bundle's `operations.json` follow
+  schema references in every keyword, such as `allOf`. They used to follow only
+  `items`, `properties` and `additionalProperties` (issue #190).
+
 - `nasca register-route` accepts a route whose method is an enum case, such as
   Blood's `b.add(.Get, "/nodes", 0)` (issue #191).
 

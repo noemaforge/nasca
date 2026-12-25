@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use nasca::core::schema_places::align_fingerprints;
+use nasca::core::schema_places::{ContractSide, align_fingerprints};
 use nasca::fingerprint::{diff_fingerprints, fingerprint};
 use serde_json::{Value, json};
 
@@ -40,13 +40,26 @@ fn contract(uses: &[Value], schemas: Value) -> Value {
 
 /// The kinds of the differences that the port gate would see.
 fn differences(from: &Value, to: &Value) -> Vec<String> {
-    let (from, to) = (fingerprint(from), fingerprint(to));
-    let aligned = align_fingerprints(&from, &to);
-    let (from, to) = aligned.as_ref().map_or((&from, &to), |(a, b)| (a, b));
-    diff_fingerprints(from, to)
+    let (a, b) = (fingerprint(from), fingerprint(to));
+    let side = |contract, fingerprint| ContractSide {
+        contract,
+        fingerprint,
+    };
+    let aligned = align_fingerprints(side(from, &a), side(to, &b), None);
+    let (a, b) = aligned.as_ref().map_or((&a, &b), |(a, b)| (a, b));
+    diff_fingerprints(a, b)
         .into_iter()
         .map(|delta| format!("{} {}", delta.kind, delta.pointer))
         .collect()
+}
+
+fn aligns(from: &Value, to: &Value) -> bool {
+    let (a, b) = (fingerprint(from), fingerprint(to));
+    let side = |contract, fingerprint| ContractSide {
+        contract,
+        fingerprint,
+    };
+    align_fingerprints(side(from, &a), side(to, &b), None).is_some()
 }
 
 #[track_caller]
@@ -131,21 +144,120 @@ fn a_schema_that_refers_to_itself_does_not_run_on() {
     assert_same(&from, &to);
     assert_differs(&from, &contract(&[node(node(json!({})))], json!({})));
 
-    // Two references in each of many schemas unfold to 2^40 places.
-    let chain = |prefix: &str| -> serde_json::Map<String, Value> {
-        (0..40)
+    // Each schema holds four more, two levels down. The port is one level out of
+    // step, so that a reference always meets a schema that is written out.
+    let pair = |inner: &Value| json!({"properties": {"a": inner, "b": inner}});
+    let deep = |prefix: &str, count: usize, first: &dyn Fn(Value) -> Value| {
+        let schemas: serde_json::Map<_, _> = (0..count)
             .map(|at| {
                 let next = reference(&format!("{prefix}{}", at + 1));
-                let body = json!({"properties": {"a": next, "b": {"properties": {"c": next}}}});
-                (format!("{prefix}{at}"), body)
+                (format!("{prefix}{at}"), pair(&pair(&next)))
             })
-            .collect()
+            .collect();
+        contract(
+            &[first(reference(&format!("{prefix}0")))],
+            Value::Object(schemas),
+        )
     };
-    let wide = |prefix: &str| {
-        let body = json!({"properties": {"a": reference(&format!("{prefix}1"))}});
-        contract(&[body], Value::Object(chain(prefix)))
-    };
-    assert_differs(&wide("A"), &wide("B"));
+    // Too deep, and not too deep but 4^12 schemas in all.
+    for count in [40, 12] {
+        let from = deep("A", count, &|inner| pair(&pair(&inner)));
+        let to = deep("B", count, &|inner| pair(&inner));
+        assert!(!aligns(&from, &to), "{count}");
+        assert_differs(&from, &to);
+    }
+    let from = deep("A", 3, &|inner| pair(&pair(&inner)));
+    let to = deep("B", 3, &|inner| pair(&inner));
+    assert!(aligns(&from, &to));
+}
+
+fn body(schema: &Value) -> Value {
+    json!({"content": {"application/json": {"schema": schema}}})
+}
+
+fn post(schema: &Value) -> Value {
+    json!({"post": {"requestBody": body(schema), "responses": {}}})
+}
+
+fn parameter(schema: &Value) -> Value {
+    let mut parameter = body(schema);
+    parameter["name"] = json!("q");
+    parameter["in"] = json!("query");
+    parameter
+}
+
+/// The fingerprint holds no callbacks, webhooks or `content` of a parameter, but
+/// they can refer to a schema all the same.
+#[test]
+fn a_schema_that_an_unseen_place_uses_is_not_dropped() {
+    type Place = (&'static str, Box<dyn Fn(&mut Value, &Value)>);
+    let places: Vec<Place> = vec![
+        (
+            "callback",
+            Box::new(move |spec, schema| {
+                spec["paths"]["/r0"]["get"]["callbacks"] =
+                    json!({"done": {"{$url}": post(schema)}});
+            }),
+        ),
+        (
+            "parameter",
+            Box::new(move |spec, schema| {
+                spec["paths"]["/r0"]["get"]["parameters"] = json!([parameter(schema)]);
+            }),
+        ),
+        (
+            "webhook",
+            Box::new(move |spec, schema| {
+                spec["webhooks"] = json!({"done": post(schema)});
+            }),
+        ),
+        (
+            "unused response",
+            Box::new(move |spec, schema| {
+                spec["components"]["responses"] = json!({"Unused": body(schema)});
+            }),
+        ),
+        (
+            "replaced parameter",
+            Box::new(move |spec, schema| {
+                let parameter =
+                    |schema: &Value| json!([{"name": "q", "in": "query", "schema": schema}]);
+                spec["paths"]["/r0"]["parameters"] = parameter(schema);
+                spec["paths"]["/r0"]["get"]["parameters"] = parameter(&json!({"type": "string"}));
+            }),
+        ),
+    ];
+    for (name, place) in places {
+        let mut from = contract(&[reference("Health")], json!({"Health": health()}));
+        place(&mut from, &reference("Health"));
+        for schema in [reference("Health"), json!({"type": "integer"})] {
+            let mut to = contract(&[health()], json!({}));
+            place(&mut to, &schema);
+            assert!(!differences(&from, &to).is_empty(), "{name}: {schema}");
+            // A brief for another operation does not look at this one.
+            let other = |spec: &Value| {
+                let mut spec = spec.clone();
+                spec["paths"]["/other"] = contract(&[health()], json!({}))["paths"]["/r0"].clone();
+                spec
+            };
+            let (code, text) = gate(&other(&from), &other(&to), Some("/r0"));
+            assert_eq!(code, Some(3), "{name}: {text}");
+        }
+    }
+}
+
+/// A shared response is read where an operation refers to it, so its schemas are
+/// compared, and its name is not the name of a schema.
+#[test]
+fn a_shared_response_can_be_written_out_too() {
+    let content = |schema: Value| json!({"content": {"application/json": {"schema": schema}}});
+    let mut from = contract(&[], json!({"Health": health()}));
+    from["paths"]["/r0"]["get"]["responses"]["200"] =
+        json!({"$ref": "#/components/responses/Health"});
+    from["components"]["responses"] = json!({"Health": content(reference("Health"))});
+    let mut to = contract(&[], json!({}));
+    to["paths"]["/r0"]["get"]["responses"]["200"] = content(health());
+    assert_same(&from, &to);
 }
 
 /// References that are not exactly the name of a schema, and other mentions,
@@ -159,6 +271,10 @@ fn a_mentioned_schema_is_not_dropped() {
         json!({"contains": reference("Health")}),
         json!({"$ref": "#health"}),
         json!({"oneOf": [reference("Health")], "discriminator": {"propertyName": "kind"}}),
+        json!({"discriminator": {"propertyName": "kind"}}),
+        json!({"contains": {"discriminator": {"propertyName": "kind"}}}),
+        json!({"$ref": "https://example.com/health"}),
+        json!({"$ref": "schemas.yaml#/Health"}),
     ];
     for mention in mentions {
         let from = contract(
@@ -274,12 +390,13 @@ fn a_brief_keeps_the_schemas_that_any_keyword_reaches() {
         "anyOf",
         "prefixItems",
         "not",
+        "additionalProperties",
         "patternProperties",
         "contains",
     ] {
         let pet = reference("Pet");
         let dog = match keyword {
-            "not" | "contains" => json!({keyword: pet}),
+            "not" | "contains" | "additionalProperties" => json!({keyword: pet}),
             "patternProperties" => json!({keyword: {"^a": pet}}),
             _ => json!({keyword: [pet]}),
         };
@@ -290,4 +407,19 @@ fn a_brief_keeps_the_schemas_that_any_keyword_reaches() {
         let (code, text) = gate(&from, &contract(&[dog], json!({})), Some("/r0"));
         assert_eq!(code, Some(3), "{keyword}: {text}");
     }
+}
+
+/// An operation outside the brief can go on using the schema.
+#[test]
+fn a_brief_ignores_what_other_operations_use() {
+    let mut from = contract(
+        &[reference("Health"), json!({"type": "string"})],
+        json!({"Health": health()}),
+    );
+    let callback = json!({"content": {"application/json": {"schema": reference("Health")}}});
+    from["paths"]["/r1"]["get"]["callbacks"] =
+        json!({"done": {"{$url}": {"post": {"requestBody": callback}}}});
+    let to = contract(&[health()], json!({}));
+    let (code, text) = gate(&from, &to, Some("/r0"));
+    assert_eq!(code, Some(0), "{text}");
 }

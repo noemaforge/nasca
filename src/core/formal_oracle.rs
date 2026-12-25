@@ -3274,6 +3274,7 @@ mod tests {
                     |(fuel, mentions, a, b)| {
                         schema_inline::align_contracts(
                             usize::try_from(fuel).expect("fuel"),
+                            |_| 0,
                             &mentions.into_iter().collect(),
                             &a,
                             &b,

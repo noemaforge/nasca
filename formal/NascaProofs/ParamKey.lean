@@ -84,7 +84,10 @@ Ids:
   locations of their own. The calls that set a response header are no evidence
   for a request's header, nor the other way round. An API key has only those
   lookups whose receiver is the request: `resp.Header.Get("X-Key")` reads what
-  another service answered.
+  another service answered, and so does `resp.request.headers["X-Key"]`. An
+  assignment to such a key, or its deletion, is no lookup. A call that sets a
+  header has a value after the name; without one it reads the header. What does
+  not count is made a `symbol`, which takes evidence away and adds none.
 * `identifier` is the older rule on the original text. Its other spellings of a
   name (`pageSize` for `page_size`) are never given to `anchors`.
 * PHP's `$` is left out of variables, but `$_GET` stays a word of its own.

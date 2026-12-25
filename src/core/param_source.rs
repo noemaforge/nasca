@@ -1263,6 +1263,79 @@ const fn any_receiver(syntax: Syntax) -> &'static [&'static str] {
     }
 }
 
+/// Leaves out every name that no value follows: `response.header("X")` reads the
+/// header, often of another service's response.
+fn leave_out_getters(tokens: &mut [Raw<'_>]) {
+    for at in 0..tokens.len() {
+        let mut rest = tokens[at + 1..]
+            .iter()
+            .filter(|token| **token != Raw::Newline);
+        let has_value =
+            rest.next() == Some(&Raw::Comma) && !matches!(rest.next(), None | Some(Raw::Closer(_)));
+        if matches!(tokens[at], Raw::Literal(_)) && !has_value {
+            tokens[at] = Raw::Symbol;
+        }
+    }
+}
+
+/// What holds the request that a handler answers. In `resp.request.headers` it is
+/// a request that the code itself sent.
+const REQUEST_OWNERS: [&str; 10] = [
+    "c",
+    "ctx",
+    "context",
+    "httpcontext",
+    "exchange",
+    "call",
+    "event",
+    "flask",
+    "this",
+    "self",
+];
+
+/// Leaves out what reads no header of the handler's request: an assignment to a
+/// header, a deletion, and any request that belongs to something else.
+fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
+    let mut deletes = false;
+    for at in 0..tokens.len() {
+        let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+        let after = |ahead: usize| tokens.get(at + ahead);
+        let member = before(1) == Some(Raw::Scope);
+        let owner = match before(2) {
+            Some(Raw::Word(owner)) if member => owner.to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        let leave_out = match tokens[at] {
+            Raw::Newline | Raw::Semicolon => {
+                deletes = false;
+                false
+            }
+            Raw::Word("del" | "delete" | "unset") if !member && after(1) != Some(&Raw::Colon) => {
+                deletes = true;
+                false
+            }
+            // request.headers["X"] = key
+            Raw::Literal(_) => {
+                after(1) == Some(&Raw::Closer(BRACKET)) && after(2) == Some(&Raw::Assign)
+            }
+            Raw::Word(_) if member && after(1) == Some(&Raw::Assign) => true,
+            // Axum's `parts.headers` in an extractor. A response has `headers()`.
+            Raw::Word("headers") if syntax == Syntax::Rust => {
+                member && after(1) == Some(&Raw::Scope) && owner != "parts"
+            }
+            Raw::Word(word)
+                if ["r", "req", "request"].contains(&word.to_ascii_lowercase().as_str()) =>
+            {
+                member && !REQUEST_OWNERS.contains(&owner.as_str())
+            }
+            _ => false,
+        };
+        if leave_out || deletes {
+            tokens[at] = Raw::Symbol;
+        }
+    }
+}
+
 /// What a call that names a header does with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderUse {
@@ -1284,7 +1357,11 @@ pub fn header_anchors(
     header_use: HeaderUse,
     other: bool,
 ) -> bool {
-    let raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    let mut raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    match header_use {
+        HeaderUse::Set => leave_out_getters(&mut raw),
+        HeaderUse::Read => leave_out_other_requests(syntax, &mut raw),
+    }
     let mut ids = Ids {
         ids: BTreeMap::new(),
         fold: true,

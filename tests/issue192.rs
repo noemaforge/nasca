@@ -31,6 +31,14 @@ fn check(kind: ElementKind, target: &AnchorTarget, cases: &[Case], expected: boo
 }
 
 const READS: &[Case] = &[
+    ("rs", r#"    let key = parts.headers.get("X-Passcode");"#),
+    ("py", r#"    key = self.request.headers["X-Passcode"]"#),
+    ("php", r#"    $key = $this->request->header('X-Passcode');"#),
+    ("js", r#"this.key = req.headers["x-passcode"];"#),
+    (
+        "js",
+        r#"app.delete("/x", (req) => check(req.get("X-Passcode")));"#,
+    ),
     ("go", r#"	return r.Header.Get("X-Passcode") == "s""#),
     ("go", r#"	if c.Request.Header.Get("x-passcode") != key {"#),
     ("go", r#"	key := c.GetHeader("X-Passcode")"#),
@@ -70,6 +78,24 @@ const READS: &[Case] = &[
 
 /// These name the header, or a header, without reading this one from a request.
 const NOT_READS: &[Case] = &[
+    // Written or deleted.
+    ("py", r#"    request.headers["X-Passcode"] = key"#),
+    ("js", r#"req.headers["x-passcode"] = key;"#),
+    ("rb", r#"    request.headers["X-Passcode"] = key"#),
+    ("go", r#"	req.Header["X-Passcode"] = []string{key}"#),
+    ("cs", r#"    Request.Headers["X-Passcode"] = key;"#),
+    ("py", r#"    del request.headers["X-Passcode"]"#),
+    ("js", r#"delete req.headers["x-passcode"];"#),
+    ("php", r#"    unset($request->headers["X-Passcode"]);"#),
+    // A request that the code itself sent, or the answer to it.
+    ("rs", r#"    let key = resp.headers.get("X-Passcode");"#),
+    ("go", r#"	key := resp.Request.Header.Get("X-Passcode")"#),
+    ("py", r#"    key = resp.request.headers["X-Passcode"]"#),
+    (
+        "kt",
+        r#"    val key = client.request.headers["X-Passcode"]"#,
+    ),
+    ("js", r#"const key = send().request.headers["x-passcode"];"#),
     ("go", r#"	if !hasPasscode(r) {"#),
     ("go", r#"	return r.Header.Get("X-Other") == "s""#),
     ("go", r#"	key := resp.Header.Get("X-Passcode")"#),
@@ -117,6 +143,10 @@ fn reading_the_header_shows_an_api_key() {
 }
 
 const SETS: &[Case] = &[
+    (
+        "go",
+        "	w.Header().Set(\n\t\t\"Retry-After\",\n\t\twait,\n\t)",
+    ),
     ("go", r#"	w.Header().Set("Retry-After", "1")"#),
     ("go", r#"	w.Header().Add("retry-after", "1")"#),
     ("go", r#"	c.Header("Retry-After", "1")"#),
@@ -146,6 +176,14 @@ const SETS: &[Case] = &[
 ];
 
 const NOT_SETS: &[Case] = &[
+    ("php", r#"    $wait = $response->header('Retry-After');"#),
+    ("go", r#"	wait := ctx.Header("Retry-After")"#),
+    ("js", r#"const wait = res.header("Retry-After");"#),
+    ("js", r#"const wait = res.header("Retry-After",);"#),
+    (
+        "kt",
+        r#"    val wait = call.response.header("Retry-After")"#,
+    ),
     ("go", r#"	w.Header().Set("X-Other", "Retry-After")"#),
     ("go", r#"	req.Header.Set("Retry-After", "1")"#),
     ("go", r#"	w.Header().Del("Retry-After")"#),
@@ -170,7 +208,7 @@ fn setting_the_header_shows_a_response_header() {
 
 /// What `nasca verify` finds stale in a route that needs the key in `header`,
 /// and cites the line that reads `X-Passcode` for it and for a response header.
-fn stale(header: &str, extra_scheme: bool) -> String {
+fn stale(header: &str, sent_in: &str, extra_scheme: bool) -> String {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let source =
@@ -178,7 +216,7 @@ fn stale(header: &str, extra_scheme: bool) -> String {
     fs::write(root.join("a.go"), source).expect("source");
     let mut requirement = json!({"passcode": []});
     if extra_scheme {
-        requirement["other"] = json!([]);
+        requirement["second"] = json!([]);
     }
     let spec = json!({
         "openapi": "3.1.0",
@@ -192,8 +230,8 @@ fn stale(header: &str, extra_scheme: bool) -> String {
             }}
         }}},
         "components": {"securitySchemes": {
-            "passcode": {"type": "apiKey", "in": "header", "name": header},
-            "other": {"type": "http", "scheme": "bearer"}
+            "passcode": {"type": "apiKey", "in": sent_in, "name": header},
+            "second": {"type": "http", "scheme": "bearer"}
         }}
     });
     fs::write(root.join("openapi.yaml"), spec.to_string()).expect("spec");
@@ -226,12 +264,117 @@ fn stale(header: &str, extra_scheme: bool) -> String {
 
 #[test]
 fn verify_takes_the_header_from_the_contract() {
-    let right = stale("X-Passcode", false);
+    let right = stale("X-Passcode", "header", false);
     assert!(!right.contains("anchorMismatch"), "{right}");
-    let wrong = stale("X-Other", false);
+    let wrong = stale("X-Other", "header", false);
     assert!(wrong.contains("anchorMismatch"), "{wrong}");
     assert!(!wrong.contains("Retry-After\""), "{wrong}");
+    let query = stale("X-Passcode", "query", false);
+    assert!(query.contains("anchorMismatch"), "{query}");
     // The line does not show the other scheme.
-    let two = stale("X-Passcode", true);
+    let two = stale("X-Passcode", "header", true);
     assert!(two.contains("anchorMismatch"), "{two}");
+}
+
+const SERVER: &str = r#"use axum::{Router, routing::get};
+
+fn router() -> Router {
+    Router::new().route("/nodes", get(nodes))
+}
+
+fn has_passcode(headers: &HeaderMap) -> bool {
+    headers.get("X-Passcode") == Some(KEY)
+}
+
+async fn nodes(headers: HeaderMap) -> StatusCode {
+    StatusCode::OK
+}
+"#;
+
+/// Runs `nasca` in `root` and returns its JSON.
+fn nasca(root: &Path, args: &[&str]) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_nasca"))
+        .current_dir(root)
+        .env("GIT_CEILING_DIRECTORIES", root)
+        .args(args)
+        .arg("--json")
+        .output()
+        .expect("nasca");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{args:?}: {output:?}"))
+}
+
+/// Submits the route with this `security`, changes the source without touching
+/// what it cites, and verifies again. Returns both answers.
+fn submit(mut security: serde_json::Value) -> (String, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir(root.join("src")).expect("src");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\naxum = \"0.7\"\n",
+    )
+    .expect("manifest");
+    fs::write(root.join("src/server.rs"), SERVER).expect("source");
+    let cite = |needle: &str| {
+        let (at, line) = SERVER
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(needle))
+            .expect("line");
+        json!({"file": "src/server.rs", "start_line": at + 1, "end_line": at + 1, "snippet": line})
+    };
+    nasca(root, &["init"]);
+    nasca(root, &["discover"]);
+    let claim = nasca(root, &["next", "--kind", "route"]);
+    security["citation"] = cite("headers.get");
+    let fragment = json!({
+        "kind": "route",
+        "task_id": "route:GET /nodes",
+        "method": "GET",
+        "path": "/nodes",
+        "transport": "http",
+        "operation_citation": cite(".route("),
+        "handler_citation": cite("async fn nodes"),
+        "security": security,
+        "parameters": [],
+        "responses": {"200": {
+            "content_type": "application/json",
+            "headers": {},
+            "citation": cite("StatusCode::OK")
+        }}
+    });
+    fs::write(root.join("fragment.json"), fragment.to_string()).expect("fragment");
+    let claim = claim["claim_id"].as_str().expect("claim");
+    let submitted = nasca(root, &["submit", "fragment.json", "--claim-id", claim]);
+    fs::write(root.join("src/server.rs"), format!("{SERVER}\n// more\n")).expect("source");
+    let verified = nasca(root, &["verify"]);
+    (submitted.to_string(), verified.to_string())
+}
+
+#[test]
+fn submit_takes_the_header_from_the_draft() {
+    for security in [
+        json!({"scheme": "api_key", "name": "passcode", "header_name": "X-Passcode"}),
+        json!({"scheme": "api_key", "name": "X-Passcode"}),
+    ] {
+        let (submitted, verified) = submit(security.clone());
+        assert!(
+            !submitted.contains("anchorMismatch"),
+            "{security}: {submitted}"
+        );
+        assert!(
+            !verified.contains("anchorMismatch"),
+            "{security}: {verified}"
+        );
+    }
+    for security in [
+        json!({"scheme": "api_key", "name": "X-Passcode", "header_name": "X-Other"}),
+        json!({"scheme": "bearer", "name": "X-Passcode"}),
+    ] {
+        let (submitted, _) = submit(security.clone());
+        assert!(
+            submitted.contains("anchorMismatch"),
+            "{security}: {submitted}"
+        );
+    }
 }

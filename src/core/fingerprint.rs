@@ -794,6 +794,75 @@ pub(crate) fn normalize_media_type(media_type: &str) -> String {
     out
 }
 
+/// An operation as it is written, with its method and path.
+type RawOperation<'a> = (String, String, &'a Value);
+
+/// The schemas and operations of `contract` that [`fingerprint`] reads. It must
+/// take the same steps, so that no schema counts as read that is not.
+pub(crate) fn seen_parts(contract: &Value) -> (Vec<&Value>, Vec<RawOperation<'_>>) {
+    fn object(value: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
+        value.and_then(Value::as_object)
+    }
+    let mut schemas: Vec<&Value> = contract
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|schemas| schemas.values())
+        .collect();
+    let mut operations = Vec::new();
+    for (path, item) in object(contract.get("paths")).into_iter().flatten() {
+        let item = resolve_local_ref(contract, item, 0);
+        for method in HTTP_METHODS {
+            let Some(raw) = item.get(method) else {
+                continue;
+            };
+            operations.push((method.to_ascii_uppercase(), path.clone(), raw));
+            let operation = resolve_local_ref(contract, raw, 0);
+            // A later entry replaces an earlier one of the same key.
+            let mut parameters = BTreeMap::new();
+            for source in [item.get("parameters"), operation.get("parameters")] {
+                for parameter in source.and_then(Value::as_array).into_iter().flatten() {
+                    let parameter = resolve_local_ref(contract, parameter, 0);
+                    let text = |key| parameter.get(key).and_then(Value::as_str).unwrap_or("");
+                    parameters.insert((text("in"), text("name")), parameter);
+                }
+            }
+            schemas.extend(parameters.values().filter_map(|value| value.get("schema")));
+            let mut contents = Vec::new();
+            if let Some(body) = operation.get("requestBody") {
+                contents.push(resolve_local_ref(contract, body, 0).get("content"));
+            }
+            for (_, response) in object(operation.get("responses")).into_iter().flatten() {
+                let response = resolve_local_ref(contract, response, 0);
+                contents.push(response.get("content"));
+                let headers: BTreeMap<_, _> = object(response.get("headers"))
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, header)| (name.to_ascii_lowercase(), header))
+                    .collect();
+                schemas.extend(
+                    headers
+                        .values()
+                        .filter_map(|header| resolve_local_ref(contract, header, 0).get("schema")),
+                );
+            }
+            for content in contents {
+                let entries: BTreeMap<_, _> = object(content)
+                    .into_iter()
+                    .flatten()
+                    .map(|(media, entry)| (normalize_media_type(media), entry))
+                    .collect();
+                schemas.extend(
+                    entries
+                        .values()
+                        .filter_map(|entry| resolve_local_ref(contract, entry, 0).get("schema")),
+                );
+            }
+        }
+    }
+    (schemas, operations)
+}
+
 fn canonical_security(security: Option<&Value>) -> Vec<BTreeMap<String, Vec<String>>> {
     let Some(array) = security.and_then(Value::as_array) else {
         return Vec::new();

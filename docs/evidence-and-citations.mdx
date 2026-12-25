@@ -529,7 +529,9 @@ Some correct spellings are refused, because they look like a renamed value:
 Cite the line that reads the parameter itself.
 
 **A response header is also anchored by the call that sets it.** The name is the
-call's first argument, a whole string literal, compared without regard to case:
+call's first argument, a whole string literal, compared without regard to case. A
+value must follow it, because `response.header("Retry-After")` alone reads the
+header:
 
 | Language | Calls |
 | --- | --- |
@@ -543,10 +545,11 @@ call's first argument, a whole string literal, compared without regard to case:
 | Ruby | `response.set_header(...)`, `response.add_header(...)` |
 | Blood | `.with_header(...)`, `.with_added_header(...)` |
 
-A call that sets a header of an outgoing request, such as Go's
-`req.Header.Set(...)`, does not count. Neither does an assignment such as
-`response.headers["Retry-After"] = "1"`, which reads like a lookup in a client's
-response.
+Go's `req.Header.Set(...)` sets a header of an outgoing request and does not
+count. In Actix and Blood the calls are the same for requests and responses, so
+Nasca cannot tell them apart: check the receiver when you review. An assignment
+such as `response.headers["Retry-After"] = "1"` is not accepted, because it reads
+like a lookup in a client's response.
 
 For schema elements, the identifier is derived from the canonical pointer:
 the schema name for the declaration, each property name, and for array item
@@ -594,7 +597,9 @@ In a guard called `hasPasscode`, cite the line
 `return r.Header.Get("X-Passcode") == key`. The calls are the header lookups of
 [parameters](#field-parameter-header-and-ref-identifiers), and in Blood
 `req.header("...")`. A read from another service's response, such as
-`resp.Header.Get(...)`, does not count.
+`resp.Header.Get(...)`, does not count. Neither does a read from a request that
+the code sent (`resp.request.headers[...]`), an assignment to the header or its
+deletion.
 
 This shows that the code reads the header, not that the route refuses a request
 without it. Check the guard when you review the contract.

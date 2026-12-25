@@ -33,17 +33,21 @@ bounds the nesting.
   the first `oneOf` is not the first `anyOf`. Places of the operations are named
   by operation and position.
 * `mentions` holds every declared name that a label of either contract mentions,
-  wherever that label stands.
+  wherever that label stands, and every one that the rest of the contract
+  mentions: the fingerprint leaves out callbacks, webhooks and the `content` of a
+  parameter, and what they refer to must stay. Of a brief, only its operations
+  count.
 * A `discriminator` gives schema names a meaning on the wire, in the schema that
   has it and in those that extend it. If either contract has one, Rust does not
   align them.
 * The fingerprint keeps only a digest of what lies beyond its depth limit, so
   the names in there are unknown. If either contract has such a schema, or a
-  reference whose name cannot be read, Rust does not align them.
+  reference whose name cannot be read, Rust does not align them. Such a
+  reference has percent encoding, or goes by `$id`, `$anchor` or another file.
 * Rust may give up in more cases, such as after a fixed number of schemas. The
   contracts are then compared as they were written.
 * Both contracts are reduced to the operations of a brief before the alignment.
-  Every schema that a remaining one reaches, through any subschema or mention,
+  Every schema that a remaining one refers to, in any subschema or label,
   remains too, on both sides if either reaches it. Otherwise the alignment would
   take a name that only one side declares for one that neither does.
 

@@ -38,9 +38,10 @@ pub struct Contract<T, L> {
     pub uses: Fields<T, L>,
 }
 
-/// The schemas that an alignment may visit before it gives up. Schemas that
-/// refer to each other can unfold without end, and faster than they nest.
-const MAX_VISITS: usize = 200_000;
+/// The work that an alignment may do before it gives up: one for each schema it
+/// visits, and the weight of each label it copies. Schemas that refer to each
+/// other can unfold without end, and faster than they nest.
+const MAX_WORK: usize = 100_000;
 
 type Declared<'a, T, L> = BTreeMap<&'a T, &'a Schema<T, L>>;
 type Pair<T, L> = (Schema<T, L>, Schema<T, L>);
@@ -77,25 +78,31 @@ fn same_keys<T: PartialEq, L>(left: &[(T, Schema<T, L>)], right: &[(T, Schema<T,
         .eq(right.iter().map(|(key, _)| key))
 }
 
-/// The two sides, the references replaced so far, and the visits left.
+/// The two sides, the references replaced so far, and the work left.
 struct Aligner<'a, T, L> {
     from: Declared<'a, T, L>,
     to: Declared<'a, T, L>,
-    visits: usize,
+    work: usize,
+    weigh: fn(&L) -> usize,
     replaced: Vec<(bool, &'a T)>,
 }
 
 impl<'a, T: Ord + Clone, L: Clone> Aligner<'a, T, L> {
-    fn new(from: &'a [(T, Schema<T, L>)], to: &'a [(T, Schema<T, L>)]) -> Self {
+    fn new(
+        from: &'a [(T, Schema<T, L>)],
+        to: &'a [(T, Schema<T, L>)],
+        weigh: fn(&L) -> usize,
+    ) -> Self {
         Self {
             from: index(from),
             to: index(to),
-            visits: MAX_VISITS,
+            work: MAX_WORK,
+            weigh,
             replaced: Vec::new(),
         }
     }
 
-    /// Aligns two places. Gives up when the fuel or the visits run out, and on
+    /// Aligns two places. Gives up when the fuel or the work runs out, and on
     /// one name that only one side declares.
     fn align(
         &mut self,
@@ -103,7 +110,7 @@ impl<'a, T: Ord + Clone, L: Clone> Aligner<'a, T, L> {
         a: &'a Schema<T, L>,
         b: &'a Schema<T, L>,
     ) -> Option<Pair<T, L>> {
-        self.visits = self.visits.checked_sub(1)?;
+        self.work = self.work.checked_sub(1)?;
         if let (Schema::Ref(name), Schema::Ref(other)) = (a, b) {
             let half_declared =
                 name == other && self.from.contains_key(name) != self.to.contains_key(name);
@@ -115,6 +122,8 @@ impl<'a, T: Ord + Clone, L: Clone> Aligner<'a, T, L> {
         else {
             return Some((a.clone(), b.clone()));
         };
+        let weight = (self.weigh)(label).saturating_add((self.weigh)(other_label));
+        self.work = self.work.checked_sub(weight)?;
         match (a, b) {
             (Schema::Ref(name), _) => self.replaced.push((false, name)),
             (_, Schema::Ref(name)) => self.replaced.push((true, name)),
@@ -204,21 +213,23 @@ pub(crate) fn align<'a, T: Ord + Clone, L: Clone>(
     a: &'a Schema<T, L>,
     b: &'a Schema<T, L>,
 ) -> Aligned<'a, T, L> {
-    let mut aligner = Aligner::new(from, to);
+    let mut aligner = Aligner::new(from, to, |_| 0);
     let aligned = aligner.align(fuel, a, b);
     (aligned, aligner.replaced)
 }
 
 /// Aligns two contracts, or gives up. `mentions` holds every declared name that
-/// a label of either contract mentions.
+/// a label of either contract mentions, and `weigh` tells what copying a label
+/// costs, next to the 1 of visiting its schema.
 #[must_use]
 pub fn align_contracts<T: Ord + Clone, L: Clone>(
     fuel: usize,
+    weigh: fn(&L) -> usize,
     mentions: &BTreeSet<T>,
     a: &Contract<T, L>,
     b: &Contract<T, L>,
 ) -> Option<(Contract<T, L>, Contract<T, L>)> {
-    let mut aligner = Aligner::new(&a.declared, &b.declared);
+    let mut aligner = Aligner::new(&a.declared, &b.declared, weigh);
     let (uses, other_uses) = aligner.align_fields(fuel, &a.uses, &b.uses)?;
     let mut shared = BTreeMap::new();
     for (name, body) in &a.declared {
