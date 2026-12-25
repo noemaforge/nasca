@@ -35,8 +35,9 @@ bounds the nesting.
 * `mentions` holds every declared name that a label of either contract mentions,
   wherever that label stands, and every one that the rest of the contract
   mentions: the fingerprint leaves out callbacks, webhooks and the `content` of a
-  parameter, and what they refer to must stay. Of a brief, only its operations
-  count.
+  parameter, and what they refer to must stay, directly or through any other part
+  of the contract. The same holds for a keyword that it drops because its value
+  has the wrong type. Of a brief, only its operations count.
 * A `discriminator` gives schema names a meaning on the wire, in the schema that
   has it and in those that extend it. If either contract has one, Rust does not
   align them.

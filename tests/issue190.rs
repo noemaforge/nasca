@@ -234,15 +234,117 @@ fn a_schema_that_an_unseen_place_uses_is_not_dropped() {
             let mut to = contract(&[health()], json!({}));
             place(&mut to, &schema);
             assert!(!differences(&from, &to).is_empty(), "{name}: {schema}");
-            // A brief for another operation does not look at this one.
+            // A brief for the operation sees what belongs to it.
             let other = |spec: &Value| {
                 let mut spec = spec.clone();
                 spec["paths"]["/other"] = contract(&[health()], json!({}))["paths"]["/r0"].clone();
                 spec
             };
             let (code, text) = gate(&other(&from), &other(&to), Some("/r0"));
-            assert_eq!(code, Some(3), "{name}: {text}");
+            let of_operation = !["webhook", "unused response"].contains(&name);
+            let expected = if of_operation { 3 } else { 0 };
+            assert_eq!(code, Some(expected), "{name}: {text}");
         }
+    }
+}
+
+/// What a callback leads to counts too, even if an operation uses it as well.
+/// The gate must refuse all of these, with a brief for `/r0` and without one.
+#[test]
+fn a_schema_behind_an_unseen_place_is_not_dropped() {
+    let holder = |inner: &Value| json!({"type": "object", "properties": {"p": inner}});
+    let callback =
+        |target: &str| json!({"done": {"{$url}": {"post": {"requestBody": {"$ref": target}}}}});
+    let refused = |name: &str, from: &Value, to: &Value| {
+        for scope in [None, Some("/r0")] {
+            let (code, text) = gate(from, to, scope);
+            assert_eq!(code, Some(3), "{name} {scope:?}: {text}");
+        }
+    };
+
+    // Through another schema, which the port keeps or changes.
+    let mut from = contract(
+        &[reference("Health")],
+        json!({"Health": health(), "K": holder(&reference("Health"))}),
+    );
+    from["paths"]["/r0"]["get"]["callbacks"] = json!({"done": {"{$url}": post(&reference("K"))}});
+    for inner in [reference("Health"), json!({"type": "integer"})] {
+        let mut to = contract(&[health()], json!({"K": holder(&inner)}));
+        to["paths"]["/r0"]["get"]["callbacks"] = from["paths"]["/r0"]["get"]["callbacks"].clone();
+        refused("schema", &from, &to);
+    }
+
+    // Through a shared body that another operation, or this one, uses too.
+    for user in ["/r0", "/r1"] {
+        let shared = "#/components/requestBodies/S";
+        let uses = [reference("Health"), json!({"type": "string"})];
+        let mut from = contract(&uses, json!({"Health": health()}));
+        from["components"]["requestBodies"] = json!({"S": body(&reference("Health"))});
+        from["paths"][user]["get"]["requestBody"] = json!({"$ref": shared});
+        from["paths"]["/r0"]["get"]["callbacks"] = callback(shared);
+        let mut to = contract(&[health(), json!({"type": "string"})], json!({}));
+        to["paths"][user]["get"]["requestBody"] = body(&health());
+        to["paths"]["/r0"]["get"]["callbacks"] = callback(shared);
+        refused(user, &from, &to);
+        to["components"]["requestBodies"] = from["components"]["requestBodies"].clone();
+        refused(user, &from, &to);
+    }
+
+    // Beside the reference that is followed, and behind a shared operation.
+    let place = json!({"done": {"{$url}": post(&reference("Health"))}});
+    let mut from = contract(&[reference("Health")], json!({"Health": health()}));
+    from["paths"]["/r0"]["get"]["callbacks"] = place.clone();
+    let mut to = contract(&[health()], json!({}));
+    to["paths"]["/r0"]["get"]["callbacks"] = place;
+    for spec in [&mut from, &mut to] {
+        spec["paths"]["/alias"] = json!({"$ref": "#/paths/~1r0"});
+    }
+    refused("alias", &from, &to);
+}
+
+/// The fingerprint drops a known keyword whose value has the wrong type.
+#[test]
+fn a_reference_that_the_fingerprint_drops_keeps_its_schema() {
+    for schema in [
+        json!({"items": [reference("Health")]}),
+        json!({"oneOf": {"a": reference("Health")}}),
+        json!({"additionalProperties": [reference("Health")]}),
+        json!({"properties": {"p": {"items": [reference("Health")]}}}),
+    ] {
+        let uses = [reference("Health"), schema.clone()];
+        let from = contract(&uses, json!({"Health": health()}));
+        assert_differs(&from, &contract(&[health(), schema], json!({})));
+    }
+}
+
+#[test]
+fn a_property_is_not_a_pattern() {
+    let holder = |property: &str| {
+        json!({
+            "properties": {"a": {"type": property}},
+            "patternProperties": {"a": {"type": "string"}}
+        })
+    };
+    let from = contract(&[reference("Holder")], json!({"Holder": holder("string")}));
+    assert_same(&from, &contract(&[holder("string")], json!({})));
+    assert_differs(&from, &contract(&[holder("integer")], json!({})));
+}
+
+/// Unfolding copies what the schemas hold, so a large enumeration counts.
+#[test]
+fn a_large_schema_that_is_used_often_is_not_copied_each_time() {
+    let holder = |inner: Value| {
+        let properties: serde_json::Map<_, _> = (0..1500)
+            .map(|at| (format!("p{at}"), inner.clone()))
+            .collect();
+        json!({"properties": properties})
+    };
+    let to = contract(&[holder(json!({}))], json!({}));
+    for (values, expected) in [(10, true), (3000, false)] {
+        let names: Vec<_> = (0..values).map(|at| format!("value{at}")).collect();
+        let schemas = json!({"Big": {"enum": names}});
+        let from = contract(&[holder(reference("Big"))], schemas);
+        assert_eq!(aligns(&from, &to), expected, "{values}");
     }
 }
 
@@ -270,6 +372,8 @@ fn a_mentioned_schema_is_not_dropped() {
         json!({"$ref": "#/components/schemas/%48ealth"}),
         json!({"contains": reference("Health")}),
         json!({"$ref": "#health"}),
+        json!({"$dynamicRef": "#/components/schemas/Health"}),
+        json!({"$dynamicRef": "#health"}),
         json!({"oneOf": [reference("Health")], "discriminator": {"propertyName": "kind"}}),
         json!({"discriminator": {"propertyName": "kind"}}),
         json!({"contains": {"discriminator": {"propertyName": "kind"}}}),

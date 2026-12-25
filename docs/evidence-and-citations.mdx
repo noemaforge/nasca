@@ -599,7 +599,8 @@ In a guard called `hasPasscode`, cite the line
 `req.header("...")`. A read from another service's response, such as
 `resp.Header.Get(...)`, does not count. Neither does a read from a request that
 the code sent (`resp.request.headers[...]`), an assignment to the header or its
-deletion.
+deletion. In Rust, `headers.get(...)` and `parts.headers.get(...)` count, and
+Nasca does not see whether `headers` or `parts` was taken from a response.
 
 This shows that the code reads the header, not that the route refuses a request
 without it. Check the guard when you review the contract.

@@ -1196,6 +1196,8 @@ const fn header_setters(syntax: Syntax) -> &'static [&'static str] {
             "response . appendHeader (",
             "response . headers . set (",
             "response . headers . append (",
+            "res . status ( _ ) . set (",
+            "res . status ( _ ) . header (",
             // Fastify, Hono, Koa.
             "reply . header (",
             "c . header (",
@@ -1213,12 +1215,15 @@ const fn header_setters(syntax: Syntax) -> &'static [&'static str] {
             "resp . addHeader (",
             // Spring, JAX-RS.
             "ResponseEntity . ok ( ) . header (",
+            "ResponseEntity . status ( _ ) . header (",
             "Response . ok ( ) . header (",
+            "Response . status ( _ ) . header (",
         ],
         Syntax::Kotlin => &[
             "response . setHeader (",
             "response . addHeader (",
             "ResponseEntity . ok ( ) . header (",
+            "ResponseEntity . status ( _ ) . header (",
             // Ktor.
             "call . response . header (",
             "call . response . headers . append (",
@@ -1230,6 +1235,7 @@ const fn header_setters(syntax: Syntax) -> &'static [&'static str] {
         Syntax::Php => &[
             "response . header (",
             "response ( ) . header (",
+            "response ( _ , _ ) . header (",
             "response . headers . set (",
         ],
         Syntax::Ruby => &["response . set_header (", "response . add_header ("],
@@ -1240,7 +1246,12 @@ const fn header_setters(syntax: Syntax) -> &'static [&'static str] {
 /// The calls that read a request's header, other than those of [`forms`].
 const fn request_header_calls(syntax: Syntax) -> &'static [&'static str] {
     match syntax {
-        Syntax::Go => &[". Request . Header . Get ("],
+        // Gin, Echo.
+        Syntax::Go => &[
+            ". Request . Header . Get (",
+            ". Request ( ) . Header . Get (",
+        ],
+        Syntax::Kotlin => &["call . request . header ("],
         // A handler's `HeaderMap`. A response's is `headers()`.
         Syntax::Rust => &["headers . get ("],
         Syntax::Blood => &[
@@ -1293,6 +1304,16 @@ const REQUEST_OWNERS: [&str; 10] = [
     "self",
 ];
 
+/// Whether `word` starts a statement that deletes what follows it.
+fn deletion(syntax: Syntax, word: &str, next: Option<&Raw<'_>>) -> bool {
+    match syntax {
+        Syntax::Python => word == "del",
+        Syntax::JavaScript => word == "delete" && matches!(next, Some(Raw::Word(_))),
+        Syntax::Php => word == "unset",
+        _ => false,
+    }
+}
+
 /// Leaves out what reads no header of the handler's request: an assignment to a
 /// header, a deletion, and any request that belongs to something else.
 fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
@@ -1310,7 +1331,8 @@ fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
                 deletes = false;
                 false
             }
-            Raw::Word("del" | "delete" | "unset") if !member && after(1) != Some(&Raw::Colon) => {
+            // Not a handler that is called `delete`.
+            Raw::Word(word) if !member && deletion(syntax, word, after(1)) => {
                 deletes = true;
                 false
             }

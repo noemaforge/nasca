@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::core::fingerprint::{
-    AdditionalProperties, FingerprintDocument, SchemaShape, seen_parts,
+    AdditionalProperties, FingerprintDocument, SchemaShape, extract_schema, local_target,
+    seen_parts,
 };
 use crate::core::schema_inline::{Contract, Fields, Schema, align_contracts};
 use crate::io::pointer::{escape_token, unescape_token};
@@ -45,7 +46,7 @@ pub fn align_fingerprints(
 ) -> Option<(FingerprintDocument, FingerprintDocument)> {
     let mut mentions = BTreeSet::new();
     for side in [from, to] {
-        note_unseen(side.contract, scope, &mut mentions)?;
+        note_unseen(side, scope, &mut mentions)?;
     }
     let a = contract(from.fingerprint, &mut mentions)?;
     let b = contract(to.fingerprint, &mut mentions)?;
@@ -154,8 +155,8 @@ fn schema(shape: &SchemaShape, mentions: &mut BTreeSet<String>) -> Option<Shape>
     if let Some(reference) = &label.reference {
         mention(reference, mentions)?;
     }
-    for value in label.unsupported.values() {
-        mention_all(value, &BTreeSet::new(), mentions)?;
+    for reference in unsupported_references(&label)? {
+        mention(reference, mentions)?;
     }
     // An enumeration can hold more than all the schemas around it.
     let weight = serde_json::to_vec(&label).map_or(usize::MAX, |text| text.len() / 256);
@@ -195,56 +196,140 @@ fn mention(reference: &str, mentions: &mut BTreeSet<String>) -> Option<()> {
     Some(())
 }
 
-/// Notes the names in a value, except in the parts of it that are `seen`.
-fn mention_all(
-    value: &Value,
-    seen: &BTreeSet<*const Value>,
-    mentions: &mut BTreeSet<String>,
-) -> Option<()> {
-    if seen.contains(&std::ptr::from_ref(value)) {
+/// The parts of a contract that are compared, so that a search for references
+/// passes over them.
+#[derive(Default)]
+struct Compared {
+    values: BTreeSet<*const Value>,
+    /// Values of which only the `$ref` is.
+    holders: BTreeSet<*const Value>,
+}
+
+/// Collects the references in `value`. `None` when it has a discriminator.
+fn references<'a>(value: &'a Value, compared: &Compared, found: &mut Vec<&'a str>) -> Option<()> {
+    let address = std::ptr::from_ref(value);
+    if compared.values.contains(&address) {
         return Some(());
     }
     match value {
         Value::Array(items) => items
             .iter()
-            .try_for_each(|item| mention_all(item, seen, mentions)),
-        Value::Object(map) => map.iter().try_for_each(|(key, value)| match key.as_str() {
-            "$ref" | "$dynamicRef" if value.is_string() => mention(value.as_str()?, mentions),
-            // Not a property of this name.
-            "discriminator" if value.get("propertyName").is_some_and(Value::is_string) => None,
-            _ => mention_all(value, seen, mentions),
-        }),
+            .try_for_each(|item| references(item, compared, found)),
+        Value::Object(map) => map
+            .iter()
+            .filter(|(key, _)| *key != "$ref" || !compared.holders.contains(&address))
+            .try_for_each(|(key, value)| member_references(key, value, compared, found)),
         _ => Some(()),
     }
 }
 
-/// Notes the names in the parts of a contract that its fingerprint leaves out,
-/// such as callbacks, webhooks and the `content` of a parameter. Operations
-/// outside `scope` are left out here too.
+fn member_references<'a>(
+    key: &str,
+    value: &'a Value,
+    compared: &Compared,
+    found: &mut Vec<&'a str>,
+) -> Option<()> {
+    match (key, value) {
+        ("$ref" | "$dynamicRef", Value::String(reference)) => {
+            found.push(reference);
+            Some(())
+        }
+        // Not a property of this name.
+        ("discriminator", _) if value.get("propertyName").is_some_and(Value::is_string) => None,
+        _ => references(value, compared, found),
+    }
+}
+
+/// The references in the keywords that a fingerprint keeps as they are written.
+fn unsupported_references(shape: &SchemaShape) -> Option<Vec<&str>> {
+    let mut found = Vec::new();
+    for (key, value) in &shape.unsupported {
+        member_references(key, value, &Compared::default(), &mut found)?;
+    }
+    Some(found)
+}
+
+/// Every reference of a shape, but not those of its subschemas.
+pub(crate) fn shape_references(shape: &SchemaShape) -> impl Iterator<Item = &str> {
+    let unsupported = unsupported_references(shape).unwrap_or_default();
+    shape.reference.as_deref().into_iter().chain(unsupported)
+}
+
+fn count_references(shape: &SchemaShape) -> usize {
+    shape_references(shape).count() + shape.children().map(count_references).sum::<usize>()
+}
+
+/// Whether the fingerprint of a schema leaves out one of its references, as it
+/// does for a keyword with a value of the wrong type, such as a list of `items`.
+fn hides_a_reference(schema: &Value) -> bool {
+    let mut found = Vec::new();
+    references(schema, &Compared::default(), &mut found).is_none()
+        || found.len() != count_references(&extract_schema(schema, 0))
+}
+
+/// Notes every schema that is used where nothing is compared: in callbacks,
+/// webhooks, the `content` of a parameter, and all that these lead to, shared
+/// components included. With a `scope`, only what its operations lead to counts.
 fn note_unseen(
-    contract: &Value,
+    side: ContractSide<'_>,
     scope: Option<&Scope>,
     mentions: &mut BTreeSet<String>,
 ) -> Option<()> {
-    let (schemas, operations) = seen_parts(contract);
-    let mut seen: BTreeSet<*const Value> = schemas.into_iter().map(std::ptr::from_ref).collect();
-    if let Some(scope) = scope {
-        let (inside, outside): (Vec<_>, Vec<_>) = operations
-            .into_iter()
-            .partition(|(method, path, _)| scope.contains(&(method.clone(), path.clone())));
-        // Two paths can share an operation.
-        let inside: BTreeSet<*const Value> = inside
-            .into_iter()
-            .map(|(_, _, operation)| std::ptr::from_ref(operation))
-            .collect();
-        seen.extend(
-            outside
-                .into_iter()
-                .map(|(_, _, operation)| std::ptr::from_ref(operation))
-                .filter(|operation| !inside.contains(operation)),
-        );
+    let contract = side.contract;
+    let seen = seen_parts(contract, |method, path| {
+        scope.is_none_or(|scope| scope.contains(&(method.to_owned(), path.to_owned())))
+    });
+    let declared: Vec<&Value> = contract
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| side.fingerprint.schemas.contains_key(*name))
+        .map(|(_, schema)| schema)
+        .collect();
+    let schemas = || seen.schemas.iter().chain(&declared).copied();
+    if schemas().any(hides_a_reference) {
+        return None;
     }
-    mention_all(contract, &seen, mentions)
+    let addresses = |values: &[&Value]| -> BTreeSet<*const Value> {
+        values
+            .iter()
+            .map(|value| std::ptr::from_ref(*value))
+            .collect()
+    };
+    let mut compared = Compared {
+        values: schemas().map(std::ptr::from_ref).collect(),
+        holders: addresses(&seen.holders),
+    };
+    // Two paths can share an operation.
+    let others = addresses(&seen.others);
+    compared
+        .values
+        .extend(others.difference(&addresses(&seen.operations)));
+
+    let mut found = Vec::new();
+    if scope.is_none() {
+        references(contract, &compared, &mut found)?;
+    } else {
+        for root in &seen.read {
+            references(root, &compared, &mut found)?;
+        }
+    }
+    // What is compared for one place is not compared for another that leads to
+    // it, so nothing is passed over from here on.
+    let mut followed = BTreeSet::new();
+    while let Some(reference) = found.pop() {
+        if !followed.insert(reference) {
+            continue;
+        }
+        mention(reference, mentions)?;
+        match local_target(contract, reference) {
+            Some(target) => references(target, &Compared::default(), &mut found)?,
+            None if reference.contains('%') => return None,
+            None => {}
+        }
+    }
+    Some(())
 }
 
 /// Takes the subschemas out of `label`, under a key for each slot.

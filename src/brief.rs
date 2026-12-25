@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
 use crate::core::brief::{acceptance_checklist, reference_closure};
 use crate::core::fragment::{Citation, SchemaFragment};
-use crate::core::schema_places::mentioned_name;
+use crate::core::schema_places::{mentioned_name, shape_references};
 use crate::fingerprint::{
     FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
     ResponseFingerprint, SchemaShape, fingerprint,
@@ -1667,31 +1667,9 @@ pub fn operation_schema_closure(
 /// The schemas that `schema` refers to, in any subschema and in the keywords that
 /// the fingerprint keeps as they are written.
 fn collect_shape_refs(schema: &SchemaShape, refs: &mut BTreeSet<String>) {
-    refs.extend(schema.reference.as_deref().and_then(mentioned_name));
-    for value in schema.unsupported.values() {
-        collect_value_refs(value, refs);
-    }
+    refs.extend(shape_references(schema).filter_map(mentioned_name));
     for child in schema.children() {
         collect_shape_refs(child, refs);
-    }
-}
-
-fn collect_value_refs(value: &Value, refs: &mut BTreeSet<String>) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                collect_value_refs(item, refs);
-            }
-        }
-        Value::Object(map) => {
-            for (key, item) in map {
-                if key == "$ref" {
-                    refs.extend(item.as_str().and_then(mentioned_name));
-                }
-                collect_value_refs(item, refs);
-            }
-        }
-        _ => {}
     }
 }
 

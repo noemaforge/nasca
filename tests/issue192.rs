@@ -31,6 +31,26 @@ fn check(kind: ElementKind, target: &AnchorTarget, cases: &[Case], expected: boo
 }
 
 const READS: &[Case] = &[
+    // Handlers of DELETE requests.
+    (
+        "java",
+        r#"    public void delete(@RequestHeader("X-Passcode") String key) {"#,
+    ),
+    (
+        "kt",
+        r#"    fun delete(@RequestHeader("X-Passcode") key: String) {"#,
+    ),
+    (
+        "py",
+        r#"async def delete(id: int, key: str = Header(..., alias="X-Passcode")):"#,
+    ),
+    ("ts", r#"  delete(@Headers("X-Passcode") key: string) {"#),
+    (
+        "rs",
+        r#"async fn delete(headers: HeaderMap) { headers.get("X-Passcode") }"#,
+    ),
+    ("go", r#"	key := c.Request().Header.Get("X-Passcode")"#),
+    ("kt", r#"    val key = call.request.header("X-Passcode")"#),
     ("rs", r#"    let key = parts.headers.get("X-Passcode");"#),
     ("py", r#"    key = self.request.headers["X-Passcode"]"#),
     ("php", r#"    $key = $this->request->header('X-Passcode');"#),
@@ -143,6 +163,15 @@ fn reading_the_header_shows_an_api_key() {
 }
 
 const SETS: &[Case] = &[
+    ("js", r#"res.status(429).set("Retry-After", "1");"#),
+    (
+        "java",
+        r#"    return ResponseEntity.status(429).header("Retry-After", "1").build();"#,
+    ),
+    (
+        "php",
+        r#"    return response($body, 429)->header('Retry-After', 1);"#,
+    ),
     (
         "go",
         "	w.Header().Set(\n\t\t\"Retry-After\",\n\t\twait,\n\t)",
@@ -202,7 +231,7 @@ fn setting_the_header_shows_a_response_header() {
     check(ElementKind::Header, &target, SETS, true);
     check(ElementKind::Header, &target, NOT_SETS, false);
     // A schema field is not shown by a header of its name.
-    let go = &SETS[..3];
+    let go = &SETS[4..7];
     check(ElementKind::ResponseField, &target, go, false);
 }
 

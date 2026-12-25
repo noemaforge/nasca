@@ -999,7 +999,8 @@ as they are written when either has a `discriminator`, a schema nested beyond th
 depth limit, a `$ref` that has percent encoding or goes to an `$id`, an `$anchor`
 or another file, or schemas that take too much work to unfold. The fingerprint
 leaves out callbacks, webhooks and the `content` of a parameter, so a schema that
-one of them refers to is always expected on both sides.
+one of them leads to is always expected on both sides. With `--briefs`, only the
+operations of the brief count.
 
 A faithful port passes with zero flags. A schema rename is never collapsed:
 it is a missing schema plus an added schema (`schema_removed` +
