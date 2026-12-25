@@ -53,9 +53,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::adapters::AdapterRegistry;
 use crate::core::evidence::{ElementKind, Evidence, is_admissible};
+use crate::core::fragment::ParameterLocation;
 use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, MAX_SPAN_LINE_DIFF, identifier_anchor_matches_in,
-    operation_anchor_matches_template,
+    operation_anchor_matches_template, parameter_anchor_matches_in,
 };
 use crate::io::openapi_emit::{EVIDENCE_SCHEMA_URL, EvidenceProvenance};
 use crate::io::pointer::{
@@ -461,6 +462,17 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
                                         || identifier_anchor_with_case_spellings(
                                             text, name, language,
                                         )
+                                }
+                                Some(AnchorTarget::Parameter { name, location }) => {
+                                    let plain = AnchorTarget::identifier(name);
+                                    let identifier = rules
+                                        .matches_in(gate_kind, &plain, text, language)
+                                        || identifier_anchor_with_case_spellings(
+                                            text, name, language,
+                                        );
+                                    parameter_anchor_matches_in(
+                                        text, name, *location, identifier, language,
+                                    )
                                 }
                                 Some(target) => rules.matches_in(gate_kind, target, text, language),
                                 None => true,
@@ -1357,12 +1369,19 @@ fn walk_operation(
                 .get("name")
                 .and_then(serde_yaml_ng::Value::as_str)
                 .unwrap_or_default();
+            let location = parameter
+                .get("in")
+                .and_then(serde_yaml_ng::Value::as_str)
+                .and_then(|location| ParameterLocation::parse(location).ok());
             walk.require(
                 pointer.clone(),
                 SpecElement {
                     label: "parameter",
                     gate_kind: ElementKind::Param,
-                    target: Some(AnchorTarget::identifier(name)),
+                    target: Some(match location {
+                        Some(location) => AnchorTarget::parameter(name, location),
+                        None => AnchorTarget::identifier(name),
+                    }),
                 },
             );
             if parameter.get("description").is_some() {

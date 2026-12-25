@@ -18,6 +18,8 @@ pub mod formal_oracle;
 pub mod fragment;
 pub mod lexical;
 pub mod merge;
+pub mod param_key;
+pub mod param_source;
 pub mod path_template;
 pub mod port_gate;
 pub mod probe;

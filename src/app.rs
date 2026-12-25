@@ -5819,18 +5819,22 @@ fn build_proposed_elements(
                     }
                     ElementKind::Param => {
                         let index = last_pointer_token(&pointer).parse::<usize>();
-                        let name = index
+                        let target = index
                             .ok()
                             .and_then(|index| route.parameters.get(index))
-                            .map(|parameter| parameter.name.clone())
-                            .unwrap_or_default();
+                            .map_or_else(
+                                || AnchorTarget::identifier(""),
+                                |parameter| {
+                                    AnchorTarget::parameter(&parameter.name, parameter.location)
+                                },
+                            );
                         proposed.push(ProposedElement::Gated(ElementRequest::new(
                             task_id.clone(),
                             ElementKind::Param,
                             pointer,
                             SourceKind::LlmDraft,
                             citation,
-                            AnchorTarget::identifier(name),
+                            target,
                         )));
                     }
                     ElementKind::RequestField => {
@@ -7288,17 +7292,21 @@ fn fallback_proposal(
                 )),
                 ElementKind::Param => {
                     let index = last_pointer_token(pointer).parse::<usize>().ok();
-                    let name = index
+                    let target = index
                         .and_then(|index| route.parameters.get(index))
-                        .map(|parameter| parameter.name.clone())
-                        .unwrap_or_else(|| anchor_identifier_from_pointer(pointer));
+                        .map_or_else(
+                            || AnchorTarget::identifier(anchor_identifier_from_pointer(pointer)),
+                            |parameter| {
+                                AnchorTarget::parameter(&parameter.name, parameter.location)
+                            },
+                        );
                     ProposedElement::Gated(ElementRequest::new(
                         route.task_id.clone(),
                         kind,
                         pointer.to_owned(),
                         source_kind,
                         citation,
-                        AnchorTarget::identifier(name),
+                        target,
                     ))
                 }
                 ElementKind::RequestField => {

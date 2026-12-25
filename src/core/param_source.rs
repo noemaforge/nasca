@@ -1,0 +1,1051 @@
+//! Tokens and lookup forms for [`crate::core::param_key`] (issue #162).
+//!
+//! Outside the formal model, which states what this module owes it (see
+//! `formal/NascaProofs/ParamKey.lean`). Three passes:
+//!
+//! 1. [`scan`] reads the comment-stripped text into [`Raw`] tokens;
+//! 2. [`write_out_destructuring`] turns `{ max: limit } = req.query` into
+//!    `limit = req.query.max`;
+//! 3. [`classify`] finds the binders and the ends of statements.
+//!
+//! [`anchors`] then builds the forms of the language, including one for each
+//! variable that holds a record of parameters, and asks the model.
+
+use std::collections::BTreeMap;
+
+use crate::core::fragment::ParameterLocation;
+use crate::core::param_key::{self, BRACE, BRACKET, Form, PAREN, Pattern, Shape, Token};
+use crate::core::route_anchor::LiteralSpan;
+
+/// The languages whose lookups are known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    /// Rust.
+    Rust,
+    /// Go.
+    Go,
+    /// JavaScript and TypeScript.
+    JavaScript,
+    /// Python.
+    Python,
+    /// Java.
+    Java,
+    /// Kotlin and Scala.
+    Kotlin,
+    /// C#.
+    Csharp,
+    /// PHP.
+    Php,
+    /// Ruby.
+    Ruby,
+}
+
+impl Syntax {
+    /// Whether a line end can end a statement.
+    const fn newline_ends(self) -> bool {
+        matches!(
+            self,
+            Self::Go | Self::JavaScript | Self::Python | Self::Ruby | Self::Kotlin
+        )
+    }
+
+    /// Whether `a ? b : c` is a conditional.
+    const fn has_conditional(self) -> bool {
+        matches!(
+            self,
+            Self::JavaScript | Self::Java | Self::Csharp | Self::Php | Self::Ruby
+        )
+    }
+}
+
+/// A token before statements and binders are known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raw<'a> {
+    Word(&'a str),
+    Literal(&'a str),
+    Scope,
+    /// `=` or `:=`.
+    Assign,
+    Colon,
+    /// The `?` of a conditional.
+    Question,
+    Opener(u64),
+    Closer(u64),
+    Comma,
+    Semicolon,
+    Newline,
+    /// The arguments of a generic type.
+    Generic(&'a str),
+    Symbol,
+}
+
+/// Operators that are one symbol, longest first. `->` and `?->` are the scope
+/// of PHP.
+const OPERATORS: [&str; 35] = [
+    "<<=", ">>=", "===", "!==", "<=>", "**=", "||=", "&&=", "??=", "//=", "...", "==", "!=", "<=",
+    ">=", "=>", "=~", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ".=", "->", "<-", "||", "&&",
+    "??", "..", "?:", "!!", "@=",
+];
+
+fn is_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The end of the generic arguments that open at `at`, if that is what `<` is.
+fn generic_end(text: &str, at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, c) in text[at..].char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + offset + 1);
+                }
+            }
+            c if is_name(c) || c == ' ' || ",.?&'[]:".contains(c) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<'a>> {
+    let mut tokens = Vec::new();
+    let mut literals = literals.iter().peekable();
+    // For each open group, whether it is an attribute's bracket.
+    let mut attributes = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        if let Some(literal) = literals.next_if(|literal| literal.start <= at) {
+            if literal.start == at && literal.end > at {
+                tokens.push(Raw::Literal(
+                    &text[literal.content_start..literal.content_end],
+                ));
+                at = literal.end;
+            }
+            continue;
+        }
+        let rest = &text[at..];
+        let after = &rest[c.len_utf8()..];
+        if is_name(c) || (c == '$' && after.starts_with(is_name)) {
+            let mut end = at + c.len_utf8() + after.find(|c| !is_name(c)).unwrap_or(after.len());
+            // `empty?` and `save!` are Ruby method names.
+            if syntax == Syntax::Ruby
+                && text[end..].starts_with(['?', '!'])
+                && !text[end + 1..].starts_with('=')
+            {
+                end += 1;
+            }
+            let word = &text[at..end];
+            // PHP's `$limit` is `limit`, but `$_GET` is a word of its own.
+            let plain = word.strip_prefix('$').filter(|name| !name.starts_with('_'));
+            tokens.push(Raw::Word(match syntax {
+                Syntax::Php => plain.unwrap_or(word),
+                _ => word,
+            }));
+            at = end;
+            continue;
+        }
+        // A Ruby symbol names what it spells.
+        if syntax == Syntax::Ruby
+            && c == ':'
+            && after.starts_with(is_name)
+            && !text[..at].ends_with(|c| is_name(c) || c == ':')
+        {
+            let end = after.find(|c| !is_name(c)).unwrap_or(after.len());
+            tokens.push(Raw::Literal(&after[..end]));
+            at += 1 + end;
+            continue;
+        }
+        if c == '<'
+            && (text[..at].ends_with(is_name) || text[..at].ends_with("::"))
+            && let Some(end) = generic_end(text, at)
+        {
+            tokens.push(Raw::Generic(&text[at + 1..end - 1]));
+            at = end;
+            continue;
+        }
+        let (token, len) = if rest.starts_with("?->") {
+            (Some(Raw::Scope), 3)
+        } else if ["::", "?.", "&."].iter().any(|op| rest.starts_with(op))
+            || (syntax == Syntax::Php && rest.starts_with("->"))
+        {
+            (Some(Raw::Scope), 2)
+        } else if rest.starts_with(":=") {
+            (Some(Raw::Assign), 2)
+        } else if rest.starts_with("++") || rest.starts_with("--") {
+            (None, 2)
+        } else if let Some(operator) = OPERATORS.iter().find(|op| rest.starts_with(**op)) {
+            (Some(Raw::Symbol), operator.len())
+        } else {
+            let token = match c {
+                // PHP joins strings with a dot.
+                '.' if syntax != Syntax::Php => Some(Raw::Scope),
+                '=' => Some(Raw::Assign),
+                ':' => Some(Raw::Colon),
+                '?' => conditional(syntax, after).then_some(Raw::Question),
+                '(' => Some(Raw::Opener(PAREN)),
+                '[' if opens_attribute(syntax, &text[..at], &tokens) => {
+                    attributes.push(true);
+                    at += 1;
+                    tokens.push(Raw::Symbol);
+                    continue;
+                }
+                '[' => Some(Raw::Opener(BRACKET)),
+                '{' => Some(Raw::Opener(BRACE)),
+                ')' => Some(Raw::Closer(PAREN)),
+                ']' => Some(Raw::Closer(BRACKET)),
+                '}' => Some(Raw::Closer(BRACE)),
+                ',' => Some(Raw::Comma),
+                ';' => Some(Raw::Semicolon),
+                '\n' => Some(Raw::Newline),
+                // A backslash at the end of a line continues it.
+                '\\' if after
+                    .trim_start_matches([' ', '\t', '\r'])
+                    .starts_with('\n') =>
+                {
+                    at += 1 + after.find('\n').map_or(0, |newline| newline + 1);
+                    continue;
+                }
+                // Kotlin's and TypeScript's `name!`.
+                '!' if text[..at].ends_with(is_name) => None,
+                c if c.is_whitespace() => None,
+                _ => Some(Raw::Symbol),
+            };
+            (token, c.len_utf8())
+        };
+        match token {
+            Some(Raw::Opener(_)) => attributes.push(false),
+            Some(Raw::Closer(_)) if attributes.pop() == Some(true) => {
+                tokens.push(Raw::Symbol);
+                at += len;
+                continue;
+            }
+            _ => {}
+        }
+        tokens.extend(token);
+        at += len;
+    }
+    tokens
+}
+
+/// Whether `?` starts a conditional: not `limit?: T`, `Int?` or `List<?>`.
+fn conditional(syntax: Syntax, after: &str) -> bool {
+    syntax.has_conditional()
+        && after
+            .trim_start()
+            .starts_with(|c| !matches!(c, ':' | '>' | ',' | ')' | '=' | ';' | ']'))
+}
+
+/// Whether `[` opens an attribute: `#[...]`, or C#'s `[...]` where no value or
+/// type can stand before it.
+fn opens_attribute(syntax: Syntax, before: &str, tokens: &[Raw<'_>]) -> bool {
+    match syntax {
+        Syntax::Php | Syntax::Rust => before.ends_with('#') || before.ends_with("#!"),
+        Syntax::Csharp => {
+            matches!(
+                tokens.iter().rev().find(|token| **token != Raw::Newline),
+                None | Some(
+                    Raw::Opener(PAREN | BRACE)
+                        | Raw::Closer(BRACE)
+                        | Raw::Comma
+                        | Raw::Semicolon
+                        | Raw::Symbol
+                )
+            )
+        }
+        _ => false,
+    }
+}
+
+/// A place where parameters of one location can be read by key.
+struct Record {
+    /// Its tokens, as words, `.`, `()` and `_` for any one word.
+    opening: &'static str,
+    locations: &'static [ParameterLocation],
+}
+
+const QUERY: &[ParameterLocation] = &[ParameterLocation::Query];
+const PATH: &[ParameterLocation] = &[ParameterLocation::Path];
+const HEADER: &[ParameterLocation] = &[ParameterLocation::Header];
+const COOKIE: &[ParameterLocation] = &[ParameterLocation::Cookie];
+const QUERY_OR_PATH: &[ParameterLocation] = &[ParameterLocation::Query, ParameterLocation::Path];
+
+const fn record(opening: &'static str, locations: &'static [ParameterLocation]) -> Record {
+    Record { opening, locations }
+}
+
+/// The records that the request offers, read by member, index or [`getters`].
+fn records(syntax: Syntax) -> &'static [Record] {
+    match syntax {
+        Syntax::Go => {
+            const {
+                &[
+                    record("URL . Query ( )", QUERY),
+                    record("Vars ( _ )", PATH),
+                    record("r . Header", HEADER),
+                    record("req . Header", HEADER),
+                    record("request . Header", HEADER),
+                ]
+            }
+        }
+        Syntax::JavaScript => {
+            const {
+                &[
+                    record("req . query", QUERY),
+                    record("request . query", QUERY),
+                    record("ctx . query", QUERY),
+                    record("searchParams", QUERY),
+                    record("req . params", PATH),
+                    record("request . params", PATH),
+                    record("ctx . params", PATH),
+                    record("req . headers", HEADER),
+                    record("request . headers", HEADER),
+                    record("ctx . headers", HEADER),
+                    record("req . cookies", COOKIE),
+                    record("request . cookies", COOKIE),
+                ]
+            }
+        }
+        Syntax::Python => {
+            const {
+                &[
+                    record("request . args", QUERY),
+                    record("request . query_params", QUERY),
+                    record("request . GET", QUERY),
+                    record("request . view_args", PATH),
+                    record("request . path_params", PATH),
+                    record("request . headers", HEADER),
+                    record("request . cookies", COOKIE),
+                    record("request . COOKIES", COOKIE),
+                ]
+            }
+        }
+        Syntax::Rust => {
+            const {
+                &[
+                    record("req . headers ( )", HEADER),
+                    record("request . headers ( )", HEADER),
+                    record("req . match_info ( )", PATH),
+                ]
+            }
+        }
+        Syntax::Kotlin => {
+            const {
+                &[
+                    record("request . queryParameters", QUERY),
+                    record("call . parameters", QUERY_OR_PATH),
+                    record("request . headers", HEADER),
+                    record("request . cookies", COOKIE),
+                ]
+            }
+        }
+        Syntax::Csharp => {
+            const {
+                &[
+                    record("Request . Query", QUERY),
+                    record("Request . RouteValues", PATH),
+                    record("Request . Headers", HEADER),
+                    record("Request . Cookies", COOKIE),
+                ]
+            }
+        }
+        Syntax::Php => {
+            const {
+                &[
+                    record("$_GET", QUERY),
+                    record("$_COOKIE", COOKIE),
+                    record("request . query", QUERY),
+                    record("request . headers", HEADER),
+                    record("request . cookies", COOKIE),
+                ]
+            }
+        }
+        Syntax::Ruby => {
+            const {
+                &[
+                    record("params", QUERY_OR_PATH),
+                    record("request . headers", HEADER),
+                    record("cookies", COOKIE),
+                ]
+            }
+        }
+        Syntax::Java => &[],
+    }
+}
+
+/// The methods that read one key of a record.
+const fn getters(syntax: Syntax) -> &'static [&'static str] {
+    match syntax {
+        Syntax::Go => &["Get"],
+        Syntax::JavaScript | Syntax::Kotlin | Syntax::Php => &["get"],
+        Syntax::Python => &["get", "getlist"],
+        Syntax::Rust => &["get", "query"],
+        Syntax::Ruby => &["fetch", "require"],
+        Syntax::Java | Syntax::Csharp => &[],
+    }
+}
+
+/// Calls that read a key in their first argument, or after `_ ,`.
+fn calls(syntax: Syntax) -> &'static [Record] {
+    match syntax {
+        Syntax::Go => {
+            const {
+                &[
+                    record(". PathValue (", PATH),
+                    record(". FormValue (", QUERY),
+                    record("URLParam ( _ ,", PATH),
+                    record(". URLParam (", PATH),
+                    // Gin, Echo, Fiber.
+                    record(". Query (", QUERY),
+                    record(". DefaultQuery (", QUERY),
+                    record(". GetQuery (", QUERY),
+                    record(". QueryParam (", QUERY),
+                    record(". Param (", PATH),
+                    record(". Params (", PATH),
+                    record(". GetHeader (", HEADER),
+                    record(". Header . Get (", HEADER),
+                ]
+            }
+        }
+        Syntax::JavaScript => {
+            const {
+                &[
+                    record("req . get (", HEADER),
+                    record("req . header (", HEADER),
+                    record("request . header (", HEADER),
+                    // Hono.
+                    record("req . query (", QUERY),
+                    record("req . param (", PATH),
+                ]
+            }
+        }
+        Syntax::Java | Syntax::Kotlin => {
+            const {
+                &[
+                    record(". getParameter (", QUERY),
+                    record(". getHeader (", HEADER),
+                    record(". queryParam (", QUERY),
+                    record(". pathVariable (", PATH),
+                    record(". pathParam (", PATH),
+                ]
+            }
+        }
+        Syntax::Php => {
+            const {
+                &[
+                    // Laravel.
+                    record("request . query (", QUERY),
+                    record("request . input (", QUERY),
+                    record("request . route (", PATH),
+                    record("request . header (", HEADER),
+                    record("request . cookie (", COOKIE),
+                ]
+            }
+        }
+        _ => &[],
+    }
+}
+
+/// Annotations that name the parameter declared after them, or, in Python, the
+/// call whose `alias` does. The labels are those of the name.
+fn annotations(syntax: Syntax) -> (&'static [Record], &'static [&'static str]) {
+    match syntax {
+        Syntax::Java | Syntax::Kotlin => (
+            const {
+                &[
+                    record("RequestParam", QUERY),
+                    record("QueryParam", QUERY),
+                    record("PathVariable", PATH),
+                    record("PathParam", PATH),
+                    record("RequestHeader", HEADER),
+                    record("HeaderParam", HEADER),
+                    record("CookieValue", COOKIE),
+                    record("CookieParam", COOKIE),
+                ]
+            },
+            &["value", "name"],
+        ),
+        Syntax::JavaScript => (
+            const {
+                &[
+                    record("Query", QUERY),
+                    record("Param", PATH),
+                    record("Headers", HEADER),
+                ]
+            },
+            &[],
+        ),
+        Syntax::Csharp => (
+            const {
+                &[
+                    record("FromQuery", QUERY),
+                    record("FromRoute", PATH),
+                    record("FromHeader", HEADER),
+                ]
+            },
+            &["Name"],
+        ),
+        Syntax::Php => (const { &[record("MapQueryParameter", QUERY)] }, &["name"]),
+        Syntax::Python => (
+            const {
+                &[
+                    record("Query", QUERY),
+                    record("Path", PATH),
+                    record("Header", HEADER),
+                    record("Cookie", COOKIE),
+                ]
+            },
+            &["alias"],
+        ),
+        Syntax::Rust | Syntax::Go | Syntax::Ruby => (&[], &[]),
+    }
+}
+
+/// Whether `tokens` start with a record's opening; its length.
+fn opens(opening: &str, tokens: &[Raw<'_>]) -> Option<usize> {
+    let mut len = 0;
+    for expected in opening.split(' ') {
+        let matched = match (expected, tokens.get(len)?) {
+            ("_", Raw::Word(_))
+            | (".", Raw::Scope)
+            | ("(", Raw::Opener(PAREN))
+            | (")", Raw::Closer(PAREN))
+            | (",", Raw::Comma) => true,
+            (expected, Raw::Word(word)) => expected == *word,
+            _ => false,
+        };
+        if !matched {
+            return None;
+        }
+        len += 1;
+    }
+    Some(len)
+}
+
+/// Whether a value ends here.
+fn value_ends(rest: &[Raw<'_>]) -> bool {
+    matches!(
+        rest.first(),
+        None | Some(Raw::Semicolon | Raw::Newline | Raw::Comma | Raw::Closer(_))
+    )
+}
+
+/// The record that is the whole value at the start of `tokens`, and its length.
+/// Words may stand before it, as in `r.URL.Query()` or `this.req.query`.
+fn whole_record(syntax: Syntax, tokens: &[Raw<'_>]) -> Option<(&'static Record, usize)> {
+    let mut start = 0;
+    loop {
+        if let Some(found) = records(syntax).iter().find_map(|record| {
+            let len = opens(record.opening, &tokens[start..])?;
+            value_ends(&tokens[start + len..]).then_some((record, start + len))
+        }) {
+            return Some(found);
+        }
+        match tokens.get(start..start + 2)? {
+            [Raw::Word(_), Raw::Scope] => start += 2,
+            _ => return None,
+        }
+    }
+}
+
+/// `{ max: limit, page = 1 } = req.query` as `limit = req.query.max;
+/// page = req.query.page;`. Only a pattern without nesting whose value is
+/// exactly a record is written out.
+fn write_out_destructuring<'a>(syntax: Syntax, tokens: Vec<Raw<'a>>) -> Vec<Raw<'a>> {
+    if syntax != Syntax::JavaScript {
+        return tokens;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at] == Raw::Opener(BRACE)
+            && let Some((written, len)) = written_out(syntax, &tokens[at..])
+        {
+            out.extend(written);
+            at += len;
+        } else {
+            out.push(tokens[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+fn written_out<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Option<(Vec<Raw<'a>>, usize)> {
+    let mut depth = 0usize;
+    let close = tokens.iter().position(|token| {
+        match token {
+            Raw::Opener(_) => depth += 1,
+            Raw::Closer(_) => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    if tokens.get(close + 1) != Some(&Raw::Assign) {
+        return None;
+    }
+    let value = &tokens[close + 2..];
+    let (_, len) = whole_record(syntax, value)?;
+    let mut written = Vec::new();
+    let mut entry = Vec::new();
+    for token in tokens[1..close].iter().chain([&Raw::Comma]) {
+        match token {
+            Raw::Opener(_) => depth += 1,
+            Raw::Closer(_) => depth -= 1,
+            Raw::Comma if depth == 0 => {
+                if let Some((key, name)) = entry_names(&entry)? {
+                    written.extend([Raw::Word(name), Raw::Assign]);
+                    written.extend(&value[..len]);
+                    match key {
+                        Raw::Word(_) => written.extend([Raw::Scope, key]),
+                        _ => written.extend([Raw::Opener(BRACKET), key, Raw::Closer(BRACKET)]),
+                    }
+                    written.push(Raw::Semicolon);
+                }
+                entry.clear();
+                continue;
+            }
+            Raw::Newline => continue,
+            _ => {}
+        }
+        entry.push(*token);
+    }
+    Some((written, close + 2 + len))
+}
+
+/// The key and the variable of one entry of a pattern: none for the rest or for
+/// nothing, and no answer at all for a nested pattern.
+#[allow(clippy::option_option)]
+fn entry_names<'a>(entry: &[Raw<'a>]) -> Option<Option<(Raw<'a>, &'a str)>> {
+    match entry {
+        [] | [Raw::Symbol, Raw::Word(_)] => Some(None),
+        [Raw::Word(name)] | [Raw::Word(name), Raw::Assign, ..] => {
+            Some(Some((Raw::Word(name), name)))
+        }
+        [
+            key @ (Raw::Word(_) | Raw::Literal(_)),
+            Raw::Colon,
+            Raw::Word(name),
+        ]
+        | [
+            key @ (Raw::Word(_) | Raw::Literal(_)),
+            Raw::Colon,
+            Raw::Word(name),
+            Raw::Assign,
+            ..,
+        ] => Some(Some((*key, name))),
+        _ => None,
+    }
+}
+
+/// A classified token, with texts instead of ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lexeme<'a> {
+    Word(&'a str),
+    Literal(&'a str),
+    Scope,
+    Binder(Vec<&'a str>),
+    Opener(u64),
+    Closer,
+    Comma,
+    Stop,
+    Symbol,
+}
+
+/// What is known of the statement being read in one open group.
+#[derive(Debug, Default)]
+struct Statement<'a> {
+    /// The group's opener.
+    opener: Option<u64>,
+    /// Conditionals that still need their `:`.
+    conditionals: usize,
+    /// Python lambdas that still need their `:`.
+    lambdas: usize,
+    /// The first word.
+    first: Option<&'a str>,
+    /// The names before the `:` of a declaration, which its `=` gives too.
+    typed: Option<Vec<&'a str>>,
+    /// In the head of an `if`, `while`, `for` or `switch`: whether it has a
+    /// binder.
+    head: Option<bool>,
+    /// Where the current value or declaration starts in the output.
+    start: usize,
+}
+
+impl<'a> Statement<'a> {
+    fn new(opener: Option<u64>, start: usize) -> Self {
+        Self {
+            opener,
+            start,
+            ..Self::default()
+        }
+    }
+
+    /// Whether statements stand in this group.
+    fn holds_statements(&self) -> bool {
+        matches!(self.opener, None | Some(BRACE))
+    }
+}
+
+const HEADS: [&str; 6] = ["if", "while", "for", "switch", "elsif", "unless"];
+
+/// Words that open a Python block.
+const PYTHON_BLOCKS: [&str; 15] = [
+    "if", "elif", "else", "for", "while", "with", "def", "class", "try", "except", "finally",
+    "match", "case", "async", "lambda",
+];
+
+fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
+    let mut out: Vec<Lexeme<'a>> = Vec::with_capacity(tokens.len());
+    let mut groups = vec![Statement::new(None, 0)];
+    for (at, token) in tokens.iter().enumerate() {
+        let len = out.len();
+        let Some(group) = groups.last_mut() else {
+            break;
+        };
+        match *token {
+            Raw::Word(word) => {
+                group.first.get_or_insert(word);
+                if HEADS.contains(&word) {
+                    group.head = Some(false);
+                }
+                if syntax == Syntax::Python && word == "lambda" {
+                    group.lambdas += 1;
+                }
+                out.push(Lexeme::Word(word));
+            }
+            Raw::Literal(text) => out.push(Lexeme::Literal(text)),
+            Raw::Scope => out.push(Lexeme::Scope),
+            Raw::Generic(_) => {}
+            Raw::Symbol => out.push(Lexeme::Symbol),
+            Raw::Question => {
+                group.conditionals += 1;
+                out.push(Lexeme::Symbol);
+            }
+            Raw::Colon => {
+                let case = matches!(group.first, Some("case" | "default"));
+                if group.conditionals > 0 {
+                    group.conditionals -= 1;
+                    out.push(Lexeme::Symbol);
+                } else if group.lambdas > 0 {
+                    group.lambdas -= 1;
+                    out.push(Lexeme::Stop);
+                } else if case && group.holds_statements()
+                    || syntax == Syntax::Python
+                        && group.opener.is_none()
+                        && group
+                            .first
+                            .is_some_and(|first| PYTHON_BLOCKS.contains(&first))
+                {
+                    out.push(Lexeme::Stop);
+                    *group = Statement::new(group.opener, len + 1);
+                } else {
+                    let names = match out.last() {
+                        Some(Lexeme::Word(name)) => vec![*name],
+                        _ => Vec::new(),
+                    };
+                    group.typed = Some(names.clone());
+                    out.push(Lexeme::Binder(names));
+                }
+            }
+            Raw::Assign => {
+                let names = group
+                    .typed
+                    .take()
+                    .filter(|names| !names.is_empty())
+                    .unwrap_or_else(|| targets(syntax, group, &out));
+                if let Some(bound) = &mut group.head {
+                    *bound = true;
+                }
+                out.push(Lexeme::Binder(names));
+            }
+            Raw::Opener(id) => {
+                if id == BRACE && group.head.take() == Some(true) {
+                    out.push(Lexeme::Stop);
+                }
+                out.push(Lexeme::Opener(id));
+                let start = out.len();
+                groups.push(Statement::new(Some(id), start));
+            }
+            Raw::Closer(_) => {
+                if groups.len() > 1 {
+                    groups.pop();
+                }
+                out.push(Lexeme::Closer);
+            }
+            Raw::Comma => {
+                let holds = group.holds_statements();
+                out.push(Lexeme::Comma);
+                group.typed = None;
+                if !holds {
+                    *group = Statement::new(group.opener, len + 1);
+                }
+            }
+            Raw::Semicolon => {
+                out.push(Lexeme::Stop);
+                // Go's `if v := f(); v != ""` is still in the head.
+                let head = group.head;
+                *group = Statement::new(group.opener, len + 1);
+                group.head = head;
+            }
+            Raw::Newline => {
+                let counts = if syntax == Syntax::Python {
+                    group.opener.is_none()
+                } else {
+                    group.holds_statements()
+                };
+                if syntax.newline_ends() && counts && !continues(syntax, &out, &tokens[at + 1..]) {
+                    out.push(Lexeme::Stop);
+                    *group = Statement::new(group.opener, len + 1);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a statement goes on after a line end.
+fn continues(syntax: Syntax, before: &[Lexeme<'_>], after: &[Raw<'_>]) -> bool {
+    let open = matches!(
+        before.last(),
+        None | Some(
+            Lexeme::Scope
+                | Lexeme::Binder(_)
+                | Lexeme::Opener(_)
+                | Lexeme::Comma
+                | Lexeme::Stop
+                | Lexeme::Symbol
+        )
+    );
+    let leading = matches!(
+        after.iter().find(|token| **token != Raw::Newline),
+        Some(Raw::Scope | Raw::Question | Raw::Colon | Raw::Symbol)
+    );
+    // A decorator or a unary operator starts a line in these.
+    open || (leading && !matches!(syntax, Syntax::Python | Syntax::Go))
+}
+
+/// The names that an `=` or `:=` after `out` gives.
+fn targets<'a>(syntax: Syntax, group: &Statement<'a>, out: &[Lexeme<'a>]) -> Vec<&'a str> {
+    let declaration = &out[group.start.min(out.len())..];
+    match declaration {
+        // Some(limit) = f(), Ok(mut limit) = f()
+        [before @ .., Lexeme::Closer] if syntax == Syntax::Rust => {
+            let words = before
+                .iter()
+                .rev()
+                .take_while(|token| matches!(token, Lexeme::Word(_)))
+                .count();
+            match before.split_at(before.len() - words) {
+                ([.., Lexeme::Word(_), Lexeme::Opener(PAREN)], [.., Lexeme::Word(name)]) => {
+                    vec![*name]
+                }
+                _ => Vec::new(),
+            }
+        }
+        [.., Lexeme::Word(last)] => {
+            let mut names = vec![*last];
+            let lists = matches!(syntax, Syntax::Go | Syntax::Python | Syntax::Ruby);
+            if lists && group.holds_statements() {
+                let mut rest = &declaration[..declaration.len() - 1];
+                while let [before @ .., Lexeme::Word(name), Lexeme::Comma] = rest {
+                    names.insert(0, name);
+                    rest = before;
+                }
+                // `f(x), y = ...` and `x.a, y = ...` keep only plain names.
+            }
+            names
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Ids for texts. Header names that differ in case are equal when the parameter
+/// is a header.
+struct Ids {
+    ids: BTreeMap<String, u64>,
+    fold: bool,
+}
+
+impl Ids {
+    fn id(&mut self, text: &str) -> u64 {
+        let text = if self.fold {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_owned()
+        };
+        let next = self.ids.len() as u64;
+        *self.ids.entry(text).or_insert(next)
+    }
+
+    fn token(&mut self, lexeme: &Lexeme<'_>) -> Token {
+        match lexeme {
+            Lexeme::Word(text) => Token::Word(self.id(text)),
+            Lexeme::Literal(text) => Token::Literal {
+                text: self.id(text),
+                stem: text.strip_suffix('=').map(|stem| self.id(stem)),
+            },
+            Lexeme::Scope => Token::Scope,
+            Lexeme::Binder(names) => {
+                Token::Binder(names.iter().map(|name| self.id(name)).collect())
+            }
+            Lexeme::Opener(id) => Token::Opener(*id),
+            Lexeme::Closer => Token::Closer,
+            Lexeme::Comma => Token::Comma,
+            Lexeme::Stop => Token::Stop,
+            Lexeme::Symbol => Token::Symbol,
+        }
+    }
+
+    fn opening(&mut self, opening: &str) -> Vec<Pattern> {
+        opening
+            .split(' ')
+            .map(|part| {
+                Pattern::Token(match part {
+                    "_" => return Pattern::AnyWord,
+                    "." => Token::Scope,
+                    "(" => Token::Opener(PAREN),
+                    ")" => Token::Closer,
+                    "," => Token::Comma,
+                    "@" => Token::Symbol,
+                    word => Token::Word(self.id(word)),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Variables that hold a record, with its locations.
+fn record_variables<'a>(
+    syntax: Syntax,
+    tokens: &[Raw<'a>],
+) -> Vec<(&'a str, &'static [ParameterLocation])> {
+    let mut found = Vec::new();
+    for at in 0..tokens.len() {
+        match &tokens[at..] {
+            [Raw::Word(name), Raw::Assign, value @ ..] => {
+                if let Some((record, _)) = whole_record(syntax, value) {
+                    found.push((*name, record.locations));
+                }
+            }
+            // Query(params): Query<HashMap<String, String>>
+            [
+                Raw::Word(extractor),
+                Raw::Opener(PAREN),
+                Raw::Word(name),
+                Raw::Closer(PAREN),
+                Raw::Colon,
+                rest @ ..,
+            ] if syntax == Syntax::Rust => {
+                let map = rest.iter().take(8).find_map(|token| match token {
+                    Raw::Generic(inner) => {
+                        Some(inner.contains("HashMap<") || inner.contains("BTreeMap<"))
+                    }
+                    _ => None,
+                });
+                match *extractor {
+                    "Query" if map == Some(true) => found.push((*name, QUERY)),
+                    "Path" if map == Some(true) => found.push((*name, PATH)),
+                    _ => {}
+                }
+            }
+            // headers: HeaderMap
+            [Raw::Word(name), Raw::Colon, rest @ ..] if syntax == Syntax::Rust => {
+                let map = rest
+                    .iter()
+                    .take_while(|token| matches!(token, Raw::Word(_) | Raw::Scope | Raw::Symbol))
+                    .any(|token| *token == Raw::Word("HeaderMap"));
+                if map {
+                    found.push((*name, HEADER));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn forms(syntax: Syntax, tokens: &[Raw<'_>], ids: &mut Ids) -> Vec<Form> {
+    let mut forms = Vec::new();
+    let mut add = |opening: Vec<Pattern>, shape, locations: &[ParameterLocation], annotates| {
+        for location in locations {
+            forms.push(Form {
+                opening: opening.clone(),
+                shape,
+                location: *location as u64,
+                annotates,
+            });
+        }
+    };
+    let variables = record_variables(syntax, tokens);
+    let held = variables
+        .iter()
+        .map(|(name, locations)| (*name, *locations))
+        .chain(
+            records(syntax)
+                .iter()
+                .map(|record| (record.opening, record.locations)),
+        );
+    for (opening, locations) in held {
+        add(ids.opening(opening), Shape::Record, locations, false);
+        for getter in getters(syntax) {
+            let call = ids.opening(&format!("{opening} . {getter} ("));
+            add(call, Shape::Argument, locations, false);
+        }
+    }
+    for call in calls(syntax) {
+        add(
+            ids.opening(call.opening),
+            Shape::Argument,
+            call.locations,
+            false,
+        );
+    }
+    if syntax == Syntax::Rust {
+        let call = ids.opening(". strip_prefix (");
+        add(call, Shape::Stem, QUERY, false);
+    }
+    let (names, labels) = annotations(syntax);
+    for name in names {
+        let python = syntax == Syntax::Python;
+        let opening = if python {
+            ids.opening(&format!("{} (", name.opening))
+        } else {
+            ids.opening(&format!("@ {} (", name.opening))
+        };
+        if !python {
+            add(opening.clone(), Shape::Argument, name.locations, true);
+        }
+        for label in labels {
+            let shape = Shape::Labelled(ids.id(label));
+            add(opening.clone(), shape, name.locations, !python);
+        }
+    }
+    forms
+}
+
+/// Whether comment-stripped `text` anchors a parameter called `name`.
+/// `identifier` is the answer of the older rule, given on the same text.
+#[must_use]
+pub fn anchors(
+    syntax: Syntax,
+    text: &str,
+    literals: &[LiteralSpan],
+    name: &str,
+    location: ParameterLocation,
+    identifier: bool,
+) -> bool {
+    let raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    let mut ids = Ids {
+        ids: BTreeMap::new(),
+        fold: location == ParameterLocation::Header,
+    };
+    let forms = forms(syntax, &raw, &mut ids);
+    let tokens: Vec<Token> = classify(syntax, &raw)
+        .iter()
+        .map(|lexeme| ids.token(lexeme))
+        .collect();
+    param_key::anchors(&forms, location as u64, ids.id(name), identifier, &tokens)
+}

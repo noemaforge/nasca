@@ -45,6 +45,7 @@ mod tests {
         assemble_spec, canonicalize, claim_lt, insert_entry, kind_rank, merge_entry, ref_rank,
         resolves,
     };
+    use crate::core::param_key::{self, Pattern, Shape};
     use crate::core::port_gate::{
         DeltaDecision, FingerprintSkew, GateDecision, PortEvidence, PortFailureClass, PortFlags,
         PortGrade, classify_delta, decide_gate, deltas_allowed, evidence_gap,
@@ -75,6 +76,7 @@ mod tests {
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
+    const PARAM_KEY_JSON: &str = include_str!("../../formal/oracle/ParamKey.json");
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
 
     fn parse_segments(value: &Value) -> Vec<Segment<u64>> {
@@ -84,6 +86,76 @@ mod tests {
             } else {
                 Segment::Literal(expect_u64(segment, "ProbeReplay segment"))
             }
+        })
+    }
+
+    fn parse_key_token(value: &Value) -> param_key::Token {
+        let context = "ParamKey token";
+        if let Some(name) = value.as_str() {
+            return match name {
+                "scope" => param_key::Token::Scope,
+                "closer" => param_key::Token::Closer,
+                "comma" => param_key::Token::Comma,
+                "stop" => param_key::Token::Stop,
+                "symbol" => param_key::Token::Symbol,
+                other => panic!("unknown ParamKey token {other}"),
+            };
+        }
+        let object = expect_object(value, context);
+        if let Some(text) = object.get("word") {
+            param_key::Token::Word(expect_u64(text, context))
+        } else if let Some(text) = object.get("literal") {
+            param_key::Token::Literal {
+                text: expect_u64(text, context),
+                stem: parse_nullable_u64(get(object, "stem", context), context),
+            }
+        } else if let Some(names) = object.get("binder") {
+            param_key::Token::Binder(parse_u64s(names))
+        } else {
+            param_key::Token::Opener(expect_u64(get(object, "opener", context), context))
+        }
+    }
+
+    fn parse_key_shape(value: &Value) -> Shape {
+        match value.as_str() {
+            Some("argument") => Shape::Argument,
+            Some("stem") => Shape::Stem,
+            Some("record") => Shape::Record,
+            _ => Shape::Labelled(expect_u64(&value["labelled"], "ParamKey shape")),
+        }
+    }
+
+    fn parse_key_form(value: &Value) -> param_key::Form {
+        let context = "ParamKey form";
+        let object = expect_object(value, context);
+        param_key::Form {
+            opening: parse_vec(get(object, "opening", context), context, |pattern| {
+                if pattern.as_str() == Some("anyWord") {
+                    Pattern::AnyWord
+                } else {
+                    Pattern::Token(parse_key_token(pattern))
+                }
+            }),
+            shape: parse_key_shape(get(object, "shape", context)),
+            location: expect_u64(get(object, "location", context), context),
+            annotates: expect_bool(get(object, "annotates", context), context),
+        }
+    }
+
+    /// The form table that every `accesses` and `anchors` case uses.
+    fn key_forms() -> &'static [param_key::Form] {
+        static FORMS: std::sync::OnceLock<Vec<param_key::Form>> = std::sync::OnceLock::new();
+        FORMS.get_or_init(|| {
+            let vectors: Value = serde_json::from_str(PARAM_KEY_JSON).expect("ParamKey JSON");
+            let accesses = expect_array(&vectors["functions"], "ParamKey functions")
+                .iter()
+                .find(|function| function["rust"] == "accesses")
+                .expect("accesses");
+            parse_vec(
+                &accesses["cases"][0]["input"]["forms"],
+                "ParamKey forms",
+                parse_key_form,
+            )
         })
     }
 
@@ -2554,6 +2626,70 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // ParamKey
+                ("ParamKey", "read_key") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "readKey input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_key_shape(get(object, "shape", context)),
+                            parse_vec(get(object, "rest", context), context, parse_key_token),
+                        )
+                    },
+                    |(shape, rest)| param_key::read_key(shape, &rest),
+                    |value| parse_nullable_u64(value, "readKey output"),
+                    |value| json!(value),
+                ),
+                ("ParamKey", "accesses") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "accesses input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_vec(get(object, "forms", context), context, parse_key_form),
+                            expect_u64(get(object, "location", context), context),
+                            parse_vec(get(object, "tokens", context), context, parse_key_token),
+                        )
+                    },
+                    |(forms, location, tokens)| {
+                        param_key::accesses(&forms, location, &tokens)
+                            .iter()
+                            .map(|access| json!({"key": access.key, "bound": access.bound}))
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("ParamKey", "anchors") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "anchors input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_u64(get(object, "name", context), context),
+                            expect_bool(get(object, "identifier", context), context),
+                            parse_vec(get(object, "tokens", context), context, parse_key_token),
+                        )
+                    },
+                    |(name, identifier, tokens)| {
+                        [0, 1, 2]
+                            .map(|location| {
+                                param_key::anchors(key_forms(), location, name, identifier, &tokens)
+                            })
+                            .into_iter()
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+
                 // ProbeReplay
                 ("ProbeReplay", "plan_problems") => replay(
                     model,
@@ -2961,6 +3097,12 @@ mod tests {
     }
 
     #[test]
+    fn replays_param_key_oracle_vectors() {
+        let (functions, cases) = replay_model("ParamKey", PARAM_KEY_JSON);
+        assert_eq!((functions, cases), (3, 14709));
+    }
+
+    #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
         assert_eq!((functions, cases), (7, 719));
@@ -2973,7 +3115,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_79_function_entries_and_13443_cases() {
+    fn oracle_files_contain_all_82_function_entries_and_28152_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -2989,6 +3131,7 @@ mod tests {
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 3598),
             ("Bundle", BUNDLE_JSON, 7, 719),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
+            ("ParamKey", PARAM_KEY_JSON, 3, 14709),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3002,7 +3145,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 79);
-        assert_eq!(total_cases, 13443);
+        assert_eq!(total_functions, 82);
+        assert_eq!(total_cases, 28152);
     }
 }

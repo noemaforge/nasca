@@ -382,6 +382,7 @@ proof about finite decision logic, not about the whole binary.
 | [`RouteAnchor.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/RouteAnchor.lean) | A route declaration in a file without an adapter anchors only when one declaration names both the path and the method. | [`anchor_needs_path`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/RouteAnchor.lean), [`anchor_needs_method`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/RouteAnchor.lean) |
 | [`Bundle.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Bundle.lean) | An exported bundle restates the contract and its evidence: nothing is added, and nothing required is left out. | [`row_comes_from_evidence`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Bundle.lean), [`required_element_has_row`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Bundle.lean) |
 | [`ProbeReplay.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ProbeReplay.lean) | A probe plan is accepted for a port only when the port's contract declares what it uses, and a probe comparison leaves out nothing that a run tried; a step that neither run got an answer for is never an agreement. | [`planProblems_eq_nil_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ProbeReplay.lean), [`attempt_is_reported`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ProbeReplay.lean) |
+| [`ParamKey.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ParamKey.lean) | A parameter is anchored by the key that the code reads. A variable that is given the value of another key does not anchor it. | [`read_key_anchors`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ParamKey.lean), [`variable_name_refused`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/ParamKey.lean) |
 
 The Rust mirrors are covered by matching unit tests - for example
 [`merge_is_order_independent_for_parallel_assembly`](https://github.com/noemaforge/nasca/blob/main/src/core/evidence.rs#L304),
@@ -390,12 +391,12 @@ The Rust mirrors are covered by matching unit tests - for example
 [`resolved_refs_closed_no_dangling_pointers`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L898),
 and
 [`trust_isolation_gate_always_pending_and_evidence_never_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/discovery.rs#L889)
-- and by the committed differential oracle: 14 models, 79 function entries and
-13,443 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
+- and by the committed differential oracle: 15 models, 82 function entries and
+28,152 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
 formal_oracle`
-([`oracle_files_contain_all_79_function_entries_and_13443_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L2976)).
+([`oracle_files_contain_all_82_function_entries_and_28152_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L3118)).
 `check-model-drift.py` additionally fingerprints the modelled Rust, and the
-axiom audit covers all 345 public theorems with only Lean's standard axioms.
+axiom audit covers all 363 public theorems with only Lean's standard axioms.
 
 **What Lean does not prove** is everything outside those finite rules: HTTP
 execution, URL joining, framework and source parsing, citation mechanics

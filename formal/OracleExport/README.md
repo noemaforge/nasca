@@ -17,6 +17,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/RouteAnchor.json`
 - `formal/oracle/Bundle.json`
 - `formal/oracle/ProbeReplay.json`
+- `formal/oracle/ParamKey.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -141,3 +142,7 @@ T2.7 decoder must map:
 - **ProbeReplay**: `planProblems` (every plan of up to two of 10 steps against 4
   contracts), `classify` (every pairing of 7 observation lists), `compare`
   (every pairing of 11 runs, some with attempts that got no answer).
+- **ParamKey**: `readKey` (every shape on every short token sequence),
+  `accesses` (53 lookups, helpers, fallbacks and near misses in 3 locations) and
+  `anchors` (each of them alone and after another, for every name and both
+  answers of the older rule).

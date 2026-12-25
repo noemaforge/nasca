@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, and ProbeReplay. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, and ParamKey. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -59,6 +59,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issue #185) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
 | `NascaProofs/ProbeReplay.lean` | Whether a contract covers a probe plan, and how two probe runs compare (issue #142) — mirrors `src/core/probe_replay.rs`. |
+| `NascaProofs/ParamKey.lean` | Which key a handler reads a parameter by, as opposed to the variable that holds it (issue #162) — mirrors `src/core/param_key.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -81,7 +82,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(345 in total), including all supporting lemmas, and
+(363 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -274,6 +275,19 @@ refusal.
 | `mem_compare` / `attempt_is_reported` | A row is the comparison of what the runs observed, and nothing that either run tried is left out. |
 | Supporting lemmas (`selectOperation_spec`, `planProblemsFrom_mem`, `mem_observed`, `sameMembers_iff`) | Used above; all are audited. |
 
+### `ParamKey.lean` (`src/core/param_key.rs`)
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `anchors_iff` | A span anchors a parameter exactly when a lookup in its location reads that name, or the older rule accepts the name and no lookup of another key is bound to it, unless the name is itself passed as a string. |
+| `read_key_anchors` | The key that a lookup reads anchors: `limit := q.Get("max")` is evidence for `max`. |
+| `variable_name_refused` | The variable it is given to directly does not: the same line is no evidence for `limit`. |
+| `newly_refused_iff` / `no_lookup_keeps_identifier_rule` | Those variables are the only names refused that the older rule accepts. Without a lookup, nothing changes. |
+| `anchor_needs_evidence` / `read_key_is_spelled` | Nothing anchors without the older rule or a key that is spelled in the span. |
+| `every_lookup_is_found` / `given_name_is_bound` | No lookup is missed because of what precedes it, and a name given directly to one is bound to it. |
+| `other_locations_do_not_count` | A header lookup neither anchors nor refuses a query parameter. |
+| Supporting lemmas (`reads_iff`, `holds_iff`, `access_has_form`, `afterOpening_mem`, `labelledKey_spelled`, `readKey_spelled`, `accesses_suffix`, `walk_append`) | Used above; all are audited. |
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -328,7 +342,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, and `ProbeReplay` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, and `ParamKey` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

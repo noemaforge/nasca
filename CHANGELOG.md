@@ -31,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A parameter is anchored by the key that the code reads, not by the variable
+  that holds the value (issue #162). `limit := r.URL.Query().Get("max")` was
+  evidence for a parameter `limit`, which the service does not have, and often not
+  for `max`, which it does. The usual lookups of Rust, Go, JavaScript,
+  TypeScript, Python, Java, Kotlin, C#, PHP and Ruby are recognised, in the
+  parameter's own location; `docs/evidence-and-citations.mdx` lists them.
+  **An existing contract that names a parameter after such a variable now fails
+  `nasca verify` with `anchorMismatch`.** `AnchorTarget` gains a `Parameter`
+  variant. The rule is modelled and proved in
+  `formal/NascaProofs/ParamKey.lean`.
 - `register-route` accepts ordinary route declarations from frameworks without
   an adapter (issue #185): Spring, Rails, Phoenix, Sinatra, Erlang, Zig,
   ASP.NET, Ktor, Laravel and Blood, and Flask's `methods=[...]`. One declaration

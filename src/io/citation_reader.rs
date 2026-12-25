@@ -55,8 +55,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::dependency::Dependency;
 use crate::core::evidence::{ElementKind, Evidence};
-use crate::core::fragment::{description_allowed, is_valid_route_path};
+use crate::core::fragment::{ParameterLocation, description_allowed, is_valid_route_path};
 use crate::core::lexical::{self, Family};
+use crate::core::param_source::{self, Syntax};
 use crate::core::path_template::normalize_path_template;
 use crate::core::route_anchor::{self, LiteralSpan};
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
@@ -217,6 +218,15 @@ impl<'a> AnchorRules<'a> {
                     || (language == AnchorLanguage::Rust
                         && contains_rust_key_value_lookup(text, name))
             }
+            (ElementKind::Param, AnchorTarget::Parameter { name, location }) => {
+                let identifier = self.matches_in(
+                    kind,
+                    &AnchorTarget::Identifier(name.clone()),
+                    text,
+                    language,
+                );
+                parameter_anchor_matches_in(text, name, *location, identifier, language)
+            }
             (
                 ElementKind::RequestField | ElementKind::ResponseField | ElementKind::Header,
                 AnchorTarget::Identifier(name),
@@ -265,6 +275,15 @@ pub enum AnchorTarget {
     /// referenced schema name (for example `RunSummary`), anchored by the same
     /// identifier-boundary and serialization-rename rules.
     Identifier(String),
+    /// Request parameter whose location is known, anchored by the key that the
+    /// code reads rather than by the variable that holds it
+    /// ([`crate::core::param_key`]).
+    Parameter {
+        /// The name on the wire.
+        name: String,
+        /// Where it is sent.
+        location: ParameterLocation,
+    },
     /// HTTP status code: explicit literal, adapter symbol, or (for 200 only)
     /// an adapter implicit-OK marker.
     StatusCode(u16),
@@ -291,6 +310,15 @@ impl AnchorTarget {
     #[must_use]
     pub fn identifier(name: impl Into<String>) -> Self {
         Self::Identifier(name.into())
+    }
+
+    /// Construct an [`AnchorTarget::Parameter`].
+    #[must_use]
+    pub fn parameter(name: impl Into<String>, location: ParameterLocation) -> Self {
+        Self::Parameter {
+            name: name.into(),
+            location,
+        }
     }
 
     /// Construct an [`AnchorTarget::StatusCode`].
@@ -3214,6 +3242,39 @@ pub fn identifier_anchor_matches_in(text: &str, name: &str, language: AnchorLang
         || (language == AnchorLanguage::Go && contains_go_json_tag_wire_name(text, name, &strings))
         || (language == AnchorLanguage::Python
             && contains_python_alias_wire_name(text, name, &strings))
+}
+
+/// Whether `text` anchors the parameter `name` in `location`, where
+/// `identifier` is what the older rule says of the same text. In a language
+/// whose lookups are not known, that answer stands.
+#[must_use]
+pub fn parameter_anchor_matches_in(
+    text: &str,
+    name: &str,
+    location: ParameterLocation,
+    identifier: bool,
+    language: AnchorLanguage,
+) -> bool {
+    let syntax = match language {
+        AnchorLanguage::Rust => Syntax::Rust,
+        AnchorLanguage::Python => Syntax::Python,
+        AnchorLanguage::JavaScript => Syntax::JavaScript,
+        AnchorLanguage::Go => Syntax::Go,
+        AnchorLanguage::Other(Family::CLike) => Syntax::Java,
+        AnchorLanguage::Other(Family::CNested) => Syntax::Kotlin,
+        AnchorLanguage::Other(Family::Csharp) => Syntax::Csharp,
+        AnchorLanguage::Other(Family::Php) => Syntax::Php,
+        AnchorLanguage::Other(Family::Ruby) => Syntax::Ruby,
+        AnchorLanguage::Other(_) => return identifier,
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let literals: Vec<LiteralSpan> = find_string_spans(text, language)
+        .iter()
+        .map(|span| literal_span(text, span.content_start, span.content_end))
+        .collect();
+    param_source::anchors(syntax, text, &literals, name, location, identifier)
 }
 
 /// Match a plain identifier outside string literals, without the serialization

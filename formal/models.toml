@@ -158,3 +158,13 @@ read_digest = "v1:sha256:0fdfafad703fd0576e05b028d502488032c7ecb2af804bf7cd830ec
 rust = [
   "src/core/probe_replay.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/ParamKey.lean"
+read_against = "000000000000"
+read_digest = "v1:sha256:0"
+# Lexing and the table of lookups (`src/core/param_source.rs`) are outside the
+# model. The model's comment states what they owe it.
+rust = [
+  "src/core/param_key.rs",
+]
