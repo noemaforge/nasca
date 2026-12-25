@@ -240,6 +240,8 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 // Kotlin's and TypeScript's `name!`.
                 '!' if text[..at].ends_with(is_name) => None,
                 '@' | '!' | '~' => Some(Raw::Prefix),
+                // #region
+                '#' if syntax == Syntax::Csharp => Some(Raw::Prefix),
                 c if c.is_whitespace() => None,
                 _ => Some(Raw::Symbol),
             };
@@ -764,6 +766,11 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
         };
         match *token {
             Raw::Word(word) => {
+                // Rust's `if a { ... } let b` has no other end of a statement.
+                if word == "let" && out.last() == Some(&Lexeme::Closer) {
+                    group.first = None;
+                    group.had_head = false;
+                }
                 group.first.get_or_insert(word);
                 if HEADS.contains(&word) {
                     group.head = Some(false);
@@ -993,7 +1000,10 @@ impl Ids {
             Lexeme::Word(text) => Token::Word(self.id(text)),
             Lexeme::Literal(text) => Token::Literal {
                 text: self.id(text),
-                stem: text.strip_suffix('=').map(|stem| self.id(stem)),
+                stem: text
+                    .strip_suffix('=')
+                    .filter(|stem| !stem.is_empty())
+                    .map(|stem| self.id(stem)),
             },
             Lexeme::Scope => Token::Scope,
             Lexeme::Binder(names) => {

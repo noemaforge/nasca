@@ -241,6 +241,11 @@ const RENAMED: &[Case] = &[
     ("kt", Query, "val limit = call.queryParameters[\"max\"]"),
     ("rs", Header, "let limit = req.headers().get(\"max\");"),
     ("rs", Header, "let limit = req.headers().get(r\"max\");"),
+    (
+        "java",
+        Query,
+        "String limit = request.getQueryString(\"max\");",
+    ),
     // Lists and declarations.
     ("rb", Query, "limit, b = params[:max], 1"),
     ("go", Query, "var limit string = r.URL.Query().Get(\"max\")"),
@@ -431,6 +436,36 @@ const CORRECT: &[Case] = &[
         Query,
         "@QueryParam(\"max\")\npublic void setMax(int m) { this.m = m; }\npublic void limit(int limit) {}",
     ),
+    (
+        "cs",
+        Query,
+        "[FromQuery(Name = \"page_size\")]\npublic int PageSize { get; set; }\n#region paging\npublic int limit { get; set; }",
+    ),
+    (
+        "go",
+        Query,
+        "var (\n\ta = 1\n\tlimit = getInt(r, limitKey)\n\tsort = r.URL.Query().Get(\"sort\")\n)",
+    ),
+    (
+        "rs",
+        Query,
+        "fn f(Query(q): Query<HashMap<String, String>>) { if a { return; } let Ok(limit) = b() else { q.get(\"n\"); return }; }",
+    ),
+    (
+        "rs",
+        Query,
+        "let limit = kv.strip_prefix(LIMIT)?.strip_prefix(\"=\")?;",
+    ),
+    (
+        "ts",
+        Query,
+        "let limit: Promise<A | { a: string }>\nconst n = req.query.max",
+    ),
+    (
+        "go",
+        Query,
+        "switch limit := f(); limit {\ncase 1:\n\tn = r.URL.Query().Get(\"max\")\n}",
+    ),
     // Go's grouped declaration, Rust's let-else, a span that starts in a list.
     (
         "go",
@@ -471,6 +506,12 @@ const CORRECT: &[Case] = &[
 #[test]
 fn a_correct_port_keeps_its_anchor() {
     check(CORRECT, "limit", true);
+}
+
+#[test]
+fn a_key_read_into_an_out_argument_anchors() {
+    let text = "Request.Query.TryGetValue(\"max\", out var limit);";
+    assert!(anchors("cs", Query, text, "max"));
 }
 
 #[test]
@@ -519,9 +560,7 @@ fn broken_text_is_answered() {
             }
             let start = std::time::Instant::now();
             anchors(extension, Query, &first.repeat(4000), "limit");
-            if start.elapsed().as_millis() > 200 {
-                eprintln!("{extension} {first:?} {:?}", start.elapsed());
-            }
+            assert!(start.elapsed().as_secs() < 5, "{extension}: {first:?}");
         }
     }
 }
