@@ -144,8 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A probe step now finds a stored route whose parameter has a constraint, such as
   `/items/{id:[0-9]+}`. A step whose path is that of several stored routes, such as
   `/items/{slug}` and `/items/{id:[0-9]+}`, confirmed the first one, which need not be
-  the one that answered. It now confirms none and is listed in `ambiguous_steps`, and `nasca report` and
-  `nasca explain` do not count it.
+  the one that answered. It now confirms none and is listed in `ambiguous_steps`, and `nasca report`,
+  `nasca explain` and `nasca port compare-probes` do not count it. Runs recorded before
+  this version still count.
 
 - `nasca explain` lists the probe runs whose step has a `{{variable}}` or a query in
   its path. It only listed steps with a fixed path.

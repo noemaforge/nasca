@@ -131,7 +131,8 @@ pub fn effective_parameters<T: Clone, K: Ord>(
 /// What a path item says under a key, such as `get` or `parameters`. Its layers
 /// are the item itself and then what its `$ref` leads to, one after the other:
 /// OpenAPI 3.1 lets an item have members beside its `$ref`. The first layer that
-/// has the key decides, and the whole value is taken. `find` looks in one layer.
+/// has the key decides, and the whole value is taken. `find` looks in one layer;
+/// it can pass over a value that is not one, such as an empty `get:`.
 pub fn member<L, T>(layers: &[L], find: impl Fn(&L) -> Option<T>) -> Option<T> {
     layers.iter().find_map(find)
 }

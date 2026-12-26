@@ -1469,8 +1469,8 @@ fn operations_of<'a>(
     found
 }
 
-/// The member of a mapping whose key is `name` in JSON, where the key `1` is a
-/// text.
+/// The member of a mapping whose key is `name` in JSON, where the keys `1` and
+/// `true` are texts. Another spelling, such as `0x10`, counts as its value.
 fn json_member<'a>(
     value: &'a serde_yaml_ng::Value,
     name: &str,

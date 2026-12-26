@@ -1205,12 +1205,24 @@ pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<
 /// What a path item says under `key`, given its [`path_item_layers`]. A value of
 /// the wrong shape, such as an empty `get:`, hides no later one.
 pub(crate) fn path_item_member<'a>(layers: &[&'a Value], key: &str) -> Option<&'a Value> {
+    path_item_place(layers, key).map(|(_, value)| value)
+}
+
+/// [`path_item_member`] with the index of its layer.
+pub(crate) fn path_item_place<'a>(layers: &[&'a Value], key: &str) -> Option<(usize, &'a Value)> {
     let shaped = |value: &&Value| match key {
         "parameters" => value.is_array(),
         _ => value.is_object(),
     };
-    member(layers, |layer| layer.get(key).filter(shaped))
-        .or_else(|| member(layers, |layer| layer.get(key)))
+    let places: Vec<(usize, &Value)> = layers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, layer)| Some((index, layer.get(key)?)))
+        .collect();
+    member(&places, |(index, value)| {
+        shaped(value).then_some((*index, *value))
+    })
+    .or_else(|| places.first().copied())
 }
 
 /// What the `$ref` of `value` leads to in this document.

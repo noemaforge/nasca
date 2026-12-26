@@ -2064,6 +2064,10 @@ struct RawStep {
 /// Whether a path segment is one of a contract's, such as `{name}:cancel`, with
 /// some text for each placeholder.
 fn segment_fits(expected: &str, sent: &str) -> bool {
+    // A variable can hold the text of the whole segment.
+    if sent == "{}" && expected.contains('{') {
+        return true;
+    }
     let mut literals =
         expected
             .split('{')
@@ -2101,7 +2105,10 @@ fn validate_negative(raw: &RawStep, negative: &NegativeSpec) -> Result<(), Strin
         return Err("negative.operation must start with '/'".to_owned());
     }
     let operation = normalize_path_template(&negative.operation).path;
-    let path = canonical_step_path(&raw.path);
+    // Not `canonical_step_path`: what is sent is text, and `:cancel` in it is no
+    // parameter.
+    let path = raw.path.split('?').next().unwrap_or_default();
+    let path = collapse_placeholders(path);
     let present = |segment: &&str| !segment.is_empty();
     let operation_segments: Vec<&str> = operation.split('/').filter(present).collect();
     let segments: Vec<&str> = path.split('/').filter(present).collect();

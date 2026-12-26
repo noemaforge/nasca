@@ -58,7 +58,9 @@ use serde_json::{Value, json};
 use crate::app::{App, AppError, AssembleOptions};
 use crate::brief::{BriefManifest, operation_schema_closure};
 use crate::core::brief::manifest_contains;
-use crate::core::fingerprint::{check_path_items, path_item_layers, path_item_member};
+use crate::core::fingerprint::{
+    check_path_items, path_item_layers, path_item_member, path_item_place,
+};
 pub use crate::core::port_gate::{
     FingerprintSkew, PORT_EXIT_DRIFT, PORT_EXIT_EVIDENCE_MISSING, PORT_EXIT_SKEW, PortFailureClass,
     PortGrade, exit_code_class,
@@ -2996,10 +2998,8 @@ impl SpecView {
 /// The pointer of the layer of a path item that has its `parameters`, so that
 /// evidence joins the element itself and not a child that an alias lacks.
 fn parameters_owner(path: &str, layers: &[&Value]) -> String {
-    layers
-        .iter()
-        .position(|layer| layer.get("parameters").is_some())
-        .and_then(|index| layers.get(index.checked_sub(1)?))
+    path_item_place(layers, "parameters")
+        .and_then(|(index, _)| layers.get(index.checked_sub(1)?))
         .and_then(|referrer| referrer.get("$ref")?.as_str()?.strip_prefix('#'))
         .map_or_else(|| append_token("/paths", path), str::to_owned)
 }

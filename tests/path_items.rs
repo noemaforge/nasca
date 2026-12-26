@@ -392,6 +392,17 @@ fn a_probe_plan_is_checked_with_the_paths_that_probe_uses() {
         let output = nasca(dir.path(), &args);
         String::from_utf8([output.stdout, output.stderr].concat()).expect("UTF-8")
     };
+    // The sent text, or one variable for the whole segment.
+    for sent in [
+        "/v1/{{v}}:cancel",
+        "/v1/{{v}}",
+        "/v1/abc-:cancel",
+        "/v1/~:cancel?q=:x",
+    ] {
+        let text = plan(sent);
+        assert!(!text.contains("does not call"), "{sent}: {text}");
+        assert!(text.contains("in 5 step(s)"), "{sent}: {text}");
+    }
     let text = plan("/v1/bad:cancel");
     assert!(text.contains("1 problem(s) in 5 step(s)"), "{text}");
     assert!(text.contains("declares no 422 response"), "{text}");
