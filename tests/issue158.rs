@@ -165,7 +165,12 @@ fn rows_join_to_the_emitted_evidence() {
 fn a_pointer_of_the_contract_finds_the_stored_element() {
     let dir = workspace();
     let repo = dir.path();
-    for target in [EMITTED, STORED, "/paths/GET /products/{id}"] {
+    for target in [
+        EMITTED,
+        STORED,
+        "/paths/GET /products/{id}",
+        "GET /products/{id}",
+    ] {
         let explained = ok(repo, &["explain", target], None);
         assert_eq!(explained["resolved"], true, "{target}: {explained}");
         let evidence = explained["evidence"].as_array().expect("evidence");
@@ -176,7 +181,7 @@ fn a_pointer_of_the_contract_finds_the_stored_element() {
         assert_eq!(explained["completeness"]["pointer"], EMITTED, "{target}");
     }
     let app = App::open(repo).expect("open");
-    for target in [EMITTED, STORED] {
+    for target in [EMITTED, STORED, "GET /products/{id}"] {
         let query = ImpactQuery {
             target: target.to_owned(),
             limit: 20,
@@ -197,6 +202,41 @@ fn a_pointer_of_the_contract_finds_the_stored_element() {
     };
     let found = find_operations(&app, &query).expect("find");
     assert_eq!(found.matches[0].spec_pointer, EMITTED, "{found:?}");
+}
+
+#[test]
+fn every_row_can_be_explained() {
+    let dir = workspace();
+    let repo = dir.path();
+    let more = APP.replace(
+        "app.post(",
+        "app.get(/^\\/regex$/, listProducts);\napp.get('/re/:id(\\\\d+)', listProducts);\napp.post(",
+    );
+    fs::write(repo.join("app.js"), more).expect("source");
+    ok(repo, &["discover"], None);
+    let rows = rows(repo);
+    let excluded: Vec<&Value> = rows
+        .iter()
+        .filter(|row| {
+            row["subject"]
+                .as_str()
+                .expect("subject")
+                .starts_with("exclude:")
+        })
+        .collect();
+    assert_eq!(excluded.len(), 2, "{rows:?}");
+    // `assemble` never emits these, and `<unsupported-path>` is no parameter.
+    for row in excluded {
+        assert_eq!(row["stored_pointer"], Value::Null, "{row}");
+        assert!(!row["pointer"].to_string().contains('{'), "{row}");
+    }
+    for row in &rows {
+        if let Some(pointer) = row["pointer"].as_str() {
+            let explained = ok(repo, &["explain", pointer], None);
+            assert_eq!(explained["resolved"], true, "{row}: {explained}");
+            assert_ne!(explained["completeness"], Value::Null, "{row}");
+        }
+    }
 }
 
 #[test]

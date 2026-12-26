@@ -2811,8 +2811,8 @@ probes: runs=0 finished=0 unfinished=0
   `pointer` is the one that `openapi.yaml` and `evidence.json` use
   (`/paths/GET ~1items~1{id}`). Where the workspace stores the path as the source
   spells it, `stored_pointer` has that one (`/paths/GET ~1items~1:id`).
-  `nasca explain` and `nasca_impact` accept both. A route that no OpenAPI
-  template can express is not emitted and keeps its stored pointer. Older
+  `nasca explain` and `nasca_impact` accept both. An excluded route, and one that
+  no OpenAPI template can express, is not emitted and keeps its stored pointer. Older
   reports deserialize the missing field as empty.
 - `probes`: `runs` split into `finished` and `unfinished`, plus `entries` in
   store-id order with optional `id`, `base_url`, `started_at`, optional

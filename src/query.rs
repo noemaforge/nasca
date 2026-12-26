@@ -934,7 +934,14 @@ pub fn impact_in(query: &ImpactQuery, inputs: &QueryInputs<'_>) -> ImpactResult 
     names.extend(schema_names.iter().cloned());
     // Route key.
     for task in inputs.tasks {
-        if task.kind == TaskKind::Route && route_key_matches(&task.target_key, target) {
+        let emitted = task
+            .target_key
+            .split_once(' ')
+            .map(|(method, path)| format!("{method} {}", emitted_path(path)));
+        if task.kind == TaskKind::Route
+            && (route_key_matches(&task.target_key, target)
+                || emitted.is_some_and(|key| route_key_matches(&key, target)))
+        {
             route_keys.insert(task.target_key.clone());
             matched_task_ids.insert(task.id.clone());
         }

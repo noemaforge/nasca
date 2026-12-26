@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves open: the documented share and the unknown elements of each capability,
   from the rows of `nasca report` (issue #163). Operations confirmed by a live
   probe are counted apart. The same numbers are in `completeness` of the `--json`
-  output and of the `nasca_assemble` result. Exit codes do not change. The rules
+  output and of the `nasca_assemble` result. `verify --policy` prints its policy
+  report instead. Exit codes do not change. The rules
   are modelled and proved in `formal/NascaProofs/GapSummary.lean`.
 
 ### Fixed

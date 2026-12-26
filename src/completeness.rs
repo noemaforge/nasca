@@ -1466,6 +1466,8 @@ fn classify_exclusion(
             return;
         }
     }
+    // An excluded route is never emitted, and its path can hold a marker such as
+    // `<unsupported-path>`, so it keeps the stored pointer.
     let pointer = task.target_key.split_once(' ').and_then(|(method, path)| {
         Method::parse(method)
             .ok()
@@ -1489,13 +1491,6 @@ fn classify_exclusion(
         pointer,
         None,
     );
-    if let Some((method, path)) = task.target_key.split_once(' ') {
-        rows.rebase(
-            &task.id,
-            &route_pointer(method, path),
-            &route_pointer(method, &emitted_path(path)),
-        );
-    }
 }
 
 fn classify_adapter(meta: Option<&Meta>, rows: &mut RowSet) {

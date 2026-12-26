@@ -451,7 +451,12 @@ pub fn explain(query: &ExplainQuery, inputs: &ExplainInputs<'_>) -> Explanation 
             explicit_tasks.insert(task.id.clone());
             prefixes.extend(task_prefixes(task));
         }
-        prefixes.push(route_pointer(method.as_str(), &path));
+        let pointer = route_pointer(method.as_str(), &path);
+        prefixes.extend(stored_spellings(
+            &pointer,
+            route_bases.keys().map(String::as_str),
+        ));
+        prefixes.push(pointer);
         // A route key also selects a requeue row naming the same target.
         for task in inputs
             .tasks
