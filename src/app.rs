@@ -4278,9 +4278,9 @@ impl App {
                         report.excerpts = excerpts;
                     }
                     if metadata.examples == Some(ExamplesMode::Drop) {
-                        // The assembly is done, and closing the workspace empties
-                        // the log as well.
-                        let _ = writer.empty_log();
+                        // The assembly is done, so a store that is in use elsewhere
+                        // is no failure.
+                        let _ = writer.clear_deleted();
                     }
                     let completeness =
                         derive_completeness(&tasks, &fragments, &probe_runs, Some(&updated_meta));

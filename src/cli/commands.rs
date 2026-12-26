@@ -3437,7 +3437,7 @@ fn example_lines(report: &crate::examples::ExamplesReport) -> String {
         }
         Some(ExamplesMode::Drop) => {
             return format!(
-                "captured examples: {} deleted, and {} response excerpts in requeue tasks\n",
+                "captured examples: {} deleted; response excerpts in requeue tasks: {} deleted\n",
                 report.captured,
                 report.excerpts.unwrap_or_default()
             );

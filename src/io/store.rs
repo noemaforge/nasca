@@ -1240,12 +1240,15 @@ impl Store {
         list_captured_examples_on(&self.conn)
     }
 
-    /// Empty the write-ahead log, which can still hold what was deleted. Another
-    /// connection can prevent it; then the log goes when the last one closes.
-    pub fn empty_log(&self) -> StoreResult<()> {
+    /// Clear what was deleted from the files as well. The free space of a store
+    /// that Nasca 0.7.0 or earlier wrote to can hold it, so the store is built
+    /// anew, and then the write-ahead log is emptied. Another connection can
+    /// prevent both; the log then goes when the last one closes.
+    pub fn clear_deleted(&self) -> StoreResult<()> {
+        let rebuilt = self.conn.execute_batch("VACUUM");
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
+        Ok(rebuilt?)
     }
 
     /// Run `f` inside an `IMMEDIATE` SQLite transaction.

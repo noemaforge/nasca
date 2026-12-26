@@ -424,6 +424,20 @@ fn drop_deletes_the_excerpts_in_requeue_tasks() {
     assert!(kept(&before) > 0, "{before:?}");
     assert!(before.iter().any(|(status, ..)| status == "claimed"));
     assert!(holds("Mallory Q"));
+    // Nasca 0.7.0 did not overwrite what it deleted.
+    let store = rusqlite::Connection::open(repo.join(".nasca/state.db")).expect("store");
+    store
+        .execute_batch(
+            "PRAGMA secure_delete = OFF;
+             INSERT INTO tasks (id, kind, target_key, status, payload_json)
+             VALUES ('requeue:old', 'requeue', 'old', 'done',
+                     replace(hex(zeroblob(50000)), '00', 'Trent Q '));
+             DELETE FROM tasks WHERE id = 'requeue:old';
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("old store");
+    drop(store);
+    assert!(holds("Trent Q"));
 
     // Other choices leave them alone.
     ok(repo, &["assemble", "--examples", "skip"]);
@@ -433,6 +447,7 @@ fn drop_deletes_the_excerpts_in_requeue_tasks() {
     assert_eq!(dropped["examples"]["captured"], 0, "{dropped}");
     assert_eq!(dropped["examples"]["excerpts"], kept(&before), "{dropped}");
     assert!(!holds("Mallory Q"));
+    assert!(!holds("Trent Q"));
     // Everything else about the tasks stays.
     let mut expected = before;
     for (_, _, payload) in &mut expected {
@@ -456,10 +471,7 @@ fn drop_deletes_the_excerpts_in_requeue_tasks() {
     let output = nasca(repo, &["assemble", "--examples", "drop"], None);
     assert!(output.status.success(), "{output:?}");
     let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("utf8");
-    assert!(
-        said.contains("0 deleted, and 0 response excerpts"),
-        "{said}"
-    );
+    assert!(said.contains("requeue tasks: 0 deleted"), "{said}");
 }
 
 #[test]
