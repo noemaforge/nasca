@@ -57,8 +57,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Probe.lean"
-read_against = "01ccf1c87b7c"
-read_digest = "v1:sha256:d536929cd93a38f8dbe0234218324b401bab632bf4c89bde9dea02bae269eabd"
+read_against = "1746be3f6d80"
+read_digest = "v1:sha256:35f2c9e938f0d3638ae620df4800fa2fc3e8a8e73e7f2f1d923de9034958ebc8"
 rust = [
   "src/core/probe.rs",
 ]
@@ -73,16 +73,16 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "3c44eadb1db7"
-read_digest = "v1:sha256:3fc255edfc9ae356098db728260835fa3044f5c78705c395a6e1248f4680bdc3"
+read_against = "1746be3f6d80"
+read_digest = "v1:sha256:6ae523bfc98693280421db53fcf7c452652380f82caff22e085ae87c305bf62a"
 rust = [
   "src/core/fingerprint.rs",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
-read_against = "3c44eadb1db7"
-read_digest = "v1:sha256:09edc9aa42a5e37c619dadf814d36cfd009157ca71014ad89e84d5032323c8db"
+read_against = "1746be3f6d80"
+read_digest = "v1:sha256:9abd7e712475dba27ca91b08fa504021ade9ba2cfcbd482bbf893fa358dad454"
 rust = [
   "src/core/port_gate.rs",
   "src/core/fingerprint.rs",
@@ -141,8 +141,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Bundle.lean"
-read_against = "160150e3bc58"
-read_digest = "v1:sha256:31f3fbbf9bdf90913dfea9a2e6350837cf2bdd0e2b1014709f4979a1dba76cc4"
+read_against = "1746be3f6d80"
+read_digest = "v1:sha256:6039c0b36cd96922e64bd61385b4273162550d218699e917ae1a4fe020edd929"
 # Walking the documents, naming operations and writing files (`src/export.rs`)
 # are outside the model.
 rust = [
