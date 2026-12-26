@@ -118,7 +118,7 @@ use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
     citation_spans_in_normalized_lines, identifier_occurs_in_code, normalized_content_lines,
-    normalized_snippet_lines, relocate_citation_content_with_options,
+    normalized_snippet_lines, relocate_citation_content_with_options, snippet_exceeds_span_cap,
     verify_citation_content_with_options, verify_citation_location_with_options,
 };
 use crate::io::git_repo::{GitRepo, RootRefused};
@@ -592,6 +592,12 @@ pub struct CitationResult {
     /// of them, and the candidate list may not be complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_skipped: Option<SkipCounts>,
+    /// The citation failed and its snippet was not looked for anywhere else,
+    /// because it is longer than `--max-span` allows. A missing `relocation`
+    /// then says nothing about whether the code still exists. Omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snippet_over_max_span: bool,
 }
 
 /// One file that a repo-wide search did not read.
@@ -1151,6 +1157,7 @@ pub fn run(
                         symbols: None,
                         matched_with: None,
                         search_skipped: None,
+                        snippet_over_max_span: false,
                     },
                     pending_symbols: Vec::new(),
                 }
@@ -1177,17 +1184,21 @@ pub fn run(
             pending.cited_files.insert(claim.file.clone());
             pending.positions.push((result_index, symbol_index));
         }
-        let should_relocate = options.relocate_across_files
-            && !verification.result.valid
-            && matches!(
-                verification.result.reason.as_deref(),
-                Some("fileMissing" | "rangeInvalid" | "snippetMismatch")
-            )
-            && claim
-                .snippet
-                .as_ref()
-                .is_some_and(|snippet| !snippet.is_empty());
-        results.push(verification.result);
+        // The same file is searched for a moved snippet in any case, other
+        // files only with `--relocate-across-files`.
+        let wants_search = match verification.result.reason.as_deref() {
+            Some("rangeInvalid" | "snippetMismatch") => true,
+            Some("fileMissing") => options.relocate_across_files,
+            _ => false,
+        };
+        let snippet = claim.snippet.as_deref().unwrap_or_default();
+        let over_max_span = wants_search
+            && snippet_exceeds_span_cap(&normalized_snippet_lines(snippet), options.max_span);
+        let should_relocate =
+            options.relocate_across_files && wants_search && !over_max_span && !snippet.is_empty();
+        let mut result = verification.result;
+        result.snippet_over_max_span = over_max_span;
+        results.push(result);
         if should_relocate {
             let citation = Citation {
                 file: claim.file.clone(),
@@ -1688,6 +1699,7 @@ fn invalid_result_from_raw(
         symbols: None,
         matched_with: None,
         search_skipped: None,
+        snippet_over_max_span: false,
     }
 }
 
@@ -1756,6 +1768,7 @@ fn verify_blob_claim(
         symbols,
         matched_with,
         search_skipped: None,
+        snippet_over_max_span: false,
     };
     if let VerifyResult::Dropped(reason) = verify_element(SourceKind::LlmDraft, check.facts) {
         result.valid = false;
@@ -2616,7 +2629,19 @@ pub(crate) fn line_counts_at(
                 Some(detail) => Err(detail),
                 None => {
                     let content = batch
-                        .read_blob(&entry.object, u64::MAX)?
+                        .read_blob(&entry.object, u64::MAX)
+                        .map_err(|err| match err {
+                            VerifyCitationsError::Git { operation, message } => {
+                                VerifyCitationsError::Git {
+                                    operation,
+                                    message: bound_git_message(format!(
+                                        "cited file {file:?} at commit {}: {message}",
+                                        short_commit(commit)
+                                    )),
+                                }
+                            }
+                            other => other,
+                        })?
                         .expect("no blob is above the largest limit");
                     Ok(source_line_count(&content))
                 }

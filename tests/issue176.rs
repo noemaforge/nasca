@@ -252,6 +252,60 @@ fn a_claim_that_is_not_at_the_base_is_never_unchanged() {
 }
 
 #[test]
+fn unusual_files_and_paths_are_located_like_verify_citations_does() {
+    let lab = Lab::new();
+    let repo = repo(&lab);
+    write(&repo, "svc/crlf.txt", "one\r\ntwo\r\n");
+    write(&repo, "svc/sp ace \"q\".txt", "one\n");
+    write(&repo, "svc/na\u{ef}ve.txt", "one\n");
+    write(&repo, "svc/*.txt", "one\ntwo\nthree\n");
+    write(&repo, "outside.txt", "one\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("crlf.txt", repo.join("svc/link.txt")).expect("symlink");
+    let base = lab.commit_all(&repo, "a");
+    lab.git(
+        &repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},svc/module"),
+        ],
+    );
+    lab.git(&repo, &["commit", "-q", "-m", "module"]);
+    let base = lab.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let claims = json!([
+        cite("crlf", "crlf.txt", 2, 2),
+        cite("crlf-end", "crlf.txt", 3, 3),
+        cite("quoted", "sp ace \"q\".txt", 1, 1),
+        cite("unicode", "na\u{ef}ve.txt", 1, 1),
+        cite("glob", "*.txt", 3, 3),
+        cite("link", "link.txt", 1, 1),
+        cite("module", "module", 1, 1),
+        cite("outside", "outside.txt", 1, 1),
+        cite("repo-path", "svc/crlf.txt", 1, 1),
+    ]);
+    // The root is a tracked subdirectory: paths are relative to it.
+    let root = repo.join("svc");
+    let report = changed(&lab, &root, &claims, &format!("{base}..{base}"), &[]);
+    let verified = verify(&lab, &root, &claims, &[]);
+    let mut missing = 0;
+    for verified in verified["results"].as_array().expect("results") {
+        let reason = &verified["reason"];
+        if reason == "fileMissing" || reason == "rangeInvalid" {
+            missing += 1;
+            let id = verified["id"].as_str().expect("id");
+            let found = result(&report, id);
+            assert_eq!(found["reason"], *reason, "{found}");
+        }
+    }
+    assert_eq!(missing, 5);
+    assert_eq!(report["summary"]["not_found"], missing, "{report}");
+    assert_eq!(report["summary"]["unchanged"], 4, "{report}");
+}
+
+#[test]
 fn a_filtered_claim_is_not_looked_up() {
     let lab = Lab::new();
     let repo = repo(&lab);
@@ -380,6 +434,32 @@ fn a_reversed_range_answers_for_claims_about_the_newer_commit() {
         &[],
     );
     assert_eq!(result(&report, "added")["reason"], "removed", "{report}");
+}
+
+#[test]
+fn a_reversed_range_reports_removals_only_between_cited_lines() {
+    let lab = Lab::new();
+    let repo = repo(&lab);
+    write(&repo, "a.py", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n");
+    write(&repo, "a.bin", "\0one\n");
+    let old = lab.commit_all(&repo, "old");
+    write(&repo, "a.py", "l1\nl2\nl3\nl4\nl6\nl7\nl8\n");
+    write(&repo, "a.bin", "\0two\n");
+    let new = lab.commit_all(&repo, "new");
+    let claims = json!([
+        cite("before", "a.py", 4, 4),
+        cite("after", "a.py", 5, 5),
+        cite("around", "a.py", 4, 5),
+        cite("binary", "a.bin", 1, 1),
+    ]);
+    let range = format!("{new}..{old}");
+    let report = changed(&lab, &repo, &claims, &range, &[]);
+    assert_eq!(report["summary"]["unchanged"], 2, "{report}");
+    assert_eq!(result(&report, "around")["reason"], "changed");
+    assert_eq!(result(&report, "binary")["reason"], "binary");
+    let report = changed(&lab, &repo, &claims, &range, &["--context", "1"]);
+    assert_eq!(result(&report, "before")["reason"], "nearby");
+    assert_eq!(result(&report, "after")["reason"], "nearby");
 }
 
 // Issue #177
@@ -586,6 +666,117 @@ fn a_snippet_search_says_when_it_was_incomplete() {
     );
     assert_eq!(report["results"][0]["relocation"]["total"], 2, "{report}");
     assert!(report["results"][0].get("search_skipped").is_none());
+}
+
+/// A snippet longer than the span cap is not searched for, and the result
+/// must not read as "the code is gone".
+#[test]
+fn a_snippet_over_the_span_cap_says_that_it_was_not_searched_for() {
+    let lab = Lab::new();
+    let repo = repo(&lab);
+    let line = |n: u32| format!("line {n}\n");
+    let body: String = (1..=40).map(line).collect();
+    write(&repo, "b.rs", &format!("first\n{body}"));
+    write(&repo, "short.rs", "x\n");
+    lab.commit_all(&repo, "a");
+    let claim = |id: &str, file: &str, last: u32| {
+        json!({"id": id, "file": file, "start_line": 1, "end_line": last,
+               "snippet": (1..=last).map(line).collect::<String>()})
+    };
+    let claims = json!([
+        claim("gone", "a.rs", 17),
+        claim("short", "short.rs", 17),
+        claim("fits", "a.rs", 16)
+    ]);
+    let across = ["--relocate-across-files"];
+    let report = verify(&lab, &repo, &claims, &across);
+    for id in ["gone", "short"] {
+        let result = result(&report, id);
+        assert_eq!(result["snippet_over_max_span"], true, "{result}");
+        assert!(result.get("relocation").is_none(), "{result}");
+    }
+    let fits = result(&report, "fits");
+    assert!(fits.get("snippet_over_max_span").is_none(), "{fits}");
+    assert_eq!(fits["relocation"]["total"], 1, "{fits}");
+
+    // Only the cited file is searched without the option.
+    let report = verify(&lab, &repo, &claims, &[]);
+    assert!(
+        result(&report, "gone")
+            .get("snippet_over_max_span")
+            .is_none()
+    );
+    assert_eq!(result(&report, "short")["snippet_over_max_span"], true);
+
+    let report = verify(
+        &lab,
+        &repo,
+        &claims,
+        &["--relocate-across-files", "--max-span", "0"],
+    );
+    for id in ["gone", "short", "fits"] {
+        assert_eq!(result(&report, id)["relocation"]["total"], 1, "{report}");
+        assert!(result(&report, id).get("snippet_over_max_span").is_none());
+    }
+
+    let path = lab.claims("claims.json", &claims);
+    let output = lab.nasca(
+        &repo,
+        &[
+            "verify-citations",
+            path.to_str().expect("utf8"),
+            "--rev",
+            "HEAD",
+        ],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("snippet not searched for: it is longer than --max-span"),
+        "{text}"
+    );
+}
+
+/// Symbols and snippets share one pass per commit, and each commit has its
+/// own entry.
+#[test]
+fn symbols_and_snippets_share_one_search_per_commit() {
+    let lab = Lab::new();
+    let repo = repo(&lab);
+    write(&repo, "src/a.rs", "fn a() {}\n");
+    write(&repo, "notes.md", "\0");
+    let first = lab.commit_all(&repo, "a");
+    write(&repo, "src/nul.rs", "\0");
+    let second = lab.commit_all(&repo, "b");
+    let at = |mut claim: Value, rev: &str| {
+        claim["rev"] = json!(rev);
+        claim
+    };
+    let claims = json!([
+        at(symbols("symbol-1", "src/a.rs", &["nowhere"]), &first),
+        at(symbols("symbol-2", "src/a.rs", &["nowhere"]), &second),
+        at(cite("snippet-1", "src/a.rs", 1, 1), &first),
+        at(cite("snippet-2", "src/a.rs", 1, 1), &second),
+    ]);
+    let report = verify(&lab, &repo, &claims, &["--relocate-across-files"]);
+    let symbol = |id: &str| {
+        result(&report, id)["symbols"][0]
+            .get("search_skipped")
+            .cloned()
+    };
+    // Markdown is searched for the snippet but not for the symbol.
+    assert_eq!(symbol("symbol-1"), None, "{report}");
+    assert_eq!(symbol("symbol-2"), Some(counts(0, 1)), "{report}");
+    assert_eq!(result(&report, "snippet-1")["search_skipped"], counts(0, 1));
+    assert_eq!(result(&report, "snippet-2")["search_skipped"], counts(0, 2));
+    let searches = report["searches"].as_array().expect("searches");
+    assert_eq!(searches.len(), 2, "{report}");
+    for (commit, skipped) in [(&first, 1), (&second, 2)] {
+        let search = searches
+            .iter()
+            .find(|search| search["commit"] == **commit)
+            .expect("search");
+        assert_eq!(search["skipped"], counts(0, skipped), "{report}");
+    }
 }
 
 /// A rename target above the limit is tried first and again in the full

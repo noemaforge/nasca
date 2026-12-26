@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   word, so a symbol or snippet that is only in such a file looked gone.
   `searches` now counts and lists the skipped files per commit, and an `absent`
   symbol or a failed snippet whose own search skipped files has
-  `search_skipped`. `--max-file-bytes N` sets the limit (default 1 MiB, `0` for
+  `search_skipped`. A failed snippet that is longer than `--max-span` allows was
+  never searched for, and now has `snippet_over_max_span`. `--max-file-bytes N` sets the limit (default 1 MiB, `0` for
   none), and `--help` names both limits.
 
 - The docs and `--help` explain `nasca citations --changed NEW..OLD`, for claims

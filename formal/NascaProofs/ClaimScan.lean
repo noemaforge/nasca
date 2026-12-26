@@ -60,7 +60,8 @@ paging, `--relocation-limit`, or JSON rendering. That includes returning
 report's list of skipped files, which is the union over all searches with each
 path once. With `--from`, a snippet found in the file git says the cited one
 became is not searched for in the other files; `snippetSearch` is the search
-that runs otherwise. Rust computes the facts; this file proves the accounting
+that runs otherwise. A snippet longer than `--max-span` allows is not searched
+for at all, and Rust says so on the claim. Rust computes the facts; this file proves the accounting
 and the eligibility rule once they are supplied.
 -/
 

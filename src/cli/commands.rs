@@ -15,7 +15,7 @@
 //! - `nasca verify [--policy PATH [--baseline PATH]] [--sarif [PATH]]`
 //! - `nasca verify --spec PATH [--evidence PATH] [--strict] [--sarif [PATH]]` (portable
 //!   verification of an assembled pair without a workspace)
-//! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`
+//! - `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N] [--max-file-bytes N]`
 //!   (read-only verification of a citation list against git commits, without a
 //!   workspace)
 //! - `nasca find-schema [--schema TEXT] [--property TEXT] [--type TYPE] [--format FORMAT] [--grade GRADE] [--observed] [--limit N] [--offset N]`
@@ -752,7 +752,8 @@ pub struct VerifyCitationsArgs {
     /// other regular files at the target commit share one search. The search
     /// skips files larger than `--max-file-bytes` and files with a NUL byte;
     /// a claim whose search skipped files has `search_skipped`, and `searches`
-    /// lists those files.
+    /// lists those files. A snippet longer than `--max-span` allows is not
+    /// searched for and has `snippet_over_max_span`.
     #[arg(long = "relocate-across-files")]
     pub relocate_across_files: bool,
 
@@ -3572,6 +3573,11 @@ fn print_verify_citations_human(
                     format_relocation_candidate(suggested)
                 ));
             }
+        }
+        if result.snippet_over_max_span {
+            out.push_str(
+                "    snippet not searched for: it is longer than --max-span allows (0 removes the cap)\n",
+            );
         }
         if let Some(skipped) = result.search_skipped {
             out.push_str(&format!(

@@ -1688,7 +1688,8 @@ everywhere, and the report says so:
   and `skipped_files_truncated`. Zero counts mean that the search read every
   file it wanted to. `searches` is absent when no search ran. A file is counted
   once, however many claims needed it. The list covers only files that a search
-  would have read: not the cited files, and for a symbol not prose or data files.
+  would have read: for each claim not the file that it cites itself, and for a
+  symbol not prose or data files.
 - `search_skipped`, with the same two counts, is on each symbol result that is
   `absent` when files were skipped in the search for that symbol. **`absent`
   with `search_skipped` means "not found, but the search was incomplete";
@@ -1698,6 +1699,10 @@ everywhere, and the report says so:
   snippet may be in a skipped file, also when `relocation` lists candidates.
   It is not set when a rename match was found, because then the other files are
   not searched.
+- `snippet_over_max_span: true` on a failed claim's result means that its snippet
+  was not searched for at all, in the same file or in others, because it is
+  longer than `--max-span` allows (16 lines by default). The code may still
+  exist. Raise `--max-span`, or pass `0`, to search for it.
 
 ```json
 "searches": [
@@ -2149,7 +2154,9 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
   whose cited file or lines do not exist at `A` is reported as `status:
   "not_found"` with the reason `fileMissing` or `rangeInvalid`, as in
   `verify-citations` (issue #176). A misspelled path or a line past the end of
-  the file is therefore never counted as unchanged. The snippet is not checked.
+  the file is therefore never counted as unchanged. The snippet is not checked. The
+  cited files must be in the local object store: in a partial clone that lacks
+  one, the query fails with `git_error` and names the file.
   Present
   revisions are cached by spelling, so many claims sharing one `rev` spawn one
   `git rev-parse`. With `--context N`, a change landing within `N` lines of
@@ -2178,9 +2185,10 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
 
   | `reason` | With `--changed NEW..OLD` |
   |---|---|
-  | `removed` | The cited lines, or the whole file, were **added** since `OLD`. |
-  | `changed` | The cited lines were edited since `OLD`, or lines were removed next to or between them. |
-  | `renamed` | The file was renamed since `OLD` and the cited lines are the same. `renamed_to` is the **old** path. |
+  | `removed` | At least one of the cited lines, or the whole file, was **added** since `OLD`. |
+  | `changed` | Cited lines were edited or replaced since `OLD`, or lines were removed between them. A new line next to an edited one reads `changed` too. |
+  | `nearby` | Only with `--context N`: the change is within `N` lines of the cited lines. A removal just before or after them is reported only this way. |
+  | `renamed` | The file was renamed since `OLD` and the cited lines are the same (the content of a binary file may differ). `renamed_to` is the **old** path. |
   | `binary` | The file is binary and was edited since `OLD`. |
   | `not_found` status | The claim does not match `NEW`: the file or the lines are not there. |
 

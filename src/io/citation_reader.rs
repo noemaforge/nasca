@@ -8276,6 +8276,14 @@ pub(crate) fn normalized_snippet_lines(snippet: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Whether a snippet is longer than the span cap allows (zero: no cap), so
+/// that no search looks for it.
+#[must_use]
+pub(crate) fn snippet_exceeds_span_cap(snippet_lines: &[Vec<u8>], max_span_line_diff: u32) -> bool {
+    let span_diff = u32::try_from(snippet_lines.len().saturating_sub(1)).unwrap_or(u32::MAX);
+    max_span_line_diff != 0 && span_diff > max_span_line_diff
+}
+
 /// Find every matching span in pre-normalized `file_lines` for pre-normalized
 /// `snippet_lines`, sorted by ascending start line and including the cited
 /// range itself.
@@ -8295,8 +8303,7 @@ pub(crate) fn citation_spans_in_normalized_lines(
         return Vec::new();
     }
     let span_lines = snippet_lines.len();
-    let span_diff = u32::try_from(span_lines.saturating_sub(1)).unwrap_or(u32::MAX);
-    if max_span_line_diff != 0 && span_diff > max_span_line_diff {
+    if snippet_exceeds_span_cap(snippet_lines, max_span_line_diff) {
         return Vec::new();
     }
     (0..=file_lines.len() - span_lines)
