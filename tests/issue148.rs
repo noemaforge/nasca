@@ -345,11 +345,36 @@ fn later_assemblies_keep_the_examples_and_filter_them_again() {
     let latest = json!({"get user: 7": {"value": {"id": 8, "email": "x"}}});
     assert_eq!(examples(repo), latest);
 
+    // A mode that this version does not know stops the assembly.
+    let store = rusqlite::Connection::open(repo.join(".nasca/state.db")).expect("store");
+    let mode = |mode: &str| {
+        store
+            .execute("UPDATE meta SET examples_mode = ?1", [mode])
+            .expect("mode");
+    };
+    mode("raw");
+    assert!(!nasca(repo, &["assemble"], None).status.success());
+    assert_eq!(examples(repo), latest);
+    mode("redact");
+    drop(store);
+
     let dropped = ok(repo, &["assemble", "--examples", "drop"]);
     assert_eq!(dropped["examples"]["captured"], 2, "{dropped}");
     assert!(examples(repo).is_null());
     assert!(sidecar(repo).get("examples").is_none());
     assert!(ok(repo, &["assemble"]).get("examples").is_none());
+    for file in fs::read_dir(repo.join(".nasca")).expect("workspace") {
+        let bytes = fs::read(file.expect("file").path()).unwrap_or_default();
+        assert!(!bytes.windows(7).any(|part| part == b"hunter2"));
+    }
+
+    // A failure that the plan expects is no example.
+    let plan = read(repo, "nasca.probe.toml");
+    let expecting = format!("{plan}expect_status = [404]\n");
+    fs::write(repo.join("nasca.probe.toml"), expecting).expect("plan");
+    *answer.lock().expect("answer") = (404, user().to_string());
+    let probed = ok(repo, &["probe", "--capture-examples"]);
+    assert_eq!(probed["captured_examples"], 1, "{probed}");
 }
 
 #[test]
@@ -463,6 +488,14 @@ fn examples_and_their_records_belong_together() {
         ("pointer", json!("/info")),
         ("step", json!("")),
         ("hidden", json!([{"path": "", "action": "lost"}])),
+        (
+            "hidden",
+            json!([{"path": "", "action": "redacted", "value": "alice@example.com"}]),
+        ),
+        (
+            "hidden",
+            json!([{"path": "", "action": "redacted", "category": null}]),
+        ),
         ("citation", json!({})),
     ] {
         let mut bad = good.clone();

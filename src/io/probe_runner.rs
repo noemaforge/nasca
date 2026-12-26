@@ -5704,6 +5704,38 @@ expect_status = [200]
         }
     }
 
+    #[test]
+    fn only_an_expected_success_of_the_contract_is_captured() {
+        let mut route = t53_route(None, Transport::Http);
+        let any = route.responses["200"].clone();
+        route.responses.insert("default".to_owned(), any);
+        let body = serde_json::json!({"id": 1});
+        let step = |status, matched| {
+            t53_step(
+                "get",
+                "/api/runs/{{id}}",
+                status,
+                matched,
+                Some(body.clone()),
+            )
+        };
+        let found = |step: &StepOutcome| capturable(&route, step).map(|(pointer, _)| pointer);
+        let responses = "/paths/GET ~1api~1runs~1{id}/responses";
+        assert_eq!(found(&step(200, true)), Some(format!("{responses}/200")));
+        assert_eq!(
+            found(&step(201, true)),
+            Some(format!("{responses}/default"))
+        );
+        for (status, matched) in [(200, false), (404, true), (302, true), (500, true)] {
+            assert_eq!(found(&step(status, matched)), None, "{status}");
+        }
+        let mut html = step(200, true);
+        html.response_content_type = Some("text/html".to_owned());
+        assert_eq!(found(&html), None);
+        let socket = t53_route(None, Transport::Sse);
+        assert!(capturable(&socket, &step(200, true)).is_none());
+    }
+
     fn t53_run(steps: Vec<StepOutcome>) -> ProbeRunResult {
         ProbeRunResult {
             base_url: "http://127.0.0.1:8080".to_owned(),

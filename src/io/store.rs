@@ -1240,6 +1240,14 @@ impl Store {
         list_captured_examples_on(&self.conn)
     }
 
+    /// Empty the write-ahead log, which can still hold what was deleted. Another
+    /// connection can prevent it; then the log goes when the last one closes.
+    pub fn empty_log(&self) -> StoreResult<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     /// Run `f` inside an `IMMEDIATE` SQLite transaction.
     ///
     /// The closure receives a transaction-scoped [`StoreTx`] exposing the

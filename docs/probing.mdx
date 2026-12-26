@@ -562,9 +562,12 @@ sensitive values. Nasca keeps the choice, and later assemblies follow it:
 | `skip` | | is not shown |
 | `drop` | | no response is shown, and all captured bodies are deleted |
 
+If another Nasca process has the workspace open during `drop`, deleted bodies can
+stay in `.nasca/state.db-wal` until it closes.
+
 Every assembly filters the captured bodies again, so a change of the contract or of
 the rules counts for them too. The rules are those of
-[`nasca security-review`](./cli-and-mcp.mdx), with your
+[`nasca review-security`](./cli-and-mcp.mdx), with your
 `security-overrides.toml`. If that file cannot be read, the assembly fails.
 
 With `redact` and `skip` alike:
@@ -572,6 +575,7 @@ With `redact` and `skip` alike:
 - A value that the contract does not name is left out: an undocumented field, or an
   entry of a map (`additionalProperties`), whose key can be somebody's name. The
   report says in which object it was, without its key.
+- A string with a schema for what is in it (`contentSchema`) is left out.
 - A response that has no schema is not shown.
 - A response with a value whose type the contract does not allow is not shown, and
   neither is one that is larger than 64 KiB or nested more than 32 levels deep.
@@ -582,8 +586,8 @@ it comes from is in the [sidecar](./evidence-and-citations.mdx#captured-examples
 An example is not evidence: it changes no grade, and `nasca fingerprint` is the same
 with it and without it.
 
-**What the filter cannot do.** It goes by the names, formats and descriptions in the
-contract, not by the values. A field called `note` that holds a phone number is
+**What the filter cannot do.** It goes by the names and formats in the contract, not
+by descriptions or values. A field called `note` that holds a phone number is
 shown. Read the examples before you publish the contract. If a field needs hiding,
 add an override for it.
 

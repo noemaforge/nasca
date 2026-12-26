@@ -323,6 +323,7 @@ struct Walk<'a> {
     /// pointers.
     found: BTreeMap<String, Vec<Found>>,
     scopes: Vec<Scope>,
+    places: Places,
     /// The scopes that a schema was visited in.
     visited: HashMap<*const Value, Vec<usize>>,
     /// The schemas that a scope refers to, with the reference.
@@ -341,8 +342,22 @@ pub(crate) fn elements(
     rules: &Rules,
     citations: &BTreeMap<String, SourceMapEntry>,
 ) -> Vec<Read> {
+    elements_and_places(contract, rules, citations).0
+}
+
+/// The pointers that each schema of a contract is read at.
+pub(crate) type Places = HashMap<*const Value, Vec<String>>;
+
+/// The elements, and where every schema of the contract was read: one that is not
+/// there was not judged.
+pub(crate) fn elements_and_places(
+    contract: &Value,
+    rules: &Rules,
+    citations: &BTreeMap<String, SourceMapEntry>,
+) -> (Vec<Read>, Places) {
     let mut walk = Walk {
         contract,
+        places: HashMap::new(),
         found: BTreeMap::new(),
         // The scope of what is a member of nothing.
         scopes: vec![Scope::default()],
@@ -385,7 +400,8 @@ pub(crate) fn elements(
         }
     }
     walk.unvisited();
-    walk.finish(rules, citations)
+    let places = std::mem::take(&mut walk.places);
+    (walk.finish(rules, citations), places)
 }
 
 /// An element, and the schema that it was named after if not by its own name.
@@ -553,6 +569,10 @@ impl<'a> Walk<'a> {
             .entry(std::ptr::from_ref(schema))
             .or_default()
             .push(scope);
+        self.places
+            .entry(std::ptr::from_ref(schema))
+            .or_default()
+            .push(pointer.to_owned());
         if let Some(target) = self.target(schema)
             && let Some(reference) = schema.get("$ref").and_then(Value::as_str)
         {

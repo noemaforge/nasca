@@ -174,9 +174,9 @@ cover requeue-on-mismatch,
 covers citation preservation, and
 [`confirmed_no_requeue`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Probe.lean#L212)
 covers clean runs. Rust-level tests include
-[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5725),
-[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6004),
-[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6516),
+[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5757),
+[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6036),
+[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6548),
 [`mismatch_emits_task_and_never_upgrades_evidence`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1039), and
 [`confirmed_preserves_citation_and_yields_positive_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1053).
 
@@ -188,7 +188,7 @@ independent runs, two endpoints, or two dates. Attribution lives in the
 workspace store instead:
 
 - each `probe_runs` row records `base_url`, `started_at`, `finished_at`, and a
-  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3834));
+  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3842));
 - `nasca report` exposes those entries as probe counts and per-run
   `base_url` and summary in the human report, plus `started_at`/`finished_at`
   in `--json`;
@@ -204,7 +204,7 @@ workspace store instead:
   (no auth values, response bodies, or saved variable values);
 - with `nasca probe --capture-examples`, `.nasca/state.db` holds whole response
   bodies, unfiltered. `nasca assemble --examples` shows them in the contract after a
-  filter that goes by the names, formats and descriptions in the contract, not by the
+  filter that goes by the names and formats in the contract, not by descriptions or
   values, so it can miss something
   ([Captured examples](./probing.mdx#captured-examples)). Examples have the
   provenance `observed-example` and never count as evidence.
@@ -434,7 +434,7 @@ rather than guessed - for example `route_service`, `method_router_variable`,
 `unsupported_path_template`. An unsupported repository also gets no guessed
 anchor vocabulary: status symbols and implicit-OK markers are empty and fail
 closed
-([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16934)).
+([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16939)).
 
 Test code is excluded by default (#86) and each skipped source is recorded as
 a `test_code` exclusion; `--include-tests` opts back in. The classification is

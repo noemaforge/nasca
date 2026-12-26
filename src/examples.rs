@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ use crate::export::all_operations;
 use crate::io::pointer::append_token;
 use crate::io::probe_runner::is_json_media_type;
 use crate::io::store::CapturedExample;
-use crate::security_review::{Rules, elements};
+use crate::security_review::{Places, Rules, elements_and_places};
 
 /// The largest body that is shown, in bytes of JSON.
 pub const MAX_EXAMPLE_BYTES: usize = 64 * 1024;
@@ -83,6 +84,7 @@ pub enum HiddenAction {
 
 /// A value that the contract does not show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HiddenValue {
     /// JSON Pointer in the body. For something left out it is that of the object
     /// or array that it was in, since its key can be data.
@@ -90,8 +92,17 @@ pub struct HiddenValue {
     /// What was done with it.
     pub action: HiddenAction,
     /// What it seems to hold, when the security review flags it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub category: Option<Category>,
+}
+
+/// A category that is there; `null` is none.
+fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Category>, D::Error> {
+    Category::deserialize(from).map(Some)
 }
 
 impl HiddenValue {
@@ -191,7 +202,9 @@ impl ExamplesReport {
 /// does not fit.
 #[must_use]
 pub fn read_captured(contract: &Value, rules: &Rules, rows: &[CapturedExample]) -> Vec<Captured> {
-    let verdicts = elements(contract, rules, &std::collections::BTreeMap::new())
+    let (elements, places) =
+        elements_and_places(contract, rules, &std::collections::BTreeMap::new());
+    let verdicts = elements
         .into_iter()
         .map(|read| {
             let verdict = judge(&rules.dictionary, &rules.overrides, &read.element);
@@ -201,6 +214,8 @@ pub fn read_captured(contract: &Value, rules: &Rules, rows: &[CapturedExample]) 
     let mut reader = Reader {
         contract,
         verdicts,
+        places,
+        applied: HashMap::new(),
         allowed: HashMap::new(),
         patterns: HashMap::new(),
         fits: true,
@@ -230,11 +245,8 @@ pub fn read_captured(contract: &Value, rules: &Rules, rows: &[CapturedExample]) 
                         && depth(&body) <= MAX_EXAMPLE_DEPTH =>
                 {
                     reader.fits = true;
-                    let named: Vec<At<'_>> = schema
-                        .map(|schema| (row.pointer.clone(), schema))
-                        .into_iter()
-                        .collect();
-                    let (mark, body) = reader.value(&body, named, Vec::new());
+                    let named: Vec<&Value> = schema.into_iter().collect();
+                    let (mark, body) = reader.value(&body, &named, &[]);
                     Captured {
                         origin,
                         fits: reader.fits,
@@ -274,13 +286,28 @@ fn depth(value: &Value) -> usize {
     }
 }
 
-/// A schema and its canonical pointer.
-type At<'a> = (String, &'a Value);
+/// How far references and combinations are followed for a type.
+const MAX_SCHEMA_DEPTH: usize = 64;
+
+/// What applies to a value.
+struct Applied<'a> {
+    /// The schemas for it, and all that these lead to.
+    schemas: Vec<&'a Value>,
+    /// The surest verdict on them.
+    verdict: Option<Verdict>,
+    /// Whether the security review read all of them.
+    read: bool,
+}
 
 struct Reader<'a> {
     contract: &'a Value,
     /// The verdict of the security review on each element.
     verdicts: HashMap<String, Verdict>,
+    /// Where the security review read each schema. A schema can be referred to in
+    /// more than one spelling, so its pointer is not taken from the reference.
+    places: Places,
+    /// What applies to values with the same schemas.
+    applied: HashMap<Vec<*const Value>, Rc<Applied<'a>>>,
     /// Whether a schema allows a type of value, as far as it is known.
     allowed: HashMap<(*const Value, JsonType), bool>,
     /// Patterns for property names; `None` for one that cannot be read.
@@ -372,21 +399,24 @@ fn list<'a>(schema: &'a Value, key: &str) -> &'a [Value] {
 }
 
 impl<'a> Reader<'a> {
-    fn target(&self, schema: &'a Value) -> Option<(&'a str, &'a Value)> {
-        let reference = schema.get("$ref")?.as_str()?;
-        Some((reference, local_target(self.contract, reference)?))
+    fn target(&self, schema: &'a Value) -> Option<&'a Value> {
+        local_target(self.contract, schema.get("$ref")?.as_str()?)
     }
 
     /// Whether a value of this type can match a schema.
-    fn allows(&mut self, schema: &'a Value, kind: JsonType) -> bool {
+    fn allows(&mut self, schema: &'a Value, kind: JsonType, depth: usize) -> bool {
         let key = (std::ptr::from_ref(schema), kind);
         if let Some(known) = self.allowed.get(&key) {
             return *known;
         }
+        if depth > MAX_SCHEMA_DEPTH {
+            return false;
+        }
         // The answer inside a cycle, which says nothing.
         self.allowed.insert(key, true);
+        let depth = depth + 1;
         let referred = match (schema.get("$ref"), self.target(schema)) {
-            (_, Some((_, target))) => self.allows(target, kind),
+            (_, Some(target)) => self.allows(target, kind, depth),
             // Nothing is known of a schema that is somewhere else.
             (Some(_), None) => false,
             (None, None) => true,
@@ -395,68 +425,88 @@ impl<'a> Reader<'a> {
             && referred
             && list(schema, "allOf")
                 .iter()
-                .all(|part| self.allows(part, kind))
+                .all(|part| self.allows(part, kind, depth))
             && ["anyOf", "oneOf"].iter().all(|key| {
                 schema.get(key).is_none()
-                    || list(schema, key).iter().any(|part| self.allows(part, kind))
+                    || list(schema, key)
+                        .iter()
+                        .any(|part| self.allows(part, kind, depth))
             });
         self.allowed.insert(key, allowed);
         allowed
     }
 
+    /// The verdicts on a schema.
+    fn verdicts(&self, schema: &Value) -> impl Iterator<Item = &Verdict> {
+        self.places
+            .get(&std::ptr::from_ref(schema))
+            .into_iter()
+            .flatten()
+            .filter_map(|pointer| self.verdicts.get(pointer))
+    }
+
     /// These schemas and all that references and combinations lead to, also the
     /// alternatives that a value does not match.
-    fn applying(&self, schemas: &[At<'a>]) -> Vec<At<'a>> {
+    fn applying(&mut self, naming: &[&'a Value], other: &[&'a Value]) -> Rc<Applied<'a>> {
+        let mut left = [naming, other].concat();
+        let key: Vec<_> = left
+            .iter()
+            .map(|schema| std::ptr::from_ref(*schema))
+            .collect();
+        if let Some(known) = self.applied.get(&key) {
+            return Rc::clone(known);
+        }
         let mut seen = HashSet::new();
-        let mut left = schemas.to_vec();
-        let mut all = Vec::new();
-        while let Some((pointer, schema)) = left.pop() {
-            if !seen.insert((std::ptr::from_ref(schema), pointer.clone())) {
+        let mut schemas = Vec::new();
+        while let Some(schema) = left.pop() {
+            if !seen.insert(std::ptr::from_ref(schema)) {
                 continue;
             }
-            if let Some((reference, target)) = self.target(schema) {
-                left.push((reference.trim_start_matches('#').to_owned(), target));
-            }
+            left.extend(self.target(schema));
             for key in ["allOf", "anyOf", "oneOf"] {
-                let base = append_token(&pointer, key);
-                for (index, part) in list(schema, key).iter().enumerate() {
-                    left.push((append_token(&base, &index.to_string()), part));
-                }
+                left.extend(list(schema, key));
             }
-            for key in ["if", "then", "else"] {
-                if let Some(part) = schema.get(key) {
-                    left.push((append_token(&pointer, key), part));
-                }
-            }
-            let base = append_token(&pointer, "dependentSchemas");
-            for (name, part) in fields(schema, "dependentSchemas") {
-                left.push((append_token(&base, name), part));
-            }
-            all.push((pointer, schema));
+            left.extend(
+                ["if", "then", "else"]
+                    .iter()
+                    .filter_map(|key| schema.get(key)),
+            );
+            left.extend(fields(schema, "dependentSchemas").map(|(_, part)| part));
+            schemas.push(schema);
         }
-        all
+        let applied = Rc::new(Applied {
+            // The surest verdict, and a flagged one before all others.
+            verdict: schemas
+                .iter()
+                .flat_map(|schema| self.verdicts(schema))
+                .max_by_key(|verdict| verdict.outcome.map(|(_, sure)| sure))
+                .cloned(),
+            // What is inside a string with a schema of its own is not looked at.
+            read: schemas.iter().all(|schema| {
+                !schema.is_object()
+                    || (self.places.contains_key(&std::ptr::from_ref(*schema))
+                        && schema.get("contentSchema").is_none())
+            }),
+            schemas,
+        });
+        self.applied.insert(key, Rc::clone(&applied));
+        applied
     }
 
     /// A value with its marks. `naming` are the schemas that the contract has for
     /// it by its place, `other` the rest that apply to it.
-    fn value(&mut self, value: &Value, naming: Vec<At<'a>>, other: Vec<At<'a>>) -> (Mark, Body) {
-        let named = !naming.is_empty();
+    fn value(&mut self, value: &Value, naming: &[&'a Value], other: &[&'a Value]) -> (Mark, Body) {
         let kind = JsonType::of(value);
-        if named && !naming.iter().any(|(_, schema)| self.allows(schema, kind)) {
+        if !naming.is_empty() && !naming.iter().any(|schema| self.allows(schema, kind, 0)) {
             self.fits = false;
         }
-        let known = naming
-            .iter()
-            .all(|(pointer, _)| self.verdicts.contains_key(pointer));
-        let mut schemas = naming;
-        schemas.extend(other);
-        let schemas = self.applying(&schemas);
-        let verdicts = schemas
-            .iter()
-            .filter_map(|(pointer, _)| self.verdicts.get(pointer));
-        // The surest verdict, and a flagged one before all others.
-        let verdict = verdicts.max_by_key(|verdict| verdict.outcome.map(|(_, sure)| sure));
-        let mark = Mark::of(named && known, verdict);
+        let applied = self.applying(naming, other);
+        let named = !naming.is_empty()
+            && applied.read
+            && naming
+                .iter()
+                .all(|schema| self.verdicts(schema).next().is_some());
+        let mark = Mark::of(named, applied.verdict.as_ref());
         let body = match value {
             Value::Array(items) => Body::Group {
                 array: true,
@@ -464,8 +514,8 @@ impl<'a> Reader<'a> {
                     .iter()
                     .enumerate()
                     .map(|(index, item)| {
-                        let (naming, other) = items_at(&schemas, index);
-                        let (mark, value) = self.value(item, naming, other);
+                        let (naming, other) = items_at(&applied.schemas, index);
+                        let (mark, value) = self.value(item, &naming, &other);
                         Member {
                             name: index.to_string(),
                             mark,
@@ -479,8 +529,8 @@ impl<'a> Reader<'a> {
                 members: entries
                     .iter()
                     .map(|(name, entry)| {
-                        let (naming, other) = self.field(&schemas, name);
-                        let (mark, value) = self.value(entry, naming, other);
+                        let (naming, other) = self.field(&applied.schemas, name);
+                        let (mark, value) = self.value(entry, &naming, &other);
                         Member {
                             name: name.clone(),
                             mark,
@@ -495,31 +545,27 @@ impl<'a> Reader<'a> {
     }
 
     /// The schemas for a field: those that have its name, and the others.
-    fn field(&mut self, schemas: &[At<'a>], name: &str) -> (Vec<At<'a>>, Vec<At<'a>>) {
+    fn field(&mut self, schemas: &[&'a Value], name: &str) -> (Vec<&'a Value>, Vec<&'a Value>) {
         let mut naming = Vec::new();
         let mut other = Vec::new();
-        for (pointer, schema) in schemas {
+        for schema in schemas {
             let property = schema.get("properties").and_then(|all| all.get(name));
-            if let Some(property) = property {
-                let base = append_token(pointer, "properties");
-                naming.push((append_token(&base, name), property));
-            }
-            let base = append_token(pointer, "patternProperties");
+            naming.extend(property);
             for (pattern, part) in fields(schema, "patternProperties") {
                 let regex = self
                     .patterns
                     .entry(pattern)
                     .or_insert_with(|| Regex::new(pattern).ok());
                 if regex.as_ref().is_none_or(|regex| regex.is_match(name)) {
-                    other.push((append_token(&base, pattern), part));
+                    other.push(part);
                 }
             }
             if property.is_none() {
-                for key in ["additionalProperties", "unevaluatedProperties"] {
-                    if let Some(part) = schema.get(key) {
-                        other.push((append_token(pointer, key), part));
-                    }
-                }
+                other.extend(
+                    ["additionalProperties", "unevaluatedProperties"]
+                        .iter()
+                        .filter_map(|key| schema.get(key)),
+                );
             }
         }
         (naming, other)
@@ -527,22 +573,20 @@ impl<'a> Reader<'a> {
 }
 
 /// The schemas for an item: those that are about it, and the others.
-fn items_at<'a>(schemas: &[At<'a>], index: usize) -> (Vec<At<'a>>, Vec<At<'a>>) {
+fn items_at<'a>(schemas: &[&'a Value], index: usize) -> (Vec<&'a Value>, Vec<&'a Value>) {
     let mut naming = Vec::new();
     let mut other = Vec::new();
-    for (pointer, schema) in schemas {
-        let numbered = ["prefixItems", "items"].into_iter().find_map(|key| {
-            let item = list(schema, key).get(index)?;
-            let base = append_token(pointer, key);
-            Some((append_token(&base, &index.to_string()), item))
-        });
+    for schema in schemas {
+        let numbered = ["prefixItems", "items"]
+            .into_iter()
+            .find_map(|key| list(schema, key).get(index));
         let rest = schema.get("items").filter(|items| !items.is_array());
-        naming.extend(numbered.or_else(|| Some((append_token(pointer, "items"), rest?))));
-        for key in ["additionalItems", "unevaluatedItems", "contains"] {
-            if let Some(part) = schema.get(key) {
-                other.push((append_token(pointer, key), part));
-            }
-        }
+        naming.extend(numbered.or(rest));
+        other.extend(
+            ["additionalItems", "unevaluatedItems", "contains"]
+                .iter()
+                .filter_map(|key| schema.get(key)),
+        );
     }
     (naming, other)
 }
@@ -722,5 +766,124 @@ mod tests {
             json!({"skipped": "sensitive"}),
             &[""],
         );
+    }
+
+    #[test]
+    fn a_reference_in_another_spelling_leads_to_the_same_verdicts() {
+        let flagged = json!({"type": "object", "allOf": [
+            {"patternProperties": {"^a$": {"format": "password"}}}]});
+        let named = json!({"properties": {"a": {"type": "string"}}});
+        let response = "#/paths/~1x/get/responses/200/content/application~1json/schema";
+        for (reference, defs) in [
+            (
+                format!("{response}/$defs/P/allOf/00"),
+                json!({"P": flagged}),
+            ),
+            (
+                format!("{response}/$defs/P/allOf/+0"),
+                json!({"P": flagged}),
+            ),
+            (format!("{response}/$defs/P"), json!({"P": flagged})),
+        ] {
+            check(
+                json!({"$defs": defs, "allOf": [named, {"$ref": reference}]}),
+                json!({"a": "SECRET"}),
+                json!({"a": "[redacted:secret]"}),
+                &["/a"],
+            );
+        }
+        // The whole contract is no schema that was read.
+        let whole = json!({"allOf": [{"properties": {"a": {"type": "string"}}}, {"$ref": "#"}]});
+        check(
+            whole,
+            json!({"a": "x"}),
+            json!({"skipped": "undocumented"}),
+            &[""],
+        );
+    }
+
+    #[test]
+    fn conditions_and_leftovers_count() {
+        let secret = json!({"a": {"format": "password"}});
+        for extra in [
+            json!({"if": {"properties": secret}}),
+            json!({"then": {"properties": secret}}),
+            json!({"else": {"properties": secret}}),
+            json!({"dependentSchemas": {"b": {"properties": secret}}}),
+            json!({"allOf": [{"unevaluatedProperties": {"format": "password"}}]}),
+            json!({"allOf": [{"additionalProperties": {"format": "password"}}]}),
+            // A pattern that cannot be read may be for any name.
+            json!({"patternProperties": {"(?=z)": {"format": "password"}}}),
+        ] {
+            let mut schema = extra;
+            schema["properties"] = json!({"a": {"type": "string"}});
+            check(
+                schema,
+                json!({"a": "SECRET"}),
+                json!({"a": "[redacted:secret]"}),
+                &["/a"],
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_inside_a_string_is_not_known() {
+        check(
+            json!({"properties": {"id": {"type": "integer"}, "blob": {
+                "type": "string", "contentMediaType": "application/json",
+                "contentSchema": {"properties": {"password": {"type": "string"}}}}}}),
+            json!({"id": 1, "blob": "{\"password\":\"SECRET\"}"}),
+            json!({"id": 1}),
+            &[""],
+        );
+    }
+
+    #[test]
+    fn long_and_circular_references_are_cut_off() {
+        // A chain of references that is longer than anybody writes.
+        let mut defs = serde_json::Map::new();
+        for index in 0..300 {
+            defs.insert(
+                format!("D{index}"),
+                json!({"$ref": format!("#/components/schemas/D{}", index + 1)}),
+            );
+        }
+        defs.insert("D300".to_owned(), json!({"type": "integer"}));
+        // Alternatives that all lead back.
+        let all: Vec<Value> = (0..200)
+            .map(|index| json!({"$ref": format!("#/components/schemas/R{index}")}))
+            .collect();
+        for index in 0..200 {
+            defs.insert(
+                format!("R{index}"),
+                json!({"oneOf": [{"type": "integer"}, {"type": "array",
+                    "items": {"$ref": "#/components/schemas/All"}}]}),
+            );
+        }
+        defs.insert("All".to_owned(), json!({"oneOf": all}));
+        let mut paths = serde_json::Map::new();
+        for name in ["D0", "All"] {
+            paths.insert(
+                format!("/{name}"),
+                json!({"get": {"responses": {"200": {"content": {"application/json": {
+                    "schema": {"$ref": format!("#/components/schemas/{name}")}}}}}}}),
+            );
+        }
+        let contract = json!({"paths": paths, "components": {"schemas": defs}});
+        let rules = Rules::load(Path::new("/nonexistent"), None).expect("rules");
+        let row = |name: &str, body: Value| CapturedExample {
+            pointer: format!("/paths/GET ~1{name}/responses/200"),
+            step: "step".to_owned(),
+            run: 1,
+            captured_at: String::new(),
+            body_json: body.to_string(),
+        };
+        let rows = [
+            row("D0", json!(1)),
+            row("All", json!((0..500).collect::<Vec<_>>())),
+        ];
+        let read = read_captured(&contract, &rules, &rows);
+        assert!(!read[0].fits);
+        assert!(read[1].fits);
     }
 }
