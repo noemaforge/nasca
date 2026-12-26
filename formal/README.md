@@ -109,7 +109,7 @@ audit or uses an axiom outside Lean's standard set.
 | `Nasca.Evidence.skip_shows_no_sensitive_example` | With `skip`, an example with anything flagged in it is not shown, also when it is inside something undocumented. |
 | `Nasca.Evidence.names_come_from_the_contract` | Neither the example nor the report has the key of a map or of an unknown field. |
 | `Nasca.Evidence.placeholders_match_report` | Each redaction in the report has its placeholder in the example, and the other way round. |
-| `Nasca.Evidence.every_loss_is_reported` | A scalar is shown, or the report says what took it away. |
+| `Nasca.Evidence.every_loss_is_reported` | A scalar is shown, or the report has it, or the object or array that something undocumented was taken from. |
 | `Nasca.Evidence.decision_for_every_capture` | Every captured body gets a decision with its own origin. |
 | `Nasca.Evidence.merge_preserves_provenance` | The examples are all the merged bodies, each with its run, step, time and response, and assembling again keeps them. |
 

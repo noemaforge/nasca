@@ -209,10 +209,11 @@ from the security review (`Security.judge`), not from when the body was captured
 
 Rust owes the model these things:
 
-* A value is named by the contract when `properties` of a schema that applies to it
-  has its key, or when it is an item that `items` or `prefixItems` is about. The key of
-  a map (`additionalProperties`, `patternProperties`) is data, so its value is not
-  named, whatever its schema says.
+* The whole body is named by the contract when the response has a schema. A member is
+  named when `properties` of a schema that applies to the object around it has its
+  key, and an item when `items` or `prefixItems` of a schema that applies to its array
+  covers it. The key of a map (`additionalProperties`, `patternProperties`) is data,
+  so its value is not named, whatever its schema says.
 * The schemas that apply to a value are all that references and combinations lead to,
   also the alternatives that the value does not match. It is sensitive if it is so for
   any of them.
@@ -726,15 +727,17 @@ end
 
 /-! ## Guarantees -/
 
-/-- Only a value that the contract names and the review leaves alone is clear, and a
-flagged one keeps its category, whether it is named or not. -/
+/-- Only a value that the contract names and the review leaves alone is clear, a flagged
+one keeps its category whether it is named or not, and one that is not named never
+gets a mark that would show its key. -/
 theorem flagged_is_never_clear (named : Bool) (verdict : Option Verdict) :
     (Mark.of named verdict = .clear ↔
       named = true ∧ ∃ v, verdict = some v ∧ v.outcome = none) ∧
-    (Mark.of named verdict).category = verdict.bind fun v => v.outcome.map (·.1) := by
+    (Mark.of named verdict).category = (verdict.bind fun v => v.outcome.map (·.1)) ∧
+    ((Mark.of named verdict).isUndocumented = false → named = true) := by
   cases named <;> cases verdict with
-  | none => simp [Mark.of, Mark.category]
-  | some v => cases h : v.outcome <;> simp [Mark.of, Mark.category, h]
+  | none => simp [Mark.of, Mark.category, Mark.isUndocumented]
+  | some v => cases h : v.outcome <;> simp [Mark.of, Mark.category, Mark.isUndocumented, h]
 
 theorem merged_is_filtered (policy : Policy) (captured : Captured) (value : Shown)
     (h : (decideExample policy captured).outcome = .merged value) :
