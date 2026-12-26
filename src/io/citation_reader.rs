@@ -3304,8 +3304,7 @@ pub fn parameter_anchor_matches_in(
     identifier: bool,
     language: AnchorLanguage,
 ) -> bool {
-    // Only Blood's header calls are known, not its parameter lookups.
-    let Some(syntax) = lookup_syntax(language).filter(|syntax| *syntax != Syntax::Blood) else {
+    let Some(syntax) = lookup_syntax(language) else {
         return identifier;
     };
     if name.is_empty() {

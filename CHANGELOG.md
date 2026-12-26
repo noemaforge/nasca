@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Request parameters are recognised in Blood source. A header cited at
+  `let last = req.header("Last-Event-ID")` was dropped with `anchorMismatch`, so
+  `nasca changes --profile port` failed on a correct port to Blood. The lookups of
+  its `pkg/http` for headers, cookies, query and path parameters now anchor the key
+  that they read, and so do the attributes that bind one, such as
+  `@http.headers(tenant: "X-Tenant")`, which also shows an API key's header.
+  `docs/evidence-and-citations.mdx` lists them. **As in the other languages, the
+  variable that holds the value no longer does: an existing contract that names a
+  parameter after it now fails `nasca verify` with `anchorMismatch`.** A call with a
+  value, `req.header("X-Key", value)`, sets a header and is no longer evidence that a
+  route reads an API key.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

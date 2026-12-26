@@ -548,7 +548,8 @@ it.** `limit := r.URL.Query().Get("max")` is evidence for a query parameter
 `max`, and not for `limit`. Nasca knows the usual lookups of Rust (axum), Go
 (net/http, chi, gorilla, Gin, Echo, Fiber), JavaScript and TypeScript (Express,
 NestJS), Python (FastAPI aliases, Flask, Django), Java and Kotlin (servlets,
-Spring, Ktor), Scala (Play), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony) and Ruby (Rails):
+Spring, Ktor), Scala (Play), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony), Ruby (Rails)
+and Blood (`pkg/http`):
 
 - The key of such a lookup in the parameter's own location anchors.
 - A name that is bound to the result of such a lookup of another key does not. It
@@ -565,6 +566,21 @@ Some correct spellings are refused, because they look like a renamed value:
   whose body reads a different key.
 
 Cite the line that reads the parameter itself.
+
+In Blood these name a parameter:
+
+| Location | Spellings |
+| --- | --- |
+| Header | `req.header("X-Max")` and `request.header(...)`, `http.Request.header(req, ...)`, `http.At.header(r, ...)`, `http.request_header`, `http.api_key_header`, `http.header`, `http.header_str`, `http.header_str_opt`, `@http.headers(max: "X-Max")`, `@http.Route(header: "X-Max")` |
+| Cookie | `http.cookie_str`, `http.cookie_str_opt`, `http.Cookie.get(header, "max")`, `@http.cookies(...)`, `@http.Route(cookie: "max")` |
+| Query | `http.query_str`, `http.query_str_opt`, `http.query_u64`, `@http.query_params(...)`, `@http.Route(query: "max")`, `@http.Query(name: "max")` |
+| Path | `http.path_str`, `http.path_u64` |
+
+`req.param(0)` reads by position and names nothing, so in `let id = req.param(0)` the
+variable is the evidence, by the rules above. The `header` method on any other
+receiver is refused, because responses have it too. So are a lookup inside an
+interpolated string, `std.url.query_param` and `http.Form`, which also read a form's
+body.
 
 **A response header is also anchored by the call that sets it.** The name is the
 call's first argument, a whole string literal, compared without regard to case. A

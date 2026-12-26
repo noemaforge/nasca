@@ -5,7 +5,8 @@
 //!
 //! 1. [`scan`] reads the comment-stripped text into [`Raw`] tokens;
 //! 2. [`write_out_destructuring`] turns `{ max: limit } = req.query` into
-//!    `limit = req.query.max`;
+//!    `limit = req.query.max`, and [`write_out_blood`] does the like for the
+//!    calls and attributes of Blood's `pkg/http`;
 //! 3. [`classify`] finds the binders and the ends of statements.
 //!
 //! [`anchors`] then builds the forms of the language, including one for each
@@ -38,7 +39,7 @@ pub enum Syntax {
     Php,
     /// Ruby.
     Ruby,
-    /// Blood. Only its header calls are known.
+    /// Blood, with its `pkg/http`.
     Blood,
 }
 
@@ -157,9 +158,14 @@ fn scan<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<
                 end += 1;
             }
             let word = &text[at..end];
-            // In r"max" the prefix belongs to the literal.
-            if matches!(syntax, Syntax::Rust | Syntax::Python)
-                && ["r", "b", "u", "f", "br", "rb"].contains(&word.to_ascii_lowercase().as_str())
+            // In r"max" the prefix belongs to the literal. Blood's b"max" is not
+            // a `str`.
+            let prefixes: &[&str] = match syntax {
+                Syntax::Rust | Syntax::Python => &["r", "b", "u", "f", "br", "rb"],
+                Syntax::Blood => &["r"],
+                _ => &[],
+            };
+            if prefixes.contains(&word.to_ascii_lowercase().as_str())
                 && literals.peek().is_some_and(|literal| literal.start == end)
             {
                 at = end;
@@ -488,9 +494,83 @@ fn calls(syntax: Syntax) -> &'static [Record] {
                 ]
             }
         }
+        Syntax::Blood => {
+            const {
+                &[
+                    record("req . header (", HEADER),
+                    record("request . header (", HEADER),
+                ]
+            }
+        }
         _ => &[],
     }
 }
+
+/// A function of Blood's `pkg/http` that reads a key from the request.
+struct BloodReader {
+    /// Its path after `http`, up to the arguments.
+    path: &'static str,
+    /// How many arguments stand before the key.
+    before: usize,
+    locations: &'static [ParameterLocation],
+}
+
+const fn reader(
+    path: &'static str,
+    before: usize,
+    locations: &'static [ParameterLocation],
+) -> BloodReader {
+    BloodReader {
+        path,
+        before,
+        locations,
+    }
+}
+
+/// `query_param` of `std.url` and `http.Form` are left out: they also read a
+/// form's body or the URL of another service.
+const BLOOD_READERS: &[BloodReader] = &[
+    // app/app.blood: the methods, called as functions.
+    reader(". Request . header (", 1, HEADER),
+    reader(". At . header (", 1, HEADER),
+    // app/middleware.blood and http.blood.
+    reader(". request_header (", 2, HEADER),
+    reader(". api_key_header (", 2, HEADER),
+    reader(". header (", 2, HEADER),
+    // app/routes.blood.
+    reader(". header_str (", 2, HEADER),
+    reader(". header_str_opt (", 2, HEADER),
+    reader(". cookie_str (", 2, COOKIE),
+    reader(". cookie_str_opt (", 2, COOKIE),
+    reader(". query_str (", 1, QUERY),
+    reader(". query_str_opt (", 1, QUERY),
+    reader(". query_u64 (", 1, QUERY),
+    reader(". path_str (", 1, PATH),
+    reader(". path_u64 (", 1, PATH),
+    // form.blood: from the value of the `Cookie` header.
+    reader(". Cookie . get (", 1, COOKIE),
+];
+
+/// The attributes of an operation in app/api.blood that bind its parameters:
+/// `@http.headers(tenant: "X-Tenant", accept)`.
+const BLOOD_BINDINGS: &[Record] = &[
+    record("http . headers (", HEADER),
+    record("http . cookies (", COOKIE),
+    record("http . query_params (", QUERY),
+];
+
+/// The attributes of one parameter (app/route.blood) or field
+/// (app/derive_query.blood), each with the label of the key.
+const BLOOD_ANNOTATIONS: &[(Record, &str)] = &[
+    (record("http . Route (", QUERY), "query"),
+    (record("http . Route (", HEADER), "header"),
+    (record("http . Route (", COOKIE), "cookie"),
+    (record("http . Query (", QUERY), "name"),
+];
+
+/// Stands for `http` where [`write_out_blood`] has put the key first. No source
+/// has this word.
+const WRITTEN_OUT: &str = "@http";
 
 /// Annotations that name the parameter declared after them, or, in Python, the
 /// call whose `alias` does. The labels are those of the name.
@@ -619,6 +699,184 @@ fn write_out_destructuring<'a>(syntax: Syntax, tokens: Vec<Raw<'a>>) -> Vec<Raw<
         }
     }
     out
+}
+
+/// The place of the next token that is not a line end.
+fn skip_newlines(tokens: &[Raw<'_>], mut at: usize) -> usize {
+    while tokens.get(at) == Some(&Raw::Newline) {
+        at += 1;
+    }
+    at
+}
+
+/// Where argument number `index` starts in the group that opens before `start`,
+/// if there is one near.
+fn argument(tokens: &[Raw<'_>], start: usize, index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut commas = 0;
+    let mut at = start;
+    while commas < index {
+        match tokens.get(at).filter(|_| at < start + LOOKAHEAD)? {
+            Raw::Opener(_) => depth += 1,
+            Raw::Closer(_) => depth = depth.checked_sub(1)?,
+            Raw::Comma if depth == 0 => commas += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    Some(skip_newlines(tokens, at))
+}
+
+/// Rewrites what Blood spells in a way that no form has:
+///
+/// - `http.query_str(hit, "max")` has its key first;
+/// - `@http.headers(limit: "max", q)` is `limit = http.headers("max");
+///   q = http.headers("q");`;
+/// - `req.header("max", value)`, which sets a header, has no key;
+/// - the line end between `@http.Query(...)` and its field is left out.
+fn write_out_blood(mut tokens: Vec<Raw<'_>>) -> Vec<Raw<'_>> {
+    for at in 0..tokens.len() {
+        if let [Raw::Scope, Raw::Word("header"), Raw::Opener(PAREN), ..] = tokens[at..]
+            && let Some(value) = argument(&tokens, at + 3, 1)
+            && !matches!(tokens.get(value), Some(Raw::Closer(_)))
+        {
+            let key = skip_newlines(&tokens, at + 3);
+            if matches!(tokens[key], Raw::Literal(_)) {
+                tokens[key] = Raw::Symbol;
+            }
+        }
+    }
+    // From the last to the first, so that a call in an argument comes first.
+    for at in (0..tokens.len()).rev() {
+        if tokens[at] == Raw::Word("http") && (at == 0 || tokens[at - 1] != Raw::Scope) {
+            put_key_first(&mut tokens, at);
+        }
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at] == Raw::Prefix {
+            if let Some((written, len)) = binding_written_out(&tokens[at + 1..]) {
+                out.extend(written);
+                at += 1 + len;
+                continue;
+            }
+            if let Some(close) = annotation_end(&tokens[at + 1..]) {
+                let close = at + 1 + close;
+                out.extend(&tokens[at..=close]);
+                at = skip_newlines(&tokens, close + 1);
+                continue;
+            }
+        }
+        out.push(tokens[at]);
+        at += 1;
+    }
+    out
+}
+
+/// Puts the key of the reader that is called at `at` before its other
+/// arguments.
+fn put_key_first(tokens: &mut [Raw<'_>], at: usize) {
+    let Some((reader, len)) = BLOOD_READERS
+        .iter()
+        .find_map(|reader| Some((reader, opens(reader.path, &tokens[at + 1..])?)))
+    else {
+        return;
+    };
+    let start = at + 1 + len;
+    let Some(key) = argument(tokens, start, reader.before) else {
+        return;
+    };
+    // The key is the last argument.
+    let mut end = skip_newlines(tokens, key + 1);
+    if tokens.get(end) == Some(&Raw::Comma) {
+        end = skip_newlines(tokens, end + 1);
+    }
+    if !matches!(tokens.get(key), Some(Raw::Literal(_)))
+        || tokens.get(end) != Some(&Raw::Closer(PAREN))
+    {
+        return;
+    }
+    // `a, b, "max"` becomes `"max" a, b,` and then `"max", a, b`.
+    let arguments = &mut tokens[start..=key];
+    arguments.rotate_right(1);
+    if let Some(comma) = arguments.iter().rposition(|token| *token == Raw::Comma) {
+        arguments[1..=comma].rotate_right(1);
+    }
+    tokens[at] = Raw::Word(WRITTEN_OUT);
+}
+
+/// The bindings of an attribute, one statement for each, and its length.
+fn binding_written_out<'a>(tokens: &[Raw<'a>]) -> Option<(Vec<Raw<'a>>, usize)> {
+    let len = BLOOD_BINDINGS
+        .iter()
+        .find_map(|binding| opens(binding.opening, tokens))?;
+    let name = tokens[len - 2];
+    let mut written = Vec::new();
+    let mut at = skip_newlines(tokens, len);
+    loop {
+        let &Raw::Word(label) = tokens.get(at)? else {
+            return None;
+        };
+        at = skip_newlines(tokens, at + 1);
+        let mut key = label;
+        if tokens.get(at) == Some(&Raw::Colon) {
+            at = skip_newlines(tokens, at + 1);
+            let &Raw::Literal(text) = tokens.get(at)? else {
+                return None;
+            };
+            // An empty name stands for the parameter's own.
+            if !text.is_empty() {
+                key = text;
+            }
+            at = skip_newlines(tokens, at + 1);
+        }
+        written.extend([
+            Raw::Word(label),
+            Raw::Assign,
+            Raw::Word(WRITTEN_OUT),
+            Raw::Scope,
+            name,
+            Raw::Opener(PAREN),
+            Raw::Literal(key),
+            Raw::Closer(PAREN),
+            Raw::Semicolon,
+        ]);
+        if tokens.get(at) == Some(&Raw::Comma) {
+            at = skip_newlines(tokens, at + 1);
+        } else if tokens.get(at) != Some(&Raw::Closer(PAREN)) {
+            return None;
+        }
+        if tokens.get(at) == Some(&Raw::Closer(PAREN)) {
+            return Some((written, at + 1));
+        }
+    }
+}
+
+/// Where the attribute of one parameter or field closes.
+fn annotation_end(tokens: &[Raw<'_>]) -> Option<usize> {
+    let len = BLOOD_ANNOTATIONS
+        .iter()
+        .find_map(|(annotation, _)| opens(annotation.opening, tokens))?;
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(len).take(LOOKAHEAD) {
+        match token {
+            Raw::Opener(_) => depth += 1,
+            Raw::Closer(_) if depth == 0 => return Some(at),
+            Raw::Closer(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The tokens of `text`, with the spellings that no form has written out.
+fn read<'a>(syntax: Syntax, text: &'a str, literals: &[LiteralSpan]) -> Vec<Raw<'a>> {
+    let tokens = scan(syntax, text, literals);
+    match syntax {
+        Syntax::Blood => write_out_blood(tokens),
+        _ => write_out_destructuring(syntax, tokens),
+    }
 }
 
 fn written_out<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Option<(Vec<Raw<'a>>, usize)> {
@@ -830,7 +1088,7 @@ fn classify<'a>(syntax: Syntax, tokens: &[Raw<'a>]) -> Vec<Lexeme<'a>> {
             }
             Raw::Opener(id) => {
                 // let Some(limit) = f() else { ... }
-                let otherwise = syntax == Syntax::Rust
+                let otherwise = matches!(syntax, Syntax::Rust | Syntax::Blood)
                     && group.first == Some("let")
                     && !group.had_head
                     && out.last() == Some(&Lexeme::Word("else"));
@@ -949,7 +1207,7 @@ fn targets<'a>(syntax: Syntax, group: &Statement<'a>, out: &[Lexeme<'a>]) -> Vec
     }
     match declaration {
         // Some(limit) = f(), Ok(mut limit) = f()
-        [before @ .., Lexeme::Closer] if syntax == Syntax::Rust => {
+        [before @ .., Lexeme::Closer] if matches!(syntax, Syntax::Rust | Syntax::Blood) => {
             let words = before
                 .iter()
                 .rev()
@@ -1127,6 +1385,21 @@ fn forms(syntax: Syntax, tokens: &[Raw<'_>], ids: &mut Ids) -> Vec<Form> {
         let call = ids.opening(". strip_prefix (");
         add(call, Shape::Stem, QUERY, false);
     }
+    if syntax == Syntax::Blood {
+        for reader in BLOOD_READERS {
+            let call = ids.opening(&format!("{WRITTEN_OUT} {}", reader.path));
+            add(call, Shape::Argument, reader.locations, false);
+        }
+        for binding in BLOOD_BINDINGS {
+            let call = ids.opening(&format!("@{}", binding.opening));
+            add(call, Shape::Argument, binding.locations, false);
+        }
+        for (annotation, label) in BLOOD_ANNOTATIONS {
+            let opening = ids.opening(&format!("@ {}", annotation.opening));
+            let shape = Shape::Labelled(ids.id(label));
+            add(opening, shape, annotation.locations, true);
+        }
+    }
     let (names, labels) = annotations(syntax);
     for name in names {
         let python = syntax == Syntax::Python;
@@ -1157,7 +1430,7 @@ pub fn anchors(
     location: ParameterLocation,
     identifier: bool,
 ) -> bool {
-    let raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    let raw = read(syntax, text, literals);
     let mut ids = Ids {
         ids: BTreeMap::new(),
         fold: location == ParameterLocation::Header,
@@ -1254,12 +1527,7 @@ const fn request_header_calls(syntax: Syntax) -> &'static [&'static str] {
         Syntax::Kotlin => &["call . request . header ("],
         // A handler's `HeaderMap`. A response's is `headers()`.
         Syntax::Rust => &["headers . get ("],
-        Syntax::Blood => &[
-            "req . header (",
-            "request . header (",
-            "request_header ( _ , _ ,",
-            "api_key_header ( _ , _ ,",
-        ],
+        Syntax::Blood => &["request_header ( _ , _ ,", "api_key_header ( _ , _ ,"],
         _ => &[],
     }
 }
@@ -1379,7 +1647,7 @@ pub fn header_anchors(
     header_use: HeaderUse,
     other: bool,
 ) -> bool {
-    let mut raw = write_out_destructuring(syntax, scan(syntax, text, literals));
+    let mut raw = read(syntax, text, literals);
     match header_use {
         HeaderUse::Set => leave_out_getters(&mut raw),
         HeaderUse::Read => leave_out_other_requests(syntax, &mut raw),
