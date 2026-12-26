@@ -28,6 +28,7 @@ import NascaProofs.SchemaInline
 import NascaProofs.Constraint
 import NascaProofs.GapSummary
 import NascaProofs.Security
+import NascaProofs.Serve
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -667,3 +668,24 @@ import NascaProofs.Security
 #print axioms Nasca.Security.dictionary_well_formed
 #print axioms Nasca.Security.benign_names
 #print axioms Nasca.Security.sensitive_names
+
+#print axioms Nasca.Serve.remote_requires_dual_flags
+#print axioms Nasca.Serve.mutation_requires_opt_in
+#print axioms Nasca.Serve.fence_none_iff
+#print axioms Nasca.Serve.fence_monotone
+#print axioms Nasca.Serve.number_operations
+#print axioms Nasca.Serve.number_keeps_id
+#print axioms Nasca.Serve.surface_operations
+#print axioms Nasca.Serve.mem_offered
+#print axioms Nasca.Serve.no_mutation_tool_without_opt_in
+#print axioms Nasca.Serve.nothing_is_hidden
+#print axioms Nasca.Serve.withheld_iff
+#print axioms Nasca.Serve.surface_tools_iff
+#print axioms Nasca.Serve.find_by_key
+#print axioms Nasca.Serve.sorted_perm
+#print axioms Nasca.Serve.threshold_collapse_deterministic
+#print axioms Nasca.Serve.tool_names_are_distinct
+#print axioms Nasca.Serve.operation_id_is_the_name
+#print axioms Nasca.Serve.resolve_mem
+#print axioms Nasca.Serve.sent_passed_the_fence
+#print axioms Nasca.Serve.offered_is_reachable
