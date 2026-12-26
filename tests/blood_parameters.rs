@@ -293,6 +293,20 @@ fn an_api_key_may_be_read_through_the_type_or_a_mounted_request() {
         "http.Request.header(\n    req,\n    \"X-Key\",\n)",
         r#"http.Request.header(r.req, "X-Key")"#,
         r#"http.At.header(r, "X-Key")"#,
+        r#"http.At.header(req, "X-Key")"#,
+        r#"http.Request.header(self.req, "X-Key")"#,
+        r#"http.request_header(req, rx, "X-Key")"#,
+        r#"http.request_header(req, raw, "X-Key")"#,
+        r#"http.request_header(req.wire(), req.rx.view_of(), "X-Key")"#,
+        "http.request_header(\n    req.wire(),\n    req\n        .rx\n        .view_of(),\n    \"X-Key\",\n)",
+        r#"request_header(req, rx, "X-Key")"#,
+        r#"http.api_key_header(request, rx, "X-Key")"#,
+        r#"http.api_key_header(r.req.wire(), r.req.rx, "X-Key")"#,
+        r#"http.header_str(r.wire(), r.req.rx, "X-Key")?"#,
+        r#"http.header_str_opt(wire, rx, "X-Key")"#,
+        r#"http.header(rx, head, "X-Key")?"#,
+        r#"http.header(rx, req.head, "X-Key")?"#,
+        r#"http.header(req.rx, r.head(), "X-Key")?"#,
         // `At`, the parameter of a mounted handler, has the request as a field.
         r#"r.req.header("X-Key")"#,
         r#"if r.req.header("X-Key") ?? "" != key { fail .Denied }"#,
@@ -310,6 +324,31 @@ fn an_api_key_may_be_read_through_the_type_or_a_mounted_request() {
         r#"http.Request.header(resp.req, "X-Key")"#,
         r#"http.Request.header(client.request, "X-Key")"#,
         r#"http.Request.header(resp.r.req, "X-Key")"#,
+        r#"http.Request.header(client.last_req, "X-Key")"#,
+        r#"http.Request.header(sent, "X-Key")"#,
+        r#"http.Request.header(resp, "X-Key")"#,
+        r#"http.Request.header(resp.requests[0], "X-Key")"#,
+        r#"http.Request.header(req.sent, "X-Key")"#,
+        r#"http.Request.header(send(req), "X-Key")"#,
+        r#"http.Request.header(r, "X-Key")"#,
+        r#"http.At.header(resp, "X-Key")"#,
+        r#"http.At.header(resp.r, "X-Key")"#,
+        r#"http.At.header(r.next, "X-Key")"#,
+        r#"http.request_header(resp.req, rx, "X-Key")"#,
+        r#"http.request_header(resp.req.wire(), resp.req.rx, "X-Key")"#,
+        "http.request_header(\n    resp.req,\n    rx,\n    \"X-Key\",\n)",
+        r#"http.request_header(upstream, rx, "X-Key")"#,
+        r#"request_header(upstream, rx, "X-Key")"#,
+        r#"http.api_key_header(resp.req, rx, "X-Key")"#,
+        r#"http.api_key_header(req, resp.rx, "X-Key")"#,
+        r#"http.header_str(resp.req, rx, "X-Key")"#,
+        r#"http.header_str(sent.wire(), sent.rx, "X-Key")"#,
+        r#"http.header_str(r.rx, rx, "X-Key")"#,
+        r#"http.header_str_opt(resp.req, rx, "X-Key")"#,
+        r#"http.header_str_opt(req, req.rx + resp.rx, "X-Key")"#,
+        r#"http.header(resp.rx, resp.req.head, "X-Key")"#,
+        r#"http.header(up.rx, up.head, "X-Key")"#,
+        r#"http.header(rx, up.head, "X-Key")"#,
         r#"my.http.Request.header(req, "X-Key")"#,
         r#"client.Request.header(req, "X-Key")"#,
         r#"http.Request.header(req, "X-Key", value)"#,
@@ -389,6 +428,25 @@ fn success(root: &Path, args: &[&str]) -> Value {
 /// Drafts `GET /events` with the header `name`, cited at the `nth` line that
 /// has `needle`, and assembles the contract. Returns what `submit` said.
 fn contract(root: &Path, file: &str, source: &str, name: &str, needle: &str, nth: usize) -> String {
+    draft(root, file, source, Drafted::Header, name, needle, nth)
+}
+
+/// What [`draft`] cites at a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drafted {
+    Header,
+    ApiKey,
+}
+
+fn draft(
+    root: &Path,
+    file: &str,
+    source: &str,
+    drafted: Drafted,
+    name: &str,
+    needle: &str,
+    nth: usize,
+) -> String {
     let find = |needle: &str, nth: usize| {
         let (at, line) = source
             .lines()
@@ -412,7 +470,7 @@ fn contract(root: &Path, file: &str, source: &str, name: &str, needle: &str, nth
         "--start-line", &line, "--end-line", &line, "--snippet", snippet,
     ]);
     let claim = success(root, &["next", "--kind", "route"]);
-    let fragment = json!({
+    let mut fragment = json!({
         "kind": "route",
         "task_id": "route:GET /events",
         "method": "GET",
@@ -430,6 +488,13 @@ fn contract(root: &Path, file: &str, source: &str, name: &str, needle: &str, nth
             "citation": cite("200", 0)
         }}
     });
+    if drafted == Drafted::ApiKey {
+        fragment["parameters"] = json!([]);
+        fragment["security"] = json!({
+            "scheme": "api_key", "name": "key", "header_name": name,
+            "citation": cite(needle, nth)
+        });
+    }
     fs::write(root.join("fragment.json"), fragment.to_string()).expect("fragment");
     let claim = claim["claim_id"].as_str().expect("claim");
     let submitted = nasca(root, &["submit", "fragment.json", "--claim-id", claim]);
@@ -545,5 +610,52 @@ fn text_in_or_after_a_raw_string_is_not_a_header() {
         assert!(submitted.contains("anchorMismatch"), "{name}: {submitted}");
         let spec = fs::read_to_string(blood.path().join("openapi.yaml")).expect("spec");
         assert!(!spec.contains(name), "{spec}");
+    }
+}
+
+/// A handler with `line` in it.
+fn handler(line: &str) -> String {
+    format!(
+        "fn routes(mut b: http.RouterBuilder) fails {{ http.RouteConflict }} {{\n    \
+         b.add(.Get, \"/events\", 1)?\n}}\n\n\
+         fn events(mut req: http.Request) -> http.Response {{\n    \
+         {line}\n    http.Response.text(200, \"ok\")\n}}\n"
+    )
+}
+
+#[test]
+fn an_api_key_of_another_request_is_dropped() {
+    for (line, kept) in [
+        (
+            r#"let k = http.header_str(req.wire(), req.rx, "X-Key")?"#,
+            true,
+        ),
+        (r#"let k = http.header_str(resp.req, rx, "X-Key")?"#, false),
+        (
+            r#"let k = http.header(resp.rx, resp.req.head, "X-Key")?"#,
+            false,
+        ),
+        (
+            r#"let k = http.Request.header(client.last_req, "X-Key")"#,
+            false,
+        ),
+        (r#"let k = http.At.header(resp, "X-Key")"#, false),
+    ] {
+        let blood = tempfile::tempdir().expect("tempdir");
+        let source = handler(line);
+        let submitted = draft(
+            blood.path(),
+            "a.blood",
+            &source,
+            Drafted::ApiKey,
+            "X-Key",
+            line,
+            0,
+        );
+        assert_eq!(
+            submitted.contains("anchorMismatch"),
+            !kept,
+            "{line}: {submitted}"
+        );
     }
 }

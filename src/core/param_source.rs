@@ -1583,7 +1583,7 @@ fn deletion(syntax: Syntax, word: &str, next: Option<&Raw<'_>>) -> bool {
 }
 
 /// Whether the word at `at` is a request that belongs to something else, such as
-/// the `request` of `resp.request`.
+/// the `request` of `resp.request`. The words before it have been judged.
 fn foreign_request(syntax: Syntax, tokens: &[Raw<'_>], at: usize) -> bool {
     let Raw::Word(word) = tokens[at] else {
         return false;
@@ -1597,42 +1597,100 @@ fn foreign_request(syntax: Syntax, tokens: &[Raw<'_>], at: usize) -> bool {
     let Some(Raw::Word(owner)) = before(2) else {
         return true;
     };
-    if syntax == Syntax::Blood {
-        // `r.req`: the parameter of a mounted handler, `r: http.At<R>`, has the
-        // request as a field, and no response of `pkg/http` has such a field.
-        if owner == "r" && word == "req" {
-            return before(3) == Some(Raw::Scope);
-        }
-        // `http.Request.header(req, "X")`: a type, so its argument tells.
-        if owner == WRITTEN_OUT && word == "Request" {
-            return foreign_argument(syntax, tokens, at + 1);
-        }
-    }
-    !REQUEST_OWNERS.contains(&owner.to_ascii_lowercase().as_str())
+    // `http.Request.header(req, "X")` names a type; its argument has been judged.
+    let blood = syntax == Syntax::Blood
+        && ((owner, word) == BLOOD_MOUNTED || (owner, word) == (WRITTEN_OUT, "Request"));
+    !blood && !REQUEST_OWNERS.contains(&owner.to_ascii_lowercase().as_str())
 }
 
-/// Whether the next call after `from` is given a request that belongs to
-/// something else.
-fn foreign_argument(syntax: Syntax, tokens: &[Raw<'_>], from: usize) -> bool {
-    let mut depth = 0usize;
-    for at in from..tokens.len().min(from + LOOKAHEAD) {
-        match tokens[at] {
-            Raw::Opener(_) => depth += 1,
-            Raw::Closer(_) if depth <= 1 => return false,
-            Raw::Closer(_) => depth -= 1,
-            // A type in an argument is not looked into.
-            Raw::Word(word) if word != "Request" && foreign_request(syntax, tokens, at) => {
-                return true;
-            }
-            _ => {}
+/// The request in Blood's `r: http.At<R>`, the parameter of a mounted handler. No
+/// response of `pkg/http` has such a field.
+const BLOOD_MOUNTED: (&str, &str) = ("r", "req");
+
+/// What a handler calls the parts of its request that it passes on.
+const BLOOD_REQUEST_PARTS: [&str; 6] = ["req", "request", "wire", "head", "rx", "raw"];
+
+/// Leaves out the keys that Blood's readers take from anything but the handler's
+/// own request, as in `http.header_str(resp.req, rx, "X-Key")`.
+fn leave_out_foreign_arguments(tokens: &mut [Raw<'_>]) {
+    for at in 0..tokens.len() {
+        // The key is first where it has been written out, and else the last.
+        let (start, before, mounted) = if tokens[at] == Raw::Word(WRITTEN_OUT) {
+            let Some((reader, len)) = BLOOD_READERS
+                .iter()
+                .find_map(|reader| Some((reader, opens(reader.path, &tokens[at + 1..])?)))
+            else {
+                continue;
+            };
+            let mounted = reader.path.starts_with(". At ");
+            (at + len + 2, reader.before, mounted)
+        } else if matches!(tokens[at], Raw::Word("request_header" | "api_key_header"))
+            && tokens.get(at + 1) == Some(&Raw::Opener(PAREN))
+            && (at < 2 || tokens[at - 2] != Raw::Word(WRITTEN_OUT))
+        {
+            (at + 1, 2, false)
+        } else {
+            continue;
+        };
+        // `start` is the token before the first argument: a bracket or a comma.
+        let mut end = start;
+        let own = (0..before).all(|_| {
+            own_request(tokens, end + 1, mounted).is_some_and(|next| {
+                end = next;
+                matches!(tokens.get(end), Some(Raw::Comma | Raw::Closer(PAREN)))
+            })
+        });
+        if !own {
+            tokens[at] = Raw::Symbol;
         }
     }
-    true
+}
+
+/// The end of the argument at `at` when it is the handler's own request or a part
+/// of it: `req`, `req.wire()`, `self.req.head`, `r.req.rx.view_of()`. `mounted`
+/// allows the whole of `r: http.At<R>`.
+fn own_request(tokens: &[Raw<'_>], at: usize, mounted: bool) -> Option<usize> {
+    let mut at = skip_newlines(tokens, at);
+    let &Raw::Word(root) = tokens.get(at)? else {
+        return None;
+    };
+    let member = |at: usize| match tokens.get(at..at + 2)? {
+        [Raw::Scope, Raw::Word(word)] => Some(*word),
+        _ => None,
+    };
+    let next = member(at + 1);
+    at += if next.is_some_and(|word| {
+        (root, word) == BLOOD_MOUNTED
+            || (["req", "request"].contains(&word) && REQUEST_OWNERS.contains(&root))
+    }) {
+        3
+    } else if BLOOD_REQUEST_PARTS.contains(&root)
+        // `At.wire` and `At.head`.
+        || (root == BLOOD_MOUNTED.0 && (matches!(next, Some("wire" | "head")) || mounted))
+    {
+        1
+    } else {
+        return None;
+    };
+    loop {
+        at = skip_newlines(tokens, at);
+        match member(at) {
+            Some("wire" | "head" | "rx" | "view_of") => at += 2,
+            Some(_) => return None,
+            None => return Some(at),
+        }
+        if tokens.get(at..at + 2) == Some(&[Raw::Opener(PAREN), Raw::Closer(PAREN)]) {
+            at += 2;
+        }
+    }
 }
 
 /// Leaves out what reads no header of the handler's request: an assignment to a
 /// header, a deletion, and any request that belongs to something else.
 fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
+    if syntax == Syntax::Blood {
+        leave_out_foreign_arguments(tokens);
+    }
     let mut deletes = false;
     for at in 0..tokens.len() {
         let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
