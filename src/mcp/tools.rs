@@ -502,7 +502,7 @@ pub struct AssembleArgs {
     /// Show responses captured by `nasca_probe` with `capture_examples`:
     /// `redact` puts a placeholder in place of what the security review flags,
     /// `skip` leaves out every response with something flagged in it, and `drop`
-    /// shows none and deletes them. Persisted and reused by later assemblies.
+    /// shows none and deletes them and the excerpts in requeue tasks. Persisted and reused by later assemblies.
     #[serde(default)]
     pub examples: Option<crate::examples::ExamplesMode>,
 }

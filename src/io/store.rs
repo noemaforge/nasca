@@ -1240,11 +1240,22 @@ impl Store {
         list_captured_examples_on(&self.conn)
     }
 
-    /// Empty the write-ahead log, which can still hold what was deleted. Another
-    /// connection can prevent it; then the log goes when the last one closes.
-    pub fn empty_log(&self) -> StoreResult<()> {
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    /// Clear what was deleted from the files as well. The free space of a store
+    /// that Nasca 0.7.0 or earlier wrote to can hold it, so the store is built
+    /// anew, and then the write-ahead log is emptied. Fails when another
+    /// connection prevents either. The log goes when the last connection closes,
+    /// but nothing makes up for a store that was not built anew.
+    pub fn clear_deleted(&self) -> StoreResult<()> {
+        let rebuilt = self.conn.execute_batch("VACUUM");
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        rebuilt?;
+        if busy {
+            return Err(StoreError::InvalidValue(
+                "another connection uses the write-ahead log".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -1618,6 +1629,23 @@ impl StoreTx<'_> {
     pub fn delete_captured_examples(&mut self) -> StoreResult<()> {
         self.tx.execute("DELETE FROM captured_examples", [])?;
         Ok(())
+    }
+
+    /// Delete the response excerpts that probe mismatches left in requeue tasks,
+    /// and return how many there were. The tasks stay as they are otherwise,
+    /// with their status and lease.
+    pub fn delete_response_excerpts(&mut self) -> StoreResult<usize> {
+        // SQLite may test the conditions in any order, and `json_type` fails on
+        // text that is not JSON.
+        let deleted = self.tx.execute(
+            "UPDATE tasks SET payload_json = json_remove(payload_json, '$.response_json')
+             WHERE kind = 'requeue'
+               AND CASE WHEN json_valid(payload_json)
+                        THEN json_type(payload_json, '$.response_json') IS NOT NULL
+                        ELSE 0 END",
+            [],
+        )?;
+        Ok(deleted)
     }
 
     /// Read the workspace metadata row inside the transaction, if initialized.
@@ -2116,6 +2144,23 @@ mod tests {
             let task = Task::pending(format!("{prefix}:{i}"), kind, format!("/{prefix}/{i}"));
             store.enqueue_task(&task).expect("enqueue task");
         }
+    }
+
+    #[test]
+    fn a_store_in_use_is_not_said_to_be_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let store = Store::open(&path).expect("store");
+        store.clear_deleted().expect("cleared");
+        store
+            .conn
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("timeout");
+        let other = Connection::open(&path).expect("other");
+        other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+        assert!(store.clear_deleted().is_err());
+        other.execute_batch("ROLLBACK").expect("unlock");
+        store.clear_deleted().expect("cleared");
     }
 
     #[test]

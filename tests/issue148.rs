@@ -377,6 +377,114 @@ fn later_assemblies_keep_the_examples_and_filter_them_again() {
     assert_eq!(probed["captured_examples"], 1, "{probed}");
 }
 
+/// The status, claim and payload of each requeue task.
+fn requeued(repo: &Path) -> Vec<(String, Option<String>, Value)> {
+    let store = rusqlite::Connection::open(repo.join(".nasca/state.db")).expect("store");
+    let mut rows = store
+        .prepare(
+            "SELECT status, claim_id, payload_json FROM tasks WHERE kind = 'requeue' ORDER BY id",
+        )
+        .expect("query");
+    rows.query_map([], |row| {
+        let payload: String = row.get(2)?;
+        let payload = serde_json::from_str(&payload).expect("payload");
+        Ok((row.get(0)?, row.get(1)?, payload))
+    })
+    .expect("rows")
+    .map(|row| row.expect("row"))
+    .collect()
+}
+
+#[test]
+fn drop_deletes_the_excerpts_in_requeue_tasks() {
+    let dir = workspace();
+    let repo = dir.path();
+    let answer = serve(repo);
+    let holds = |text: &str| {
+        fs::read_dir(repo.join(".nasca"))
+            .expect("workspace")
+            .any(|file| {
+                let bytes = fs::read(file.expect("file").path()).unwrap_or_default();
+                bytes
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            })
+    };
+    // Nothing is captured, but the mismatches keep what the server said.
+    *answer.lock().expect("answer") = (500, json!({"note": "Mallory Q"}).to_string());
+    ok(repo, &["probe"]);
+    let batch = ok(repo, &["next", "--kind", "requeue", "--batch", "1"]);
+    assert!(batch["claim_id"].is_string(), "{batch}");
+    let before = requeued(repo);
+    let kept = |rows: &[(String, Option<String>, Value)]| {
+        rows.iter()
+            .filter(|(_, _, payload)| payload.get("response_json").is_some())
+            .count()
+    };
+    assert!(kept(&before) > 0, "{before:?}");
+    assert!(before.iter().any(|(status, ..)| status == "claimed"));
+    assert!(holds("Mallory Q"));
+    // Nasca 0.7.0 did not overwrite what it deleted.
+    let store = rusqlite::Connection::open(repo.join(".nasca/state.db")).expect("store");
+    store
+        .execute_batch(
+            "PRAGMA secure_delete = OFF;
+             INSERT INTO tasks (id, kind, target_key, status, payload_json)
+             VALUES ('requeue:old', 'requeue', 'old', 'done',
+                     replace(hex(zeroblob(50000)), '00', 'Trent Q '));
+             DELETE FROM tasks WHERE id = 'requeue:old';
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("old store");
+    drop(store);
+    assert!(holds("Trent Q"));
+
+    // Other choices leave them alone.
+    ok(repo, &["assemble", "--examples", "skip"]);
+    assert_eq!(requeued(repo), before);
+
+    let dropped = ok(repo, &["assemble", "--examples", "drop"]);
+    assert_eq!(dropped["examples"]["captured"], 0, "{dropped}");
+    assert_eq!(dropped["examples"]["excerpts"], kept(&before), "{dropped}");
+    assert!(dropped["examples"].get("uncleared").is_none(), "{dropped}");
+    assert!(!holds("Mallory Q"));
+    assert!(!holds("Trent Q"));
+    // Everything else about the tasks stays.
+    let mut expected = before;
+    for (_, _, payload) in &mut expected {
+        payload
+            .as_object_mut()
+            .expect("object")
+            .remove("response_json");
+    }
+    assert_eq!(requeued(repo), expected);
+
+    // There is nothing left to delete, and a payload that is not JSON is no error.
+    let store = rusqlite::Connection::open(repo.join(".nasca/state.db")).expect("store");
+    store
+        .execute(
+            "INSERT INTO tasks (id, kind, target_key, status, payload_json)
+             VALUES ('requeue:x', 'requeue', 'x', 'done', 'nonsense')",
+            [],
+        )
+        .expect("task");
+    // Someone who still reads the workspace keeps the old text there.
+    store.execute_batch("BEGIN").expect("begin");
+    store
+        .query_row("SELECT count(*) FROM tasks", [], |_| Ok(()))
+        .expect("read");
+    let output = nasca(repo, &["assemble", "--examples", "drop"], None);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("utf8");
+    assert!(said.contains("deleted text may remain"), "{said}");
+    drop(store);
+    let output = nasca(repo, &["assemble", "--examples", "drop"], None);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("utf8");
+    assert!(!said.contains("may remain"), "{said}");
+    assert!(said.contains("requeue tasks: 0 deleted"), "{said}");
+}
+
 #[test]
 fn what_is_skipped_is_said() {
     let dir = workspace();

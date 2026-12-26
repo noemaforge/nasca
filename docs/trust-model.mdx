@@ -188,7 +188,7 @@ independent runs, two endpoints, or two dates. Attribution lives in the
 workspace store instead:
 
 - each `probe_runs` row records `base_url`, `started_at`, `finished_at`, and a
-  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3842));
+  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3887));
 - `nasca report` exposes those entries as probe counts and per-run
   `base_url` and summary in the human report, plus `started_at`/`finished_at`
   in `--json`;
@@ -440,7 +440,7 @@ rather than guessed - for example `route_service`, `method_router_variable`,
 `unsupported_path_template`. An unsupported repository also gets no guessed
 anchor vocabulary: status symbols and implicit-OK markers are empty and fail
 closed
-([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16956)).
+([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16963)).
 
 Test code is excluded by default (#86) and each skipped source is recorded as
 a `test_code` exclusion; `--include-tests` opts back in. The classification is

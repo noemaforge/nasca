@@ -2374,7 +2374,9 @@ first.
 - `--examples redact|skip|drop` says what to do with responses that
   `nasca probe --capture-examples` stored. `redact` shows them with a placeholder
   for each value that the security review flags, `skip` shows only those without
-  such a value, and `drop` shows none and deletes the stored bodies. `redact` and
+  such a value, and `drop` shows none and deletes the stored bodies, as
+  well as the response excerpts that probe mismatches left in requeue tasks
+  (`examples.excerpts` in the result says how many). `redact` and
   `skip` are persisted in `meta.examples_mode` and reused by later assemblies.
   Without any choice, none are shown. The result has `examples` with the decision
   about each response. A `security-overrides.toml` that cannot be read fails the

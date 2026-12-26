@@ -660,7 +660,8 @@ pub struct RouteTaskPayload {
 ///   `typeMismatch`, `missingRequired`, `undocumentedField`, or a hygiene
 ///   finding code).
 /// - `http_status` + `response_json` carry live-probe mismatch evidence (T5.3);
-///   `response_json` is sanitized response JSON, never a secret.
+///   `response_json` is sanitized response JSON, which can hold personal data.
+///   `nasca assemble --examples drop` deletes it.
 /// - `pointer`, `element_kind`, `expected`, and `observed` carry the exact
 ///   probe-mismatch element details from
 ///   [`crate::io::probe_runner::ProbeRequeue`].
@@ -4188,7 +4189,7 @@ impl App {
                         ));
                     }
                 };
-            let prepared =
+            let mut prepared =
                 match build_assembly_outputs(&plan, options, &metadata, &repo_root, out_dir) {
                     Ok(prepared) => prepared,
                     Err(err) => {
@@ -4256,24 +4257,30 @@ impl App {
                         enqueue_hygiene_requeues_tx(tx, &prepared.path_findings)?;
                     }
                     tx.set_meta(&updated_meta)?;
+                    let mut excerpts = None;
                     if metadata.examples == Some(ExamplesMode::Drop) {
                         tx.delete_captured_examples()?;
+                        excerpts = Some(tx.delete_response_excerpts()?);
                     }
                     // Read here, so that a failure still restores the outputs.
                     return Ok(Some((
                         tx.list_tasks()?,
                         tx.list_verified_fragments()?,
                         tx.list_probe_runs()?,
+                        excerpts,
                     )));
                 }
                 Ok(None)
             });
             match tx_result {
-                Ok(Some((tasks, fragments, probe_runs))) => {
-                    if metadata.examples == Some(ExamplesMode::Drop) {
-                        // The assembly is done, and closing the workspace empties
-                        // the log as well.
-                        let _ = writer.empty_log();
+                Ok(Some((tasks, fragments, probe_runs, excerpts))) => {
+                    // The assembly is done, so a store that is in use elsewhere
+                    // is only reported.
+                    let uncleared = metadata.examples == Some(ExamplesMode::Drop)
+                        && writer.clear_deleted().is_err();
+                    if let Some(report) = &mut prepared.examples {
+                        report.excerpts = excerpts;
+                        report.uncleared = uncleared;
                     }
                     let completeness =
                         derive_completeness(&tasks, &fragments, &probe_runs, Some(&updated_meta));
