@@ -95,5 +95,8 @@ mod tests {
         assert_eq!(rebase("/a/b", "/x", "/a/b").as_deref(), Some("/x"));
         assert_eq!(rebase("/a/b", "/x", "/a/bc"), None);
         assert_eq!(rebase("/a/b", "/x", "/a"), None);
+        // The base `/a/` ends in an empty token.
+        assert_eq!(rebase("/a/", "/x", "/a/b"), None);
+        assert_eq!(rebase("/a/", "/x", "/a//b").as_deref(), Some("/x/b"));
     }
 }

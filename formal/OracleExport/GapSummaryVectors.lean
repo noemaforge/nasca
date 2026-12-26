@@ -46,7 +46,7 @@ def rows : List Row :=
 def longer : List (List Row) :=
   let open' (capabilities : List Nat) := capabilities.map fun c => (⟨c, .unknown⟩ : Row)
   [open' [5, 3, 3, 4, 4, 1, 1, 1], open' [2, 3, 4, 5, 6], open' [6, 5, 4, 3, 2],
-    open' [4, 2, 4, 2, 3, 3] ++ rows, rows ++ rows ++ open' [9, 9, 9, 0]]
+    open' [4, 2, 4, 2, 3, 3] ++ rows, open' ((List.range 14).flatMap fun c => [c, 13 - c, c % 3]), rows ++ rows ++ open' [9, 9, 9, 0]]
 
 def vectors : Vectors := {
   model := "GapSummary"

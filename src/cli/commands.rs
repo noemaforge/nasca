@@ -96,6 +96,7 @@ use crate::app::{
     ProbeOptions, ProbePlanOptions, ProbePlanResult, RegisterRouteInput, RegisterRouteResult,
     Report, VerifyResult,
 };
+use crate::completeness::CompletenessSummary;
 use crate::core::discovery::Transport;
 use crate::core::evidence::ElementKind;
 use crate::core::fragment::Citation;
@@ -3102,6 +3103,36 @@ fn print_renew_human(result: &crate::app::RenewResult) -> Result<(), CliError> {
     ))
 }
 
+/// The last lines of `assemble` and `verify`: what the contract leaves open.
+fn completeness_lines(summary: &CompletenessSummary) -> String {
+    let documented = &summary.documented;
+    let probed = &summary.live_verification;
+    if documented.denominator + probed.denominator == 0 {
+        return "completeness: nothing discovered yet\n".to_owned();
+    }
+    let mut out = format!(
+        "documented: {}/{} ({}.{:02}%), unknown: {}\n",
+        documented.known,
+        documented.denominator,
+        documented.documented_basis_points / 100,
+        documented.documented_basis_points % 100,
+        documented.unknown
+    );
+    for gap in &summary.gaps {
+        out.push_str(&format!("  {}: {} unknown\n", gap.capability, gap.unknown));
+    }
+    if probed.denominator > 0 {
+        out.push_str(&format!(
+            "confirmed by a live probe: {}/{} operations\n",
+            probed.known, probed.denominator
+        ));
+    }
+    if documented.unknown + probed.unknown > 0 {
+        out.push_str("run `nasca report` for details\n");
+    }
+    out
+}
+
 fn print_assemble_human(result: &crate::app::AssembleResult) -> Result<(), CliError> {
     let mut out = format!(
         "openapi: {}\nevidence: {}\npaths: {}\nroutes: {}\nschemas: {}\nevidence elements: {}\n",
@@ -3149,12 +3180,13 @@ fn print_assemble_human(result: &crate::app::AssembleResult) -> Result<(), CliEr
             result.requeued_tasks.join(", ")
         );
     }
+    out.push_str(&completeness_lines(&result.completeness));
     write_stdout(&out)
 }
 
 fn print_standalone_human(report: &crate::standalone::StandaloneReport) -> Result<(), CliError> {
     let mut out = String::new();
-    out.push_str("standalone verification (no workspace)\n");
+    out.push_str("standalone verification (no workspace; completeness not checked)\n");
     out.push_str(&format!(
         "  spec: {} (sha256 {})\n",
         report.spec.display(),
@@ -3600,6 +3632,7 @@ fn print_verify_human(result: &VerifyResult) -> Result<(), CliError> {
         result.requeued_tasks.join(", "),
         result.requeue_task_ids.join(", ")
     ));
+    out.push_str(&completeness_lines(&result.completeness));
     write_stdout(&out)
 }
 

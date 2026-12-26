@@ -65,7 +65,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out (issue #147) — mirrors `src/core/context.rs`. |
 | `NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to (issue #190) — mirrors `src/core/schema_inline.rs`. |
 | `NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails (issues #159, #164) — mirrors `src/core/constraint.rs`. |
-| `NascaProofs/GapSummary.lean` | The short completeness summary of `assemble` and `verify`, and the pointer a gap is listed under (issues #158, #163) — mirrors `src/core/gap_summary.rs`. |
+| `NascaProofs/GapSummary.lean` | The short completeness summary of `assemble` and `verify`, and the emitted pointer of a completeness row (issues #158, #163) — mirrors `src/core/gap_summary.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |

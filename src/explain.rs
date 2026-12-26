@@ -39,7 +39,8 @@ use crate::core::discovery::Method;
 use crate::core::evidence::ElementKind;
 use crate::core::fragment::{Citation, DraftFragment};
 use crate::io::pointer::{
-    append_token, flatten_fragment, route_pointer, schema_pointer, unescape_token,
+    append_token, emitted_path, flatten_fragment, route_pointer, schema_pointer, stored_spellings,
+    unescape_token,
 };
 use crate::io::probe_runner::ProbeRunSummary;
 use crate::io::store::{
@@ -488,6 +489,10 @@ pub fn explain(query: &ExplainQuery, inputs: &ExplainInputs<'_>) -> Explanation 
 
     if target.starts_with('/') {
         prefixes.push(canonicalize_pointer(target, &route_bases));
+        prefixes.extend(stored_spellings(
+            target,
+            route_bases.keys().map(String::as_str),
+        ));
     }
 
     // Union all prefixes, preserving first-seen order.
@@ -649,7 +654,7 @@ pub fn explain(query: &ExplainQuery, inputs: &ExplainInputs<'_>) -> Explanation 
         .rows
         .iter()
         .filter(|row| {
-            row.pointer.as_deref().is_some_and(matches_prefix) || matches_task(&row.subject)
+            row.workspace_pointer().is_some_and(matches_prefix) || matches_task(&row.subject)
         })
         .collect();
     if let Some(row) = matching_rows.first() {
@@ -874,7 +879,8 @@ fn split_route_key(value: &str) -> Option<(Method, String)> {
     Some((method, path.to_owned()))
 }
 
-/// Canonical route bases keyed by their unescaped `METHOD /path` route key.
+/// Stored route bases keyed by their unescaped `METHOD /path` route key, as
+/// the workspace stores it and as the emitted contract spells it.
 fn route_keys_and_bases(tasks: &[Task], infos: &[FragmentInfo]) -> BTreeMap<String, String> {
     let mut bases = BTreeMap::new();
     for task in tasks.iter().filter(|task| task.kind == TaskKind::Route) {
@@ -901,6 +907,17 @@ fn route_keys_and_bases(tasks: &[Task], infos: &[FragmentInfo]) -> BTreeMap<Stri
             {
                 bases.insert(key, format!("/paths/{token}"));
             }
+        }
+    }
+    let stored: Vec<(String, String)> = bases
+        .iter()
+        .map(|(key, base)| (key.clone(), base.clone()))
+        .collect();
+    for (key, base) in stored {
+        if let Some((method, path)) = key.split_once(' ') {
+            bases
+                .entry(format!("{method} {}", emitted_path(path)))
+                .or_insert(base);
         }
     }
     bases

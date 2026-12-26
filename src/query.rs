@@ -39,8 +39,8 @@ use crate::explain::{
     TaskSummary, explain, is_observed, matching_probe_runs, source_stage,
 };
 use crate::io::pointer::{
-    append_token, flatten_fragment, flatten_route_fragment, flatten_schema_fragment, route_pointer,
-    schema_pointer, unescape_token,
+    append_token, emitted_path, flatten_fragment, flatten_route_fragment, flatten_schema_fragment,
+    route_pointer, schema_pointer, stored_spellings, unescape_token,
 };
 use crate::io::store::{DropRecord, Meta, ProbeRun, Task, TaskKind, TaskStatus, VerifiedFragment};
 
@@ -477,7 +477,7 @@ pub struct OperationMatch {
     /// Handler citation `file:line` or stored view name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler: Option<String>,
-    /// Canonical OpenAPI pointer of the operation.
+    /// Pointer of the operation in the emitted contract.
     pub spec_pointer: String,
     /// Component schema names referenced by the operation or its seeds.
     #[serde(default)]
@@ -648,7 +648,7 @@ pub fn find_operations_in(
         {
             crate::io::pointer::static_fallback_pointer()
         } else {
-            route_pointer(&method, &path)
+            route_pointer(&method, &emitted_path(&path))
         };
         matches.push(OperationMatch {
             task_id: task.id.clone(),
@@ -894,7 +894,14 @@ pub fn impact_in(query: &ImpactQuery, inputs: &QueryInputs<'_>) -> ImpactResult 
     let mut route_keys: BTreeSet<String> = BTreeSet::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
     let pointers: BTreeSet<String> = if target.starts_with('/') {
-        BTreeSet::from([target.to_owned()])
+        let route_keys = inputs
+            .tasks
+            .iter()
+            .filter(|task| task.kind == TaskKind::Route)
+            .map(|task| task.target_key.as_str());
+        let mut pointers = BTreeSet::from([target.to_owned()]);
+        pointers.extend(stored_spellings(target, route_keys));
+        pointers
     } else {
         BTreeSet::new()
     };
@@ -1255,7 +1262,7 @@ pub fn impact_in(query: &ImpactQuery, inputs: &QueryInputs<'_>) -> ImpactResult 
                 || schema_names
                     .iter()
                     .any(|name| row.subject == format!("schema:{name}"))
-                || row.pointer.as_deref().is_some_and(|pointer| {
+                || row.workspace_pointer().is_some_and(|pointer| {
                     pointers
                         .iter()
                         .any(|prefix| pointer_matches(pointer, prefix))

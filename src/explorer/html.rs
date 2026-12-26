@@ -1825,9 +1825,10 @@ const SCRIPT: &str = r##"
   }
 
   function renderCompleteness(taskId, pointer) {
+    const at = (row) => Boolean(pointer) && (row.stored_pointer || row.pointer) === pointer;
     const rows = (((DATA.summary || {}).completeness || {}).rows) || [];
     const matches = rows.filter((row) =>
-      row.subject === taskId || (pointer && row.pointer === pointer)
+      row.subject === taskId || at(row)
     );
     if (!matches.length) return null;
     const wrapper = section('Completeness');
@@ -1835,7 +1836,7 @@ const SCRIPT: &str = r##"
       const item = detailsFor(row.capability, [
         chip(row.status, 'status-' + slug(row.status))
       ]);
-      if (row.pointer === pointer) item.open = true;
+      if (at(row)) item.open = true;
       if (row.reason) add(item, 'p', 'muted', row.reason);
       if (row.pointer) add(item, 'p', 'mono', row.pointer);
       wrapper.appendChild(item);

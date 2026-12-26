@@ -42,9 +42,10 @@ use crate::core::discovery::{Method, RouteKey, Transport};
 use crate::core::fragment::{
     DraftFragment, ParameterLocation, PropertyDraft, RouteFragment, SchemaFragment,
 };
+use crate::core::gap_summary::{Status, Tally, rebase, summarize};
 use crate::core::path_template::normalize_path_template;
 use crate::io::pointer::{
-    STATIC_FALLBACK_PATH, append_token, flatten_constraints, flatten_schema_fragment,
+    STATIC_FALLBACK_PATH, append_token, emitted_path, flatten_constraints, flatten_schema_fragment,
     route_fragment_pointer, route_pointer, schema_pointer, static_fallback_pointer,
 };
 use crate::io::store::{Meta, ProbeRun, Task, TaskKind, TaskStatus, VerifiedFragment};
@@ -125,9 +126,22 @@ pub struct CompletenessRow {
     /// Stable reason/detail, omitted for ordinary documented rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Canonical RFC 6901 pointer of the element, when the location is known.
+    /// RFC 6901 pointer of the element, when the location is known: the one
+    /// that `openapi.yaml` and `evidence.json` use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<String>,
+    /// The pointer that the workspace stores, when it is another one
+    /// (`/paths/GET ~1items~1:id` for the emitted `/paths/GET ~1items~1{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_pointer: Option<String>,
+}
+
+impl CompletenessRow {
+    /// The pointer to look up in stored fragments, evidence and drops.
+    #[must_use]
+    pub fn workspace_pointer(&self) -> Option<&str> {
+        self.stored_pointer.as_deref().or(self.pointer.as_deref())
+    }
 }
 
 /// Per-capability (or overall) completeness counts.
@@ -229,6 +243,84 @@ impl Default for CompletenessReport {
             by_status: status_counts(),
             by_capability: BTreeMap::new(),
             totals: CompletenessTally::default(),
+        }
+    }
+}
+
+/// Known and unknown elements of one part of a [`CompletenessSummary`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CompletenessCount {
+    /// Elements with evidence.
+    pub known: usize,
+    /// Elements that cannot be determined.
+    pub unknown: usize,
+    /// `known + unknown`.
+    pub denominator: usize,
+    /// `known / denominator` in basis points, rounded half-up.
+    pub documented_basis_points: u32,
+}
+
+impl From<Tally> for CompletenessCount {
+    fn from(tally: Tally) -> Self {
+        let denominator = tally.known + tally.unknown;
+        Self {
+            known: tally.known,
+            unknown: tally.unknown,
+            denominator,
+            documented_basis_points: crate::app::Rate::from_counts(tally.known, denominator)
+                .basis_points,
+        }
+    }
+}
+
+/// A capability with unknown elements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletenessGap {
+    /// Capability name (see the `CAPABILITY_*` constants).
+    pub capability: String,
+    /// Number of elements that cannot be determined.
+    pub unknown: usize,
+}
+
+/// The short form of a [`CompletenessReport`], for `assemble` and `verify`
+/// (issue #163). `documented` and `live_verification` add up to
+/// [`CompletenessReport::totals`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CompletenessSummary {
+    /// Everything that the source can show.
+    pub documented: CompletenessCount,
+    /// Operations that a live probe has confirmed, counted apart: before the
+    /// first probe run they are all unknown, however complete the contract is.
+    pub live_verification: CompletenessCount,
+    /// The capabilities behind `documented.unknown`, most unknowns first.
+    pub gaps: Vec<CompletenessGap>,
+}
+
+impl CompletenessReport {
+    /// The short form of this report.
+    #[must_use]
+    pub fn summary(&self) -> CompletenessSummary {
+        let rows = self.rows.iter().map(|row| {
+            let status = match row.status {
+                CompletenessStatus::Known => Status::Known,
+                CompletenessStatus::Absent => Status::Absent,
+                CompletenessStatus::Unknown => Status::Unknown,
+                CompletenessStatus::NotApplicable => Status::NotApplicable,
+            };
+            (row.capability.as_str(), status)
+        });
+        let summary = summarize(rows, &CAPABILITY_LIVE_VERIFICATION);
+        CompletenessSummary {
+            documented: summary.documented.into(),
+            live_verification: summary.probed.into(),
+            gaps: summary
+                .gaps
+                .into_iter()
+                .map(|(capability, unknown)| CompletenessGap {
+                    capability: capability.to_owned(),
+                    unknown,
+                })
+                .collect(),
         }
     }
 }
@@ -513,7 +605,37 @@ fn route_identity_pointer(transport: Transport, method: &str, path: &str) -> Str
     }
 }
 
+/// Classify one route, under the pointers that `assemble` emits. Everything the
+/// workspace stores has the path as the source spells it, so the rows are made
+/// with that and moved at the end.
 fn classify_route(
+    task: &Task,
+    payload: Option<&TaskPayload>,
+    stored: Option<&StoredFragment>,
+    probes: &ProbeIndex,
+    rows: &mut RowSet,
+) {
+    classify_stored_route(task, payload, stored, probes, rows);
+    let route = match stored {
+        Some(StoredFragment::Route { fragment, .. }) => {
+            Some((fragment.method, fragment.path.clone(), fragment.transport))
+        }
+        _ => route_identity(task, route_payload(payload)),
+    };
+    if let Some((method, path, transport)) = route {
+        let method = method.as_str();
+        let base = route_identity_pointer(transport, method, &path);
+        if base == route_pointer(method, &path) {
+            rows.rebase(
+                &task.id,
+                &base,
+                &route_pointer(method, &emitted_path(&path)),
+            );
+        }
+    }
+}
+
+fn classify_stored_route(
     task: &Task,
     payload: Option<&TaskPayload>,
     stored: Option<&StoredFragment>,
@@ -1367,6 +1489,13 @@ fn classify_exclusion(
         pointer,
         None,
     );
+    if let Some((method, path)) = task.target_key.split_once(' ') {
+        rows.rebase(
+            &task.id,
+            &route_pointer(method, path),
+            &route_pointer(method, &emitted_path(path)),
+        );
+    }
 }
 
 fn classify_adapter(meta: Option<&Meta>, rows: &mut RowSet) {
@@ -1587,11 +1716,35 @@ impl RowSet {
             status,
             reason,
             pointer,
+            stored_pointer: None,
         };
         self.rows.insert(
             (row.subject.clone(), row.capability.clone()),
             (row, grade.map(str::to_owned)),
         );
+    }
+
+    /// Move the rows of `subject` from the route base `stored` to `emitted`.
+    fn rebase(&mut self, subject: &str, stored: &str, emitted: &str) {
+        if stored == emitted {
+            return;
+        }
+        let first = (subject.to_owned(), String::new());
+        for (_, (row, _)) in self
+            .rows
+            .range_mut(first..)
+            .take_while(|((owner, _), _)| owner == subject)
+        {
+            if let Some(pointer) = &row.pointer
+                && let Some(moved) = rebase(stored, emitted, pointer)
+            {
+                row.stored_pointer = row.pointer.replace(moved);
+            }
+            // A reason can list the pointers of dropped fields.
+            if let Some(reason) = &mut row.reason {
+                *reason = reason.replace(&format!("{stored}/"), &format!("{emitted}/"));
+            }
+        }
     }
 
     fn finish(self) -> CompletenessReport {

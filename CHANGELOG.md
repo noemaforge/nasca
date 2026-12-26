@@ -75,8 +75,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they can be compared. The rules are modelled and proved in
   `formal/NascaProofs/ProbeReplay.lean`.
 
+- `nasca assemble` and workspace `nasca verify` end with what the contract still
+  leaves open: the documented share and the unknown elements of each capability,
+  from the rows of `nasca report` (issue #163). Operations confirmed by a live
+  probe are counted apart. The same numbers are in `completeness` of the `--json`
+  output and of the `nasca_assemble` result. Exit codes do not change. The rules
+  are modelled and proved in `formal/NascaProofs/GapSummary.lean`.
+
 ### Fixed
 
+- Completeness rows use the pointers of `openapi.yaml` and `evidence.json`, such as
+  `/paths/GET ~1items~1{id}`, also where the source writes `/items/:id` (issue
+  #158). The spelling that the workspace stores is in `stored_pointer`. `spec_pointer`
+  of `nasca_find_operation` is corrected as well, and `nasca explain` and
+  `nasca_impact` accept both spellings. The SARIF fingerprints of completeness
+  results for such routes change once.
 - The members of a Python `Enum`, `StrEnum` or `IntEnum`, and the variants of a
   Rust enum without payloads, are the allowed values of a string or a number
   (issue #164). They used to become the properties of an object, which is wrong,

@@ -3902,7 +3902,7 @@ mod tests {
     #[test]
     fn replays_gap_summary_oracle_vectors() {
         let (functions, cases) = replay_model("GapSummary", GAP_SUMMARY_JSON);
-        assert_eq!((functions, cases), (2, 2625));
+        assert_eq!((functions, cases), (2, 2626));
     }
 
     /// Tokens such as `1` and `12` where one starts another, to show that only
@@ -3934,7 +3934,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_107_function_entries_and_55718_cases() {
+    fn oracle_files_contain_all_107_function_entries_and_55719_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3956,7 +3956,7 @@ mod tests {
             ("Context", CONTEXT_JSON, 6, 4132),
             ("SchemaInline", SCHEMA_INLINE_JSON, 3, 4850),
             ("Constraint", CONSTRAINT_JSON, 5, 9972),
-            ("GapSummary", GAP_SUMMARY_JSON, 2, 2625),
+            ("GapSummary", GAP_SUMMARY_JSON, 2, 2626),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3971,6 +3971,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 107);
-        assert_eq!(total_cases, 55718);
+        assert_eq!(total_cases, 55719);
     }
 }

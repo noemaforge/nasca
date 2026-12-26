@@ -86,7 +86,8 @@ def summarize (probe : Nat) (rows : List Row) : Summary :=
 
 /-! ## Pointers -/
 
-/-- `pointer` below `new` where it was below `old`, and any other unchanged. -/
+/-- `pointer` below `new` where it was below `old`, and any other unchanged (Rust
+returns `None` for those, and its callers keep the pointer). -/
 def rebase (old new pointer : List Nat) : List Nat :=
   if old.isPrefixOf pointer then new ++ pointer.drop old.length else pointer
 

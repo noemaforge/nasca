@@ -1425,6 +1425,9 @@ observed resets: 1
   schema:RunSummary /components/schemas/RunSummary/properties/id: observed:2 -> cited
 requeued tasks: schema:RunSummary
 requeue tasks: requeue:RunSummary
+documented: 5/6 (83.33%), unknown: 1
+  referenced_by_routes: 1 unknown
+run `nasca report` for details
 ```
 
 **`--json` payload (`VerifyResult`):**
@@ -1458,9 +1461,33 @@ requeue tasks: requeue:RunSummary
     }
   ],
   "requeued_tasks": ["schema:RunSummary"],
-  "requeue_task_ids": ["requeue:RunSummary"]
+  "requeue_task_ids": ["requeue:RunSummary"],
+  "completeness": {
+    "documented": { "known": 5, "unknown": 1, "denominator": 6, "documented_basis_points": 8333 },
+    "live_verification": { "known": 0, "unknown": 0, "denominator": 0, "documented_basis_points": 0 },
+    "gaps": [{ "capability": "referenced_by_routes", "unknown": 1 }]
+  }
 }
 ```
+
+"Valid" says that a claim matches its source, not that the contract is complete.
+The last lines and `completeness` therefore count what it leaves open, from the
+rows of `nasca report`:
+
+- `documented` covers every capability that the source can show, and `gaps` lists
+  the ones with unknown elements, most first. Their numbers add up to
+  `documented.unknown`.
+- `live_verification` is counted apart, because before the first probe run no
+  operation is confirmed, however complete the contract is. The human line is
+  `confirmed by a live probe: 0/3 operations`.
+- Together they are the `completeness.totals` of the report.
+- The numbers describe the stored workspace. A stale element still counts as
+  documented until `nasca assemble` drops it.
+
+They do not change the exit code; `max_unknown_completeness` in the
+[policy](#nasca-policy-checkshowbaseline) can fail a build. `verify --spec` has no
+workspace and says that completeness was not checked. Query and header parameters
+are not covered, because Nasca does not know which ones the source has.
 
 Old/new snippets are bounded and sanitized (control characters stripped,
 excerpt capped). A `dependencyStale` entry also carries the changed
@@ -2205,6 +2232,9 @@ paths: 0
 routes: 0
 schemas: 1
 evidence elements: 4
+documented: 5/6 (83.33%), unknown: 1
+  referenced_by_routes: 1 unknown
+run `nasca report` for details
 ```
 
 When stale citations were detected, human output also lists
@@ -2232,6 +2262,11 @@ truncated here):**
     "operations": 0,
     "schemas": 1,
     "evidence_elements": 4
+  },
+  "completeness": {
+    "documented": { "known": 5, "unknown": 1, "denominator": 6, "documented_basis_points": 8333 },
+    "live_verification": { "known": 0, "unknown": 0, "denominator": 0, "documented_basis_points": 0 },
+    "gaps": [{ "capability": "referenced_by_routes", "unknown": 1 }]
   }
 }
 ```
@@ -2244,7 +2279,8 @@ stale citations or relocations occur, the result also includes `stale`,
 `observed_resets`, `requeued_tasks`, and `requeue_task_ids` (omitted when
 empty). When routes were skipped for path-template or path-parameter findings,
 it also includes `path_findings` and `path_requeue_task_ids` (omitted when
-empty).
+empty). `completeness` counts what the contract leaves open after this assembly,
+as [`nasca verify`](#nasca-verify---policy-path---baseline-path---sarif-path) describes.
 
 ### `nasca register-route --method M --path P --file F --start-line N --end-line N --snippet S ...`
 
@@ -2771,7 +2807,12 @@ probes: runs=0 finished=0 unfinished=0
   `by_capability` and `totals` hold per-status counts with
   `denominator = known + unknown` (`absent` and `not_applicable` excluded), a
   rounded basis-point documented rate, a `by_grade` evidence mix (weakest
-  grade for a multi-element capability), and a `by_reason` breakdown. Older
+  grade for a multi-element capability), and a `by_reason` breakdown. A row's
+  `pointer` is the one that `openapi.yaml` and `evidence.json` use
+  (`/paths/GET ~1items~1{id}`). Where the workspace stores the path as the source
+  spells it, `stored_pointer` has that one (`/paths/GET ~1items~1:id`).
+  `nasca explain` and `nasca_impact` accept both. A route that no OpenAPI
+  template can express is not emitted and keeps its stored pointer. Older
   reports deserialize the missing field as empty.
 - `probes`: `runs` split into `finished` and `unfinished`, plus `entries` in
   store-id order with optional `id`, `base_url`, `started_at`, optional
