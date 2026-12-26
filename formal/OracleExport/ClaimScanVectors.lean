@@ -58,6 +58,10 @@ def answerJson : SearchAnswer → Json
   | .absent => toJson "absent"
   | .incomplete skipped => Json.mkObj [("incomplete", skipCountsJson skipped)]
 
+def optStringJson : Option String → Json
+  | none => Json.null
+  | some s => toJson s
+
 def citedFileJson (file : CitedFile) : Json :=
   Json.mkObj [("path", toJson file.path), ("extension", optStringJson file.extension)]
 
@@ -81,10 +85,6 @@ def summaryJson (s : Summary) : Json :=
     ("unchanged", toJson s.unchanged),
     ("filtered", toJson s.filtered)
   ]
-
-def optStringJson : Option String → Json
-  | none => Json.null
-  | some s => toJson s
 
 def entryJson (entry : ScanEntry) : Json :=
   Json.mkObj [

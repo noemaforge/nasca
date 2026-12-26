@@ -768,7 +768,8 @@ make the search incomplete, whatever its size. -/
 theorem markdown_only_occurrence_is_absent (limit : Nat) (cited : List CitedFile)
     (path size : Nat) (hasNul : Bool) (rest : List ScanEntry)
     (hcited : some "md" ∉ cited.map (·.extension))
-    (hrest : ∀ entry ∈ rest, entry.skip limit = none ∧ entry.symbolInCode = false) :
+    (hrest : ∀ entry ∈ rest, mayHit cited entry = true →
+      entry.skip limit = none ∧ entry.symbolInCode = false) :
     symbolAnswer limit cited
         ({ path := path, extension := some "md", size := size, hasNul := hasNul,
            symbolInCode := true } :: rest) = .absent := by
@@ -778,6 +779,6 @@ theorem markdown_only_occurrence_is_absent (limit : Nat) (cited : List CitedFile
   · have hmd := (prose_never_eligible (cited.map (·.extension)) "md"
       (by simp [proseOrDataExtensions]) hcited).1
     simp [mayHit, hmd] at hmay
-  · exact hrest entry hmem
+  · exact hrest entry hmem hmay
 
 end Nasca.ClaimScan
