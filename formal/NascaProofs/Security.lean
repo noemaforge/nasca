@@ -813,7 +813,7 @@ def dictionary : Dictionary where
         "medication", "allergy", "prescription", "bloodtype", "bloodgroup",
         "insurancenumber", "disability", "pregnant", "insuranceid"],
       [], [], [], true⟩,
-    ⟨"biometric", .health, .high,
+    ⟨"biometric", .health, .medium,
       ["biometric", "fingerprint"],
       [], [], [], false⟩,
     ⟨"birth-date", .pii, .high,

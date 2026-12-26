@@ -168,7 +168,7 @@ def contract : List (Element Nat) := [
 def ownerCases : List (List String × String) := [
   (["PaymentMethod", "Card"], "number"), (["Card", "PaymentMethod"], "number"),
   (["PaymentMethod", "Order"], "number"), (["Diagnosis"], "value"), (["SAS"], "url"),
-  (["sas_url"], "value"), (["cards_card"], "number"), (["accesstoken"], "id"),
+  (["sas_url"], "value"), (["cards_card"], "number"), (["cards_number"], "value"), (["accesstoken"], "id"),
   (["accesstoken"], "value"), (["Order", "Token"], "value"), (["TokenResponse"], "data"),
   (["token"], "data_value"), ([], "value"), ([""], "value"), (["", "Token"], "value")]
 
