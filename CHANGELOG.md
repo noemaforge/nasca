@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value, `req.header("X-Key", value)`, sets a header and is no longer evidence that a
   route reads an API key.
 
+- Blood's `r"..."` strings are read as raw text. The backslash in `r"C:\"` was taken
+  for an escape, so the string ran on to the next quote and code and text changed
+  places in the rest of the line: a lookup there could be dropped, and one that was
+  only text, as in `f(r"\", r#"req.header("X-Max")"#)`, was accepted. The same holds
+  inside an expression, as in `"${f(r"\")}"`, and for the `${` in `r"${"` and `b"${"`,
+  which starts no expression. An `r"..."` string that spans lines is blank, like other
+  such strings, so its text is no longer evidence. No other language is read
+  differently. Modelled and proved in `formal/NascaProofs/Lexical.lean`.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

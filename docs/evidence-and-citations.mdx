@@ -403,7 +403,7 @@ Other languages have their own rules:
   | SQL | `'`, `"` |
   | C# | `@"`; `"""` and longer |
   | C, C++ | `R"( )"`, `R"id( )id"` |
-  | Swift, Blood | `#" "#`, `#""" """#` and more `#` |
+  | Swift, Blood | `#" "#`, `#""" """#` and more `#`; also Blood `r" "` |
   | Ruby, Perl | heredocs |
   | Lua, CMake | `[[ ]]`, `[=[ ]=]` and higher levels |
   | Zig | `\\` lines |
@@ -418,7 +418,8 @@ Other languages have their own rules:
 
   An expression inside a string, as in `"${x ?: "y"}/*"`, belongs to the string
   in Kotlin, Scala, Swift, C# (`$"`), Dart, Groovy, V, Blood, Elixir, Ruby and
-  PHP (`{$`), when it ends on the same line.
+  PHP (`{$`), when it ends on the same line. Blood's `r"C:\"` and `b"${"` hold no
+  expression, and in `r" "` a backslash is text.
 
   These rules are proved in `formal/NascaProofs/Lexical.lean`. The following
   are not recognised, and their text is read as code:

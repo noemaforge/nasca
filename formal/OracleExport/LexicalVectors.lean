@@ -185,7 +185,17 @@ def textSamples : List (List String) := [
   ["(setq a ?\\\" b ?\" c)", "label \""],
   ["key: a/*b", "label */", " /* label */ b"],
   ["s := 'SELECT ${a['b']}", "label \" -- it\\'s", "' + b", "label"],
-  ["s = \"a", "label ' b", "\" c \"it's\"", "label"]
+  ["s = \"a", "label ' b", "\" c \"it's\"", "label"],
+  ["a(r\"C:\\\", \"m\") // x \"", "label"],
+  ["a(r\"one", "label // ${", "two\\\", \"m\") label"],
+  ["a(r\"one", "label"],
+  ["a(r\"b", "${c\" + \"d}\" label"],
+  ["a(tr\"b\\\"", "label\" + c"],
+  ["x = \"${b(r\"\\\")}\" + r#\"label\"# } \""],
+  ["x = \"${b(r#\"\\\"#)}\" + r#\"label\"# } \""],
+  ["x = \"${b(r#\"a\"b\")}\" + r#\"label\"# } \""],
+  ["x = \"${br\"\\\"\" + r#\"label\"# } \""],
+  ["x = b\"${\" + r#\"label\"# }\""]
 ]
 
 def linesJson (lines : List (List Char)) : Json :=

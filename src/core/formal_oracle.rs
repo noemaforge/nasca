@@ -4871,7 +4871,7 @@ mod tests {
     #[test]
     fn replays_lexical_oracle_vectors() {
         let (functions, cases) = replay_model("Lexical", LEXICAL_JSON);
-        assert_eq!((functions, cases), (2, 4090));
+        assert_eq!((functions, cases), (2, 4420));
     }
 
     #[test]
@@ -4969,7 +4969,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_130_function_entries_and_78989_cases() {
+    fn oracle_files_contain_all_130_function_entries_and_79319_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -4981,7 +4981,7 @@ mod tests {
             ("PortGate", PORT_GATE_JSON, 10, 713),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
             ("ClaimScan", CLAIM_SCAN_JSON, 8, 1233),
-            ("Lexical", LEXICAL_JSON, 2, 4090),
+            ("Lexical", LEXICAL_JSON, 2, 4420),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
             ("Bundle", BUNDLE_JSON, 8, 1755),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
@@ -5008,6 +5008,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 130);
-        assert_eq!(total_cases, 78989);
+        assert_eq!(total_cases, 79319);
     }
 }

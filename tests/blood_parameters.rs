@@ -452,3 +452,57 @@ fn a_header_that_the_port_does_not_read_is_dropped() {
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(report.contains("parameter_removed"), "{report}");
 }
+
+/// Two arguments follow a raw string that ends in a backslash, and a raw string
+/// spans lines.
+const BLOOD_RAW: &str = r##"fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/events", 1)?
+}
+
+fn events(mut req: http.Request) -> http.Response {
+    let last = pick(r"C:\", req.header("Last-Event-ID"))
+    let next = pick("${show(r"\")}", req.header("X-Next"))
+    let brace = pick(r"${", req.header("X-Brace"), "}")
+    let bytes = pack(b"${", req.header("X-Bytes"), "}")
+    let quoted = pick(r"\", r#"req.header("X-Quoted")"#)
+    let help = pick(r"C:\", "@http.headers(tenant)")
+    let more = r"
+        @http.headers(region)
+        C:\"
+    let after = req.header("X-After")
+    http.Response.text(200, "ok")
+}
+"##;
+
+#[test]
+fn a_header_read_after_a_raw_string_is_kept() {
+    for name in ["Last-Event-ID", "X-Next", "X-Brace", "X-Bytes", "X-After"] {
+        let blood = tempfile::tempdir().expect("tempdir");
+        let submitted = contract(blood.path(), "a.blood", BLOOD_RAW, name, name, 0);
+        assert!(!submitted.contains("anchorMismatch"), "{name}: {submitted}");
+        let spec = fs::read_to_string(blood.path().join("openapi.yaml")).expect("spec");
+        assert!(spec.contains(name), "{spec}");
+        let verified = success(blood.path(), &["verify"]).to_string();
+        assert!(!verified.contains("anchorMismatch"), "{verified}");
+    }
+}
+
+#[test]
+fn an_api_key_read_after_a_raw_string_is_evidence() {
+    let target = AnchorTarget::api_key("X-Key");
+    let reads = |text| matches(&target, ElementKind::Security, text);
+    assert!(reads(r#"check(r"C:\", req.header("X-Key"))"#));
+    assert!(reads(r#"check("${show(r"\")}", req.header("X-Key"))"#));
+    assert!(!reads(r##"check(r"C:\", r#"req.header("X-Key")"#)"##));
+}
+
+#[test]
+fn text_in_or_after_a_raw_string_is_not_a_header() {
+    for name in ["X-Quoted", "tenant", "region"] {
+        let blood = tempfile::tempdir().expect("tempdir");
+        let submitted = contract(blood.path(), "a.blood", BLOOD_RAW, name, name, 0);
+        assert!(submitted.contains("anchorMismatch"), "{name}: {submitted}");
+        let spec = fs::read_to_string(blood.path().join("openapi.yaml")).expect("spec");
+        assert!(!spec.contains(name), "{spec}");
+    }
+}

@@ -327,6 +327,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.tail_ne_text
 #print axioms Nasca.Lexical.opensText_spec
 #print axioms Nasca.Lexical.verbatimBody_rules
+#print axioms Nasca.Lexical.opensRawText_spec
 #print axioms Nasca.Lexical.stepText_state
 #print axioms Nasca.Lexical.stepTriple_state
 #print axioms Nasca.Lexical.stepBlock_state
@@ -338,6 +339,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.kept_string_ends_with_line
 #print axioms Nasca.Lexical.quote_never_crosses_line
 #print axioms Nasca.Lexical.single_line_families
+#print axioms Nasca.Lexical.blood_carries_only_raw_strings
 #print axioms Nasca.Lexical.apostrophe_spans_only_in
 #print axioms Nasca.Lexical.carried_string_ignores_comments
 #print axioms Nasca.Lexical.carried_string_ends_at_quote
@@ -403,6 +405,12 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.quote_characters_open_nothing
 #print axioms Nasca.Lexical.elixir_interpolation
 #print axioms Nasca.Lexical.sql_backslash
+#print axioms Nasca.Lexical.raw_text_reads_only_its_quote
+#print axioms Nasca.Lexical.raw_string_ends_at_first_quote
+#print axioms Nasca.Lexical.prefixes_only_in_blood
+#print axioms Nasca.Lexical.name_before_quote_is_not_a_prefix
+#print axioms Nasca.Lexical.raw_string_ends_in_backslash
+#print axioms Nasca.Lexical.prefixed_strings_in_expressions
 
 #print axioms Nasca.RouteAnchor.hasPath_cons
 #print axioms Nasca.RouteAnchor.hasMethod_cons

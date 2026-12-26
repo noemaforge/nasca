@@ -130,6 +130,10 @@ structure Rules where
   hole : Option Hole := none
   /-- `@"..."` strings, which span lines and have no backslash escapes. -/
   verbatim : Bool := false
+  /-- `r"..."` strings, which span lines and have neither escapes nor
+  expressions, and `b"..."` strings, which have no expressions: Blood.
+  `RawStyle.hash` covers `r#"..."#`. -/
+  prefixes : Bool := false
   /-- Whether `\` may be an ordinary character before a closing `'`: SQL. -/
   rawClose : Bool := false
   /-- V's character literals in backquotes. -/
@@ -203,7 +207,7 @@ def rulesOf : Family → Rules
       spans := [('"', true)] }
   | .blood =>
     { lineMarkers := [['/', '/']], blocks := [], single := .character, triple := .escaped,
-      raw := .hash, hole := some (dollarHole false) }
+      raw := .hash, hole := some (dollarHole false), prefixes := true }
   | .php =>
     { lineMarkers := [['/', '/'], ['#']], blocks := [slashBlock false, phpTemplate],
       single := .string, spans := [('"', true), ('\'', true)], exceptions := [['#', '[']],
@@ -407,6 +411,39 @@ def charClose (quote : Char) : List Char → Option Nat
   | c :: d :: _ => if c ≠ quote ∧ d = quote then some 2 else none
   | _ => none
 
+/-- Whether `prev` ends a name, so that a letter after it is not a prefix:
+`tr"..."` calls `tr.begin` in Blood. -/
+def endsName (prev : Option Char) : Bool := prev.any isName
+
+/-- Closing distance of the string whose prefix is `c`: `r"..."` or `b"..."`. -/
+def prefixedClose (rules : Rules) (prev : Option Char) (c : Char) (rest : List Char) :
+    Option Nat :=
+  if rules.prefixes && !endsName prev then
+    match rest with
+    | '"' :: body =>
+      if c = 'r' then (plainClose '"' body).map (· + 1)
+      else if c = 'b' then (stringClose '"' body).map (· + 1)
+      else none
+    | _ => none
+  else none
+
+/-- Characters before the first `word`, or all of them. -/
+def lengthBefore (word : List Char) : List Char → Nat
+  | [] => 0
+  | c :: rest => if word.isPrefixOf (c :: rest) then 0 else lengthBefore word rest + 1
+
+/-- The same for `r#"..."#`, which only an expression inside a string asks for:
+elsewhere `opensRaw` finds it. One that does not close on the line takes the
+rest of it, and then the expression does not close there either. -/
+def hashedClose (rules : Rules) (prev : Option Char) (c : Char) (rest : List Char) :
+    Option Nat :=
+  let hashes := rest.takeWhile (· == '#')
+  if rules.prefixes && !endsName prev && c == 'r' && !hashes.isEmpty then
+    match rest.drop hashes.length with
+    | '"' :: body => some (lengthBefore ('"' :: hashes) body + 2 * (hashes.length + 1))
+    | _ => none
+  else none
+
 /-- Characters after the prefix `c` that belong to a character literal. Only
 those that could be misread matter. -/
 def charLiteral (rules : Rules) (c : Char) (rest : List Char) : Option Nat :=
@@ -429,8 +466,15 @@ inductive Frame
 def closingBracket (hole : Hole) : Char :=
   if hole.opener.getLast? = some '(' then ')' else '}'
 
-/-- The frames after the character `c`, and how many characters to skip. -/
-def frameStep (rules : Rules) (hole : Hole) (c : Char) (rest : List Char) :
+/-- Characters after `c` that belong to a literal in which a quote or a bracket
+may be text, inside an expression. -/
+def holeLiteral (rules : Rules) (prev : Option Char) (c : Char) (rest : List Char) : Option Nat :=
+  ((charLiteral rules c rest).or (prefixedClose rules prev c rest)).or
+    (hashedClose rules prev c rest)
+
+/-- The frames after the character `c`, which stands after `prev`, and how many
+characters to skip. -/
+def frameStep (rules : Rules) (hole : Hole) (prev : Option Char) (c : Char) (rest : List Char) :
     List Frame → List Frame × Nat
   | [] => ([], 0)
   | .str quote holes :: outer =>
@@ -441,7 +485,7 @@ def frameStep (rules : Rules) (hole : Hole) (c : Char) (rest : List Char) :
     else if c = quote then (outer, 0)
     else (.str quote holes :: outer, 0)
   | .hole depth :: outer =>
-    match charLiteral rules c rest with
+    match holeLiteral rules prev c rest with
     | some left => (.hole depth :: outer, left)
     | none =>
       if hole.dollar && ['$', '"'].isPrefixOf (c :: rest) then
@@ -460,13 +504,14 @@ def frameStep (rules : Rules) (hole : Hole) (c : Char) (rest : List Char) :
       else (.hole depth :: outer, 0)
 
 /-- Characters after which every frame has closed, on this line. -/
-def framesClose (rules : Rules) (hole : Hole) : List Frame → Nat → List Char → Option Nat
-  | [], 0, _ => some 0
-  | _, _, [] => none
-  | frames, skip + 1, _ :: rest => (framesClose rules hole frames skip rest).map (· + 1)
-  | frames, 0, c :: rest =>
-    let next := frameStep rules hole c rest frames
-    (framesClose rules hole next.1 next.2 rest).map (· + 1)
+def framesClose (rules : Rules) (hole : Hole) :
+    Option Char → List Frame → Nat → List Char → Option Nat
+  | _, [], 0, _ => some 0
+  | _, _, _, [] => none
+  | _, frames, skip + 1, c :: rest => (framesClose rules hole (some c) frames skip rest).map (· + 1)
+  | prev, frames, 0, c :: rest =>
+    let next := frameStep rules hole prev c rest frames
+    (framesClose rules hole (some c) next.1 next.2 rest).map (· + 1)
 
 /-- The hole that strings closed by `quote` have. -/
 def holeOf (rules : Rules) (quote : Char) : Option Hole :=
@@ -476,7 +521,7 @@ def holeOf (rules : Rules) (quote : Char) : Option Hole :=
 the line it is read without them. -/
 def quotedClose (rules : Rules) (hole : Option Hole) (quote : Char) (text : List Char) :
     Option Nat :=
-  match hole.bind fun hole => framesClose rules hole [.str quote true] 0 text with
+  match hole.bind fun hole => framesClose rules hole none [.str quote true] 0 text with
   | some left => some left
   | none => stringClose quote text
 
@@ -484,7 +529,7 @@ def quotedClose (rules : Rules) (hole : Option Hole) (quote : Char) (text : List
 def holeLength (rules : Rules) (quote : Char) (text : List Char) : Option Nat :=
   (holeOf rules quote).bind fun hole =>
     if hole.opener.isPrefixOf text then
-      (framesClose rules hole [.hole 0] 0 (text.drop hole.opener.length)).map
+      (framesClose rules hole none [.hole 0] 0 (text.drop hole.opener.length)).map
         (· + hole.opener.length)
     else none
 
@@ -635,6 +680,13 @@ def verbatimNext (later : List (List Char)) (c : Char) (len : Nat) (body : List 
   | some left => (strNext (len - 1 + left), c)
   | none => if 0 < ahead ['"'] body later then (.text '"' false (len - 1), ' ') else (.code, c)
 
+/-- An `r"..."` string that goes on after this line: `prefixedClose` finds the
+others. It opens only when a quote is ahead. -/
+def opensRawText (rules : Rules) (later : List (List Char)) (prev : Option Char) (c : Char)
+    (rest : List Char) : Bool :=
+  rules.prefixes && c == 'r' && !endsName prev && ['"'].isPrefixOf rest &&
+    decide (0 < ahead ['"'] (rest.drop 1) later)
+
 /-- A character of code: the next state and the character emitted. -/
 def stepCode (rules : Rules) (later : List (List Char)) (prev : Option Char) (c : Char)
     (rest : List Char) : St × Char :=
@@ -646,13 +698,17 @@ def stepCode (rules : Rules) (later : List (List Char)) (prev : Option Char) (c 
     else match verbatimBody rules (c :: rest) with
       | some (len, body) => verbatimNext later c len body
       | none =>
-        if opensTriple rules later (c :: rest) then (.triple c 2, ' ')
-        else match opensLiteral rules c rest with
-          | some left => (strNext left, c)
-          | none =>
-            match opensText rules later c rest with
-            | some (quote, escapes, skip) => (.text quote escapes skip, ' ')
-            | none => (.code, c)
+        match prefixedClose rules prev c rest with
+        | some left => (strNext left, c)
+        | none =>
+          if opensRawText rules later prev c rest then (.text '"' false 1, ' ')
+          else if opensTriple rules later (c :: rest) then (.triple c 2, ' ')
+          else match opensLiteral rules c rest with
+            | some left => (strNext left, c)
+            | none =>
+              match opensText rules later c rest with
+              | some (quote, escapes, skip) => (.text quote escapes skip, ' ')
+              | none => (.code, c)
 
 /-- Characters to skip after `c` in a block comment that holds tokens. -/
 def blockToken (rules : Rules) (c : Char) (rest : List Char) : Option Nat :=
@@ -690,10 +746,11 @@ def stepTriple (rules : Rules) (quote c : Char) (rest : List Char) : St :=
     else if [quote, quote, quote].isPrefixOf (c :: rest) && rest[2]? != some quote then tail 2
     else .triple quote 0
 
-/-- A character of a string that spans lines. A doubled quote is text: that is
-how SQL and verbatim strings write one, and elsewhere it is not valid code. -/
+/-- A character of a string that spans lines. One without escapes has no
+expressions either. A doubled quote is text: that is how SQL and verbatim
+strings write one, and elsewhere it is not valid code. -/
 def stepText (rules : Rules) (quote : Char) (escapes : Bool) (c : Char) (rest : List Char) : St :=
-  match holeLength rules quote (c :: rest) with
+  match if escapes then holeLength rules quote (c :: rest) else none with
   | some len => .text quote escapes (len - 1)
   | none =>
     if escapes && c == '\\' then .text quote escapes 1
@@ -927,11 +984,12 @@ theorem scanFrom_only_blanks (rules : Rules) (later : List (List Char)) (prev : 
 def Spans (rules : Rules) (quote : Char) (escapes : Bool) : Prop :=
   rules.spans.lookup quote = some escapes ∨
     (rules.verbatim = true ∧ quote = '"' ∧ escapes = false) ∨
+    (rules.prefixes = true ∧ quote = '"' ∧ escapes = false) ∨
     (rules.sigils = true ∧ escapes = true ∧ ∃ opener, sigilCloser opener = some quote)
 
 /-- Every string of the family ends with its line. -/
 def SingleLine (rules : Rules) : Prop :=
-  rules.spans = [] ∧ rules.verbatim = false ∧ rules.sigils = false
+  rules.spans = [] ∧ rules.verbatim = false ∧ rules.prefixes = false ∧ rules.sigils = false
 
 theorem strNext_ne_text (left : Nat) (quote : Char) (escapes : Bool) (skip : Nat) :
     strNext left ≠ .text quote escapes skip := by cases left <;> simp [strNext]
@@ -958,7 +1016,7 @@ theorem opensText_spec {rules : Rules} {later : List (List Char)} {c quote : Cha
       simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff, Prod.mk.injEq] at hsigil
       obtain ⟨_, ⟨opener, _, hcloser⟩, rfl, _⟩ := hsigil
       simp only [Bool.and_eq_true] at hrules
-      exact .inr (.inr ⟨hrules.1.1, rfl, opener, hcloser⟩)
+      exact .inr (.inr (.inr ⟨hrules.1.1, rfl, opener, hcloser⟩))
     · simp at hsigil
   · simp only [Option.map_eq_some_iff, Prod.mk.injEq] at h
     obtain ⟨_, hspan, rfl, rfl, rfl⟩ := h
@@ -969,6 +1027,14 @@ theorem verbatimBody_rules {rules : Rules} {text : List Char} {found : Nat × Li
   cases hv : rules.verbatim with
   | true => rfl
   | false => simp [verbatimBody, hv] at h
+
+/-- An `r"..."` string spans lines only in a family that has them, and only when
+a quote is ahead. -/
+theorem opensRawText_spec {rules : Rules} {later : List (List Char)} {prev : Option Char}
+    {c : Char} {rest : List Char} (h : opensRawText rules later prev c rest = true) :
+    rules.prefixes = true ∧ 0 < ahead ['"'] (rest.drop 1) later := by
+  simp only [opensRawText, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1.1.1, h.2⟩
 
 theorem stepText_state (rules : Rules) (quote : Char) (escapes : Bool) (c : Char)
     (rest : List Char) :
@@ -1012,6 +1078,9 @@ theorem step_text_origin {rules : Rules} {later : List (List Char)} {prev : Opti
     · next hbody _ _ _ =>
       obtain ⟨rfl, rfl, _⟩ := h
       exact .inr (.inl ⟨verbatimBody_rules hbody, rfl, rfl⟩)
+    · next hraw =>
+      obtain ⟨rfl, rfl, _⟩ := h
+      exact .inr (.inr (.inl ⟨(opensRawText_spec hraw).1, rfl, rfl⟩))
     · next htext =>
       obtain ⟨rfl, rfl, rfl⟩ := h
       exact (opensText_spec htext).1
@@ -1124,18 +1193,24 @@ theorem quote_never_crosses_line {rules : Rules} (h : SingleLine rules)
     ∀ quote escapes skip, (scanLine rules later st line).2 ≠ .text quote escapes skip := by
   intro quote escapes skip htext
   rcases carried_string_origin htext with h' | ⟨before, h'⟩
-  · rcases h' with h' | ⟨h', _⟩ | ⟨h', _⟩
+  · rcases h' with h' | ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩
     · simp [h.1] at h'
     · simp [h.2.1] at h'
-    · simp [h.2.2] at h'
+    · simp [h.2.2.1] at h'
+    · simp [h.2.2.2] at h'
   · exact hst _ _ _ h'
 
 /-- The families that keep the single-line rule. -/
 theorem single_line_families (family : Family) :
     SingleLine (rulesOf family) ↔ family ∈ [.cLike, .cpp, .cNested, .swift, .cQuoted, .groovy,
-      .dart, .zig, .blood, .hash, .toml, .powershell, .cmake, .perl, .markdown, .ruby, .haskell,
+      .dart, .zig, .hash, .toml, .powershell, .cmake, .perl, .markdown, .ruby, .haskell,
       .lua, .markup, .fallback] := by
   cases family <;> simp [SingleLine, rulesOf]
+
+/-- In Blood only an `r"..."` string is carried to the next line. -/
+theorem blood_carries_only_raw_strings (quote : Char) (escapes : Bool)
+    (h : Spans (rulesOf .blood) quote escapes) : quote = '"' ∧ escapes = false := by
+  simpa [Spans, rulesOf] using h
 
 /-- An apostrophe opens a string that spans lines only in Elixir, PHP, R, SQL
 and V. -/
@@ -1154,19 +1229,21 @@ theorem carried_string_ignores_comments (rules : Rules) (markers : List (List Ch
     step rules later prev (.text quote escapes skip) c rest =
       step { rules with lineMarkers := markers, blocks := blocks } later prev
         (.text quote escapes skip) c rest := by
-  have hframe : ∀ hole c rest frames, frameStep rules hole c rest frames =
-      frameStep { rules with lineMarkers := markers, blocks := blocks } hole c rest frames := by
-    intro hole c rest frames
+  have hframe : ∀ hole prev c rest frames, frameStep rules hole prev c rest frames =
+      frameStep { rules with lineMarkers := markers, blocks := blocks } hole prev c rest
+        frames := by
+    intro hole prev c rest frames
     cases frames with
     | nil => rfl
     | cons frame outer => cases frame <;> rfl
-  have hclose : ∀ hole text frames skip, framesClose rules hole frames skip text =
-      framesClose { rules with lineMarkers := markers, blocks := blocks } hole frames skip text := by
+  have hclose : ∀ hole text prev frames skip, framesClose rules hole prev frames skip text =
+      framesClose { rules with lineMarkers := markers, blocks := blocks } hole prev frames skip
+        text := by
     intro hole text
     induction text with
-    | nil => intro frames skip; cases frames <;> cases skip <;> rfl
+    | nil => intro prev frames skip; cases frames <;> cases skip <;> rfl
     | cons c rest ih =>
-      intro frames skip
+      intro prev frames skip
       cases frames <;> cases skip <;> simp only [framesClose, ih, hframe]
   cases skip with
   | succ skip => rfl
@@ -1318,19 +1395,26 @@ theorem multiline_opens_only_if_terminated {rules : Rules} (hr : HasOpeners rule
             exact Nat.lt_of_lt_of_le hahead (ahead_drop_le _ _ _ _)
           · simp [terminatorOf] at h
       · split at h
-        · next htriple =>
-          simp only [terminatorOf, Option.some.injEq] at h
-          subst h
-          simp only [opensTriple, Bool.and_eq_true, decide_eq_true_eq] at htriple
-          exact Nat.lt_of_lt_of_le htriple.2 (ahead_drop_le _ _ _ _)
+        · simp [hstr] at h
         · split at h
-          · simp [hstr] at h
+          · next hraw =>
+            simp only [terminatorOf, Option.some.injEq] at h
+            subst h
+            exact Nat.lt_of_lt_of_le (opensRawText_spec hraw).2 (ahead_drop_le _ _ _ _)
           · split at h
-            · next htext =>
+            · next htriple =>
               simp only [terminatorOf, Option.some.injEq] at h
               subst h
-              exact Nat.lt_of_lt_of_le (opensText_spec htext).2 (ahead_drop_le _ _ _ _)
-            · simp [terminatorOf] at h
+              simp only [opensTriple, Bool.and_eq_true, decide_eq_true_eq] at htriple
+              exact Nat.lt_of_lt_of_le htriple.2 (ahead_drop_le _ _ _ _)
+            · split at h
+              · simp [hstr] at h
+              · split at h
+                · next htext =>
+                  simp only [terminatorOf, Option.some.injEq] at h
+                  subst h
+                  exact Nat.lt_of_lt_of_le (opensText_spec htext).2 (ahead_drop_le _ _ _ _)
+                · simp [terminatorOf] at h
 
 /-- A closer of two different characters, which cannot overlap itself. -/
 def twoChars : List Char → Bool
@@ -1640,6 +1724,7 @@ structure LineLocal (rules : Rules) : Prop where
   triple : rules.triple = .none
   spans : rules.spans = []
   verbatim : rules.verbatim = false
+  prefixes : rules.prefixes = false
   sigils : rules.sigils = false
   sections : rules.sections = .none
   heredocs : rules.heredocs = .none
@@ -1664,7 +1749,8 @@ theorem step_local {rules : Rules} (h : LineLocal rules) {later : List (List Cha
     have ht : opensTriple rules later (c :: rest) = false := by simp [opensTriple, h.triple]
     have hs : opensText rules later c rest = none := by
       simp [opensText, opensSigil, h.sigils, h.spans]
-    simp only [step, stepCode, hb, hv, ht, hs]
+    have hr : opensRawText rules later prev c rest = false := by simp [opensRawText, h.prefixes]
+    simp only [step, stepCode, hb, hv, ht, hs, hr]
     repeat' split
     all_goals first
       | exact strNext_local _
@@ -1709,7 +1795,9 @@ theorem step_ignores_later {rules : Rules} (h : LineLocal rules) (later : List (
       simp [opensTriple, h.triple]
     have hs : ∀ later, opensText rules later c rest = none := by
       simp [opensText, opensSigil, h.sigils, h.spans]
-    simp only [step, stepCode, hb, hv, ht, hs]
+    have hr : ∀ later, opensRawText rules later prev c rest = false := by
+      simp [opensRawText, h.prefixes]
+    simp only [step, stepCode, hb, hv, ht, hs, hr]
   | str left => rfl
   | line => rfl
   | _ => exact hst.elim
@@ -1743,7 +1831,7 @@ theorem lines_independent {rules : Rules} (h : LineLocal rules) (lines : List (L
 
 /-- Zig is line-local. Gleam and Blood are not: their strings span lines. -/
 theorem zig_is_line_local : LineLocal (rulesOf .zig) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem gleam_and_blood_are_not_line_local :
     ¬LineLocal (rulesOf .gleam) ∧ ¬LineLocal (rulesOf .blood) :=
@@ -1953,6 +2041,55 @@ theorem sql_backslash :
     visible .sql ["a LIKE 'x' ESCAPE '\\' AND b = 'y'", "label '"] =
         ["a LIKE 'x' ESCAPE '\\' AND b = 'y'".toList, "label '".toList] ∧
       visible .sql ["x = 'it\\'s'", "label '"] = ["x = 'it\\'s'".toList, "label '".toList] := by
+  decide
+
+/-! ## Blood's prefixed strings -/
+
+/-- In a string without escapes neither a `\` nor the opener of an expression
+has a meaning: only its quote ends it. -/
+theorem raw_text_reads_only_its_quote (rules : Rules) (quote c : Char) (rest : List Char)
+    (h : c ≠ quote) : stepText rules quote false c rest = .text quote false 0 := by
+  simp [stepText, h]
+
+/-- An `r"..."` string ends at its first quote, whatever stands before it. -/
+theorem raw_string_ends_at_first_quote {rules : Rules} (hr : rules.prefixes = true)
+    {prev : Option Char} (hp : endsName prev = false) (text after : List Char)
+    (ht : '"' ∉ text) :
+    prefixedClose rules prev 'r' ('"' :: text ++ '"' :: after) = some (text.length + 2) := by
+  have hclose : plainClose '"' (text ++ '"' :: after) = some (text.length + 1) := by
+    induction text with
+    | nil => simp [plainClose]
+    | cons c text ih =>
+      simp only [List.mem_cons, not_or] at ht
+      simp [plainClose, Ne.symm ht.1, ih ht.2]
+  simp [prefixedClose, hr, hp, hclose]
+
+/-- Only Blood has the prefixes, so no other family is read differently. -/
+theorem prefixes_only_in_blood (family : Family) :
+    (rulesOf family).prefixes = true ↔ family = .blood := by
+  cases family <;> simp [rulesOf]
+
+/-- After a letter the prefix is part of a name: `tr"a\"b"` has an escape. -/
+theorem name_before_quote_is_not_a_prefix {rules : Rules} {prev : Option Char}
+    (h : endsName prev = true) (c : Char) (rest : List Char) :
+    prefixedClose rules prev c rest = none ∧ hashedClose rules prev c rest = none ∧
+      ∀ later, opensRawText rules later prev c rest = false := by
+  simp [prefixedClose, hashedClose, opensRawText, h]
+
+/-- Raw strings that end in a backslash: the comment after one is blank, and the
+code after one that spans lines is kept. -/
+theorem raw_string_ends_in_backslash :
+    visible .blood ["r\"\\\" // \"a"] = ["r\"\\\"      ".toList] ∧
+      visible .blood ["r\"a", "b // \\\" x"] = [List.replicate 3 ' ', "        x".toList] := by
+  decide
+
+/-- A quote or a bracket in a literal inside an expression does not end the
+expression, and `b"${"` starts none. -/
+theorem prefixed_strings_in_expressions :
+    opensString (rulesOf .blood) '"' "${f(r\"\\\")}\" x".toList = some 11 ∧
+      opensString (rulesOf .blood) '"' "${f(b\"}\")}\" x".toList = some 11 ∧
+      opensString (rulesOf .blood) '"' "${f(r#\"\\\"#)}\" x".toList = some 13 ∧
+      prefixedClose (rulesOf .blood) none 'b' "\"${\", \"}\"".toList = some 4 := by
   decide
 
 end Nasca.Lexical
