@@ -635,7 +635,8 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
   `200`, `http.With.created(...)` of `201`, `http.Response.no_content()` of `204`,
   and `http.Response.wrong_method(...)` and `wrong_method_json(...)` of `405`. Any
   other `.ok()` is not, because it reads a `Result`, and neither is an `http.With`
-  that `.with_status(...)` changes.
+  when the cited lines also call `with_status`. A status that is changed by an
+  assignment (`w.status = 202`) or outside the cited lines is not seen.
 
 Adapter symbol spellings are listed in [Adapters](./adapters.mdx). A
 `default` or `NXX` response status key has no stable code anchor and is

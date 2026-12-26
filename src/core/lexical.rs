@@ -1976,6 +1976,20 @@ mod tests {
         assert_eq!(contents(Family::Blood, line), [r#"${g({}, "a")}"#, "n"]);
     }
 
+    /// What a [`Literals`] remembers must hold for the place that asks. Neither
+    /// text has a literal to blank, as the Lean model says too.
+    #[test]
+    fn remembered_ends_do_not_change_the_answer() {
+        for text in [
+            // The search for `"#` fails behind the place that asks for `"`.
+            r##""${"${r"""(}#"""#r""##,
+            // A `"` and a `"""` are met, and one of them closes.
+            r##"*/"${r#" }\"""$r"()"##,
+        ] {
+            assert_eq!(scan_text(Family::Blood, &[text]), [text]);
+        }
+    }
+
     /// Nested and unclosed forms must give an answer, in time.
     #[test]
     fn broken_blood_strings_are_read_in_time() {

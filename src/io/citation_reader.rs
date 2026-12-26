@@ -3600,9 +3600,9 @@ fn blood_response_has_status(text: &str, code: u16) -> bool {
         let (owner, name) = (&text[owner_at..owner_end], &text[name_at..name_end]);
         BLOOD_RESPONSES.contains(&(owner, name, code))
             && opens_blood_call(&text[name_end..])
-            // `http.With.ok(body).with_status(202)`
-            && !(owner == "With"
-                && contains_bounded_token(&text[name_end..], "with_status", language))
+            // `http.With.ok(body).with_status(202)`, and also
+            // `http.With.with_status(http.With.ok(body), 202)`.
+            && !(owner == "With" && contains_bounded_token(text, "with_status", language))
     })
 }
 
