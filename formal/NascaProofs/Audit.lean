@@ -622,6 +622,7 @@ import NascaProofs.Security
 #print axioms Nasca.Security.classify_from_rule
 #print axioms Nasca.Security.unclassified_iff
 #print axioms Nasca.Security.format_is_enough
+#print axioms Nasca.Security.nameless_by_format
 #print axioms Nasca.Security.flag_needs_always
 #print axioms Nasca.Security.classification_deterministic
 #print axioms Nasca.Security.override_dominates

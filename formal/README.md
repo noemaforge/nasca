@@ -337,6 +337,7 @@ say that it is consistent and complete about what it found, not that it is right
 | --- | --- |
 | `words_flatten` / `words_nonempty` | Splitting a name into words neither loses nor adds a letter or digit. |
 | `run_in_name` / `run_is_found` / `no_run_without_name` | The matches of a rule's name are exactly the whole words next to each other that spell it. A match may begin in the parent's name, as in `card.number`, but ends in the element's own. |
+| `nameless_by_format` | An array item, which has no name, is judged by its format only. |
 | `glued_in_name` | A stem, as in `accesstoken`, matches only at the end of a longer word. |
 | `classify_from_rule` / `unclassified_iff` | A classification comes from a rule of the dictionary and is the surest there is. An element is unclassified only when no rule has a candidate. |
 | `format_is_enough` / `flag_needs_always` | An exception to a name does not touch the format. A boolean is classified only by a rule for which a yes or no tells enough, as for health. |

@@ -112,7 +112,7 @@ def tricky : List String := [
   "email_token", "username_password", "status", "authorization_endpoint", "set-cookie",
   "session_id", "count", "count_token", "last", "accesstoken", "accesstokens", "nextpagetoken",
   "sync_token_jwt", "token_count_2", "token_2_count", "billingAddresses", "salaries", "diagnoses",
-  "diagnosis_type", "has_disability", "raw_value", "data", "values", "JWTtoken", "2faCode"]
+  "diagnosis_type", "has_disability", "sides", "voicemail", "secretaccesskey", "raw_value", "data", "values", "JWTtoken", "2faCode"]
 
 def owners : List String :=
   ["", "Card", "credit_cards", "access", "UserEmails", "next_page", "Token", "token_type", "Addresses"]
@@ -134,8 +134,8 @@ def custom : Dictionary where
   carriers := ["1", "c"]
   rules := [⟨"first", .pii, .medium, ["a", "ab"], [], ["ba"], ["f"], false⟩,
     ⟨"second", .health, .medium, ["b", "ab"], [], [], ["f", "g"], true⟩,
-    ⟨"third", .secret, .high, ["aba"], ["b"], ["cab"], [], false⟩,
-    ⟨"fourth", .financial, .low, [], [], [], ["h"], false⟩]
+    ⟨"third", .secret, .high, ["aba", "ac"], ["b"], ["cab"], [], false⟩,
+    ⟨"fourth", .financial, .low, ["c", "ch", "y"], [], [], ["h"], false⟩]
 
 def customNames : List (List Word) :=
   let parts : List Word := [['a'], ['b'], ['a', 'b'], ['s'], ['1'], ['c'],
@@ -164,6 +164,14 @@ def contract : List (Element Nat) := [
   ⟨"/f", [], words "id".toList, .text, none, none⟩,
   ⟨"/g", [words "Token".toList], words "value".toList, .text, none, some 7⟩]
 
+/-- Several owners, owners that change in the singular, and carriers. -/
+def ownerCases : List (List String × String) := [
+  (["PaymentMethod", "Card"], "number"), (["Card", "PaymentMethod"], "number"),
+  (["PaymentMethod", "Order"], "number"), (["Diagnosis"], "value"), (["SAS"], "url"),
+  (["sas_url"], "value"), (["cards_card"], "number"), (["accesstoken"], "id"),
+  (["accesstoken"], "value"), (["Order", "Token"], "value"), (["TokenResponse"], "data"),
+  (["token"], "data_value"), ([], "value"), ([""], "value"), (["", "Token"], "value")]
+
 def classifyCase (dict : Dictionary) (name : String) (e : Element Nat) : Json :=
   case (Json.mkObj [("dictionary", toJson name), ("element", elementJson e)])
     (optJson classificationJson (classify dict e))
@@ -172,7 +180,7 @@ def vectors : Vectors := {
   model := "Security"
   leanFile := "Security"
   notes := [
-    "Words are strings. The dictionary \"built-in\" is the one of the case of `dictionary`; \"custom\" is the one of the case of `customDictionary`.",
+    "Words are strings. The dictionary \"built-in\" is the one of the case of `dictionary`; \"custom\" is the other one there.",
     "A selector is [\"pointer\", text] or [\"name\", spelling]; a decision is \"notSensitive\" or [\"sensitive\", category, confidence]; an outcome is [category, confidence] or null."]
   fns := [
     { lean := "dictionary", rust := "dictionary",
@@ -201,8 +209,13 @@ def vectors : Vectors := {
         (customNames.flatMap fun name => [[], [[['a']]], [[['a'], ['b', 's']], [['b']]]].flatMap fun owners =>
           kinds.map fun kind =>
             classifyCase custom "custom" ⟨"/x", owners, name, kind, none, none⟩) ++
-        ([some "f", some "g", some "h"].flatMap fun format => (customNames.filter fun name => name.length ≤ 2).map fun name =>
-          classifyCase custom "custom" ⟨"/x", [], name, .text, format, none⟩) },
+        ([some "f", some "g", some "h"].flatMap fun format => (customNames.filter fun name => name.length ≤ 2).flatMap fun name =>
+          kinds.map fun kind => classifyCase custom "custom" ⟨"/x", [], name, kind, format, none⟩) ++
+        (["ches", "chs", "ies", "ys", "yes", "abes", "abs", "acs"].map fun name =>
+          classifyCase custom "custom" ⟨"/x", [], [name.toList], .text, none, none⟩) ++
+        (ownerCases.map fun (owners, name) =>
+          classifyCase dictionary "built-in"
+            ⟨"/x", owners.map (words ·.toList), words name.toList, .text, none, none⟩) },
     { lean := "judge", rust := "judge",
       cases := overrideLists.flatMap fun list => contract.map fun e =>
         case (Json.mkObj [("overrides", arr (list.map overrideJson)), ("element", elementJson e)])

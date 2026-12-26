@@ -32,6 +32,8 @@ report. Rust owes the model these things:
   sensitive object or array: its members may not be sensitive by themselves.
 * Rules of a person come after those of the dictionary, so that of two equally
   sure ones the dictionary's is named. Rule ids are unique among all of them.
+* A carrier inside a carrier, as in `token.data.value`, has only `data` as its
+  owner. It is not found by itself.
 * A rule's names, stems and exceptions are the letters and digits that `words`
   leaves of what is written, and not empty. A rule's exceptions are its own.
 -/
@@ -166,8 +168,10 @@ def glued (stem : Word) (name : List Word) : List (List Word) :=
     | word :: rest => if word != stem && stem.isSuffixOf word then some rest else none
 
 def plurals (target : Word) : List Word :=
-  [target ++ ['s'], target ++ ['e', 's']] ++
-    if target.getLast? == some 'y' then [target.dropLast ++ ['i', 'e', 's']] else []
+  [target ++ ['s']] ++
+    (if [['s'], ['x'], ['z'], ['c', 'h'], ['s', 'h']].any (·.isSuffixOf target) then
+      [target ++ ['e', 's']] else []) ++
+    if ['y'].isSuffixOf target then [target.dropLast ++ ['i', 'e', 's']] else []
 
 def withPlurals (targets : List String) : List Word :=
   let targets := targets.map String.toList
@@ -211,13 +215,14 @@ def singularLast (name : List Word) : List Word :=
   | none => []
   | some last => name.dropLast ++ [singular last]
 
-/-- The owners and names to try. A carrier is named by its owner. -/
+/-- The owners and names to try. A carrier is also named by its owner. -/
 def readings {γ : Type} (dict : Dictionary) (e : Element γ) : List (List Word × List Word) :=
   let owners := if e.owners.isEmpty then [[]] else
     e.owners.flatMap fun owner => [owner, singularLast owner]
   let carrier := !e.name.isEmpty &&
     e.name.all fun word => dict.carriers.any fun text => word == text.toList
-  owners.map fun owner => if carrier && !owner.isEmpty then ([], owner) else (owner, e.name)
+  owners.flatMap fun owner =>
+    (owner, e.name) :: if carrier then [([], owner)] else []
 
 inductive Basis | name | format
   deriving DecidableEq, Repr
@@ -495,8 +500,7 @@ theorem glued_in_name (stem : Word) (name rest : List Word) (h : rest ∈ glued 
       exact ⟨before, word, hb, hc.1, hc.2⟩
     · cases hr
 
-/-- An element without a name of its own, such as an array item, is judged by
-its format only. -/
+/-- No name matches an element without one, whatever its owner is called. -/
 theorem no_run_without_name (target : Word) (owner : List Word) :
     runs target owner [] = [] := by
   cases h : runs target owner [] with
@@ -589,6 +593,28 @@ theorem format_is_enough {γ : Type} (dict : Dictionary) (rule : Rule) (e : Elem
     (hm : format ∈ rule.formats) :
     ⟨rule.id, rule.category, rule.confidence, .format⟩ ∈ candidates dict rule e := by
   simp [candidates, hk, hf, hm]
+
+/-- An array item has no name, so only its format counts. -/
+theorem nameless_by_format {γ : Type} (dict : Dictionary) (rule : Rule) (e : Element γ)
+    (hn : e.name = []) : ∀ c ∈ candidates dict rule e, c.basis = .format := by
+  have hends : ∀ owner, nameEnds rule e.kind owner [] = [] := by
+    intro owner
+    simp [nameEnds, ends, no_run_without_name, glued, suffixes]
+  intro c hc
+  unfold candidates at hc
+  split at hc
+  · simp at hc
+  · rcases List.mem_append.mp hc with hc | hc
+    · split at hc <;> simp at hc
+      subst hc; rfl
+    · obtain ⟨⟨owner, name⟩, hr, hc⟩ := List.mem_flatMap.mp hc
+      have hname : name = [] := by
+        simp only [readings, hn] at hr
+        simp at hr
+        obtain ⟨_, _, _, hr⟩ := hr
+        exact hr
+      subst hname
+      simp [hends] at hc
 
 /-- A boolean is classified only by a rule for which a yes or no tells enough. -/
 theorem flag_needs_always {γ : Type} (dict : Dictionary) (rule : Rule) (e : Element γ)
@@ -715,16 +741,18 @@ def dictionary : Dictionary where
       ["count", "counts", "limit", "limits", "length", "size", "type", "kind", "status",
         "policy", "expiry", "expiration", "expires", "in", "at", "ttl", "lifetime",
         "verified", "enabled", "required", "valid", "template", "endpoint", "format",
-        "version", "schema", "method", "provider", "scheme", "scope", "scopes"]
+        "version", "schema", "method", "provider", "scheme", "scope", "scopes", "response",
+        "request"]
   carriers := ["value", "values", "data", "raw", "text", "plaintext"]
   rules := [
     ⟨"password", .secret, .high,
       ["password", "passwd", "pwd", "passphrase", "passcode", "passwordhash", "creds",
-        "credential"],
-      ["password", "passwd"], [], ["password"], false⟩,
+        "credential", "dbpass"],
+      ["password", "passwd", "pwd"], [], ["password"], false⟩,
     ⟨"secret", .secret, .high,
       ["secret", "securityanswer", "connectionstring", "mnemonic", "seedphrase",
-        "recoveryphrase", "signedurl", "presignedurl", "sasurl"],
+        "recoveryphrase", "signedurl", "presignedurl", "sasurl", "databaseurl", "dsn",
+        "privatepem", "clientassertion"],
       ["secret"], [], [], false⟩,
     ⟨"token", .secret, .high,
       ["token", "jwt", "bearer"],
@@ -737,15 +765,16 @@ def dictionary : Dictionary where
         "decryptionkey", "sshkey", "authkey", "appkey", "masterkey", "clientkey",
         "consumerkey", "sharedkey", "servicekey", "accountkey", "subscriptionkey",
         "licensekey", "symmetrickey", "aeskey", "rsakey", "hmackey", "encryptedkey",
-        "recoverykey"],
-      ["apikey"], [], [], false⟩,
+        "recoverykey", "accesskeyid", "storagekey", "gpgkey", "pgpkey", "deploykey"],
+      ["apikey", "accesskey", "secretkey", "privatekey"], [], [], false⟩,
     ⟨"authorization", .secret, .high,
       ["authorization", "cookie", "basicauth"],
       [], [], [], false⟩,
     ⟨"one-time-code", .secret, .high,
       ["otp", "totp", "otpcode", "mfacode", "2facode", "twofactorcode", "verificationcode",
         "recoverycode", "backupcode", "authcode", "authorizationcode", "smscode",
-        "confirmationcode", "resetcode", "accesscode", "devicecode", "codeverifier"],
+        "confirmationcode", "resetcode", "accesscode", "devicecode", "codeverifier",
+        "onetimecode", "activationcode", "logincode"],
       [], [], [], false⟩,
     ⟨"session", .secret, .medium,
       ["sessionid", "sessionkey", "sid", "jsessionid", "phpsessid"],
@@ -761,7 +790,7 @@ def dictionary : Dictionary where
       [], [], [], false⟩,
     ⟨"card-security-code", .financial, .high,
       ["cvv", "cvc", "csc", "securitycode"],
-      [], [], [], false⟩,
+      ["cvv"], [], [], false⟩,
     ⟨"card-details", .financial, .medium,
       ["pan", "cardexpiry", "cardholder", "cardholdername"],
       [], [], [], false⟩,
@@ -777,27 +806,33 @@ def dictionary : Dictionary where
         "nationalinsurance", "nationalinsurancenumber", "idnumber", "taxid", "taxnumber",
         "taxpayerid", "itin", "cpf", "passport", "passportnumber", "driverlicense",
         "driverslicense", "driverlicence", "driverslicence", "drivinglicense",
-        "drivinglicence", "aadhaar", "aadhar"],
-      [], [], [], false⟩,
+        "drivinglicence", "aadhaar", "aadhar", "nhsnumber"],
+      ["ssn"], [], [], false⟩,
     ⟨"health", .health, .high,
       ["diagnosis", "diagnoses", "medicalrecord", "medicalrecordnumber", "mrn",
         "medication", "allergy", "prescription", "bloodtype", "bloodgroup",
-        "insurancenumber", "disability"],
+        "insurancenumber", "disability", "pregnant", "insuranceid"],
       [], [], [], true⟩,
+    ⟨"biometric", .health, .high,
+      ["biometric", "fingerprint"],
+      [], [], [], false⟩,
     ⟨"birth-date", .pii, .high,
       ["dob", "birthdate", "dateofbirth", "birthday"],
       [], [], [], false⟩,
     ⟨"email", .pii, .high,
       ["email", "emailaddress"],
-      ["email"], [], ["email", "idn-email"], false⟩,
+      ["email"], ["voicemail"], ["email", "idn-email"], false⟩,
     ⟨"phone", .pii, .high,
-      ["phone", "phonenumber", "telephone", "mobile", "mobilenumber", "cellphone",
-        "contactnumber", "msisdn", "fax"],
+      ["phone", "phonenumber", "telephone", "mobilenumber", "cellphone", "contactnumber",
+        "msisdn", "fax", "cellnumber", "homephone", "userphone"],
+      [], [], [], false⟩,
+    ⟨"mobile", .pii, .medium,
+      ["mobile"],
       [], [], [], false⟩,
     ⟨"person-name", .pii, .medium,
       ["firstname", "lastname", "fullname", "middlename", "surname", "maidenname",
         "givenname", "familyname", "legalname", "customername", "patientname",
-        "contactname", "fname", "lname"],
+        "contactname", "fname", "lname", "forename", "nickname"],
       [], [], [], false⟩,
     ⟨"postal-address", .pii, .medium,
       ["streetaddress", "homeaddress", "postaladdress", "mailingaddress", "billingaddress",
@@ -808,7 +843,7 @@ def dictionary : Dictionary where
       [], [], [], false⟩,
     ⟨"demographic", .pii, .medium,
       ["gender", "ethnicity", "religion", "nationality", "race", "sexualorientation",
-        "maritalstatus"],
+        "maritalstatus", "sex", "citizenship"],
       [], [], [], true⟩,
     ⟨"username", .pii, .low,
       ["username", "displayname"],
@@ -845,7 +880,8 @@ theorem benign_names :
       named "" "nextpagetoken" .text, named "" "password_required" .flag,
       named "" "tokenizer" .text, named "" "emailVerifiedAt" .text, named "" "pinned" .text,
       named "" "secretary" .text, named "Order" "number" .text, named "Order" "value" .text,
-      named "Token" "id" .text].all
+      named "Token" "id" .text, named "TokenResponse" "data" .text, named "" "sides" .text,
+      named "" "voicemail" .text].all
       (fun e => (classify dictionary e).isNone) = true := by
   decide +kernel
 
@@ -857,7 +893,8 @@ theorem sensitive_names :
       named "" "cvv2" .text, named "Cards" "number" .text, named "" "Set-Cookie" .text,
       named "" "dateOfBirth" .text, named "Token" "value" .text, named "emails" "value" .text,
       named "" "billingAddresses" .text, named "" "salaries" .text,
-      named "" "diagnosis_status" .text, named "" "has_disability" .flag].all
+      named "" "diagnosis_status" .text, named "" "has_disability" .flag, named "" "one_time_code" .text,
+      named "" "awssecretaccesskey" .text, named "" "database_url" .text].all
       (fun e => (classify dictionary e).isSome) = true := by
   decide +kernel
 
