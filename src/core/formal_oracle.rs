@@ -60,8 +60,10 @@ mod tests {
         evidence_missing_fails, gate_pass, port_gate_pass, skew_accepted, skew_fails, uncovered,
     };
     use crate::core::probe::{
-        Observation, ObservedPresence, PrimType, ProbeOutcome, ProbeState, ProbeVerdict,
-        apply_verdict, confirm, emits_task, reconcile, verdict_of,
+        Field, Mutation, NegativeOutcome, NegativeVerdict, Observation, ObservedPresence, Place,
+        PrimType, ProbeOutcome, ProbeState, ProbeVerdict, Rule, Sent, apply_verdict, confirm,
+        emits_task, fuzz, fuzz_pattern, negative_allowed, reconcile, reconcile_negative,
+        verdict_of,
     };
     use crate::core::probe_replay::{self as replay_core, Problem, Segment, plan_problems};
     use crate::core::repo_scope::{
@@ -851,6 +853,138 @@ mod tests {
             ),
             observed: parse_observed_presence(get(object, "observed", "Observation")),
         }
+    }
+
+    fn parse_place(value: &Value) -> Place {
+        match expect_str(value, "Place") {
+            "path" => Place::Path,
+            "query" => Place::Query,
+            "header" => Place::Header,
+            "body" => Place::Body,
+            other => panic!("unknown Place {other:?}"),
+        }
+    }
+
+    const NEGATIVE_VERDICTS: [(&str, NegativeVerdict); 5] = [
+        ("rejected", NegativeVerdict::Rejected),
+        ("accepted", NegativeVerdict::Accepted),
+        ("serverError", NegativeVerdict::ServerError),
+        ("unexpected", NegativeVerdict::Unexpected),
+        ("blocked", NegativeVerdict::Blocked),
+    ];
+
+    const RULES: [(&str, Rule); 9] = [
+        ("required", Rule::Required),
+        ("type", Rule::Type),
+        ("enum", Rule::Enum),
+        ("minimum", Rule::Minimum),
+        ("maximum", Rule::Maximum),
+        ("minLength", Rule::MinLength),
+        ("maxLength", Rule::MaxLength),
+        ("minItems", Rule::MinItems),
+        ("pattern", Rule::Pattern),
+    ];
+
+    fn by_name<T: Copy>(table: &[(&str, T)], value: &Value, what: &str) -> T {
+        let name = expect_str(value, what);
+        table
+            .iter()
+            .find(|(known, _)| *known == name)
+            .unwrap_or_else(|| panic!("unknown {what} {name:?}"))
+            .1
+    }
+
+    fn name_of<T: PartialEq>(table: &[(&'static str, T)], value: &T) -> &'static str {
+        table
+            .iter()
+            .find(|(_, known)| known == value)
+            .expect("every value has a name")
+            .0
+    }
+
+    fn parse_negative_outcome(value: &Value) -> NegativeOutcome {
+        let object = expect_object(value, "NegativeOutcome");
+        let field = |name| get(object, name, "NegativeOutcome");
+        NegativeOutcome {
+            verdict: by_name(&NEGATIVE_VERDICTS, field("verdict"), "NegativeVerdict"),
+            requeue: expect_bool(field("requeue"), "NegativeOutcome.requeue"),
+            evidence: parse_evidence(field("evidence")),
+            citation: parse_opt_u64(field("citation"), "NegativeOutcome.citation"),
+        }
+    }
+
+    fn encode_negative_outcome(outcome: &NegativeOutcome) -> Value {
+        json!({
+            "verdict": name_of(&NEGATIVE_VERDICTS, &outcome.verdict),
+            "requeue": outcome.requeue,
+            "evidence": encode_evidence(outcome.evidence),
+            "citation": outcome.citation,
+        })
+    }
+
+    fn parse_field(value: &Value) -> Field {
+        let object = expect_object(value, "Field");
+        let field = |name| get(object, name, "Field");
+        let int = |value: &Value| value.as_i64().expect("Field: an i64");
+        let opt_int = |name| Some(field(name)).filter(|value| !value.is_null()).map(int);
+        Field {
+            place: parse_place(field("place")),
+            ty: parse_prim_type(field("ty")),
+            required: expect_bool(field("required"), "Field.required"),
+            enum_texts: parse_vec(field("enumTexts"), "Field.enumTexts", |value| {
+                expect_str(value, "Field.enumTexts").to_owned()
+            }),
+            enum_ints: parse_vec(field("enumInts"), "Field.enumInts", int),
+            minimum: opt_int("minimum"),
+            exclusive_minimum: opt_int("exclusiveMinimum"),
+            maximum: opt_int("maximum"),
+            exclusive_maximum: opt_int("exclusiveMaximum"),
+            min_length: parse_opt_u64(field("minLength"), "Field.minLength"),
+            max_length: parse_opt_u64(field("maxLength"), "Field.maxLength"),
+            min_items: parse_opt_u64(field("minItems"), "Field.minItems"),
+        }
+    }
+
+    fn parse_mutation(value: &Value) -> Mutation {
+        let [rule, sent] = value.as_array().expect("Mutation").as_slice() else {
+            panic!("Mutation: two elements");
+        };
+        let sent = match sent {
+            Value::String(name) => match name.as_str() {
+                "omitted" => Sent::Omitted,
+                "emptyArray" => Sent::EmptyArray,
+                "emptyObject" => Sent::EmptyObject,
+                other => panic!("unknown Sent {other:?}"),
+            },
+            other => match other.as_array().expect("Sent").as_slice() {
+                [tag, value] if tag == "text" => {
+                    Sent::Text(expect_str(value, "Sent.text").to_owned())
+                }
+                [tag, value] if tag == "int" => {
+                    let value = value.as_i64().map(i128::from);
+                    let large = || other[1].as_u64().map(i128::from);
+                    Sent::Int(value.or_else(large).expect("Sent.int"))
+                }
+                [tag, value] if tag == "bool" => Sent::Bool(expect_bool(value, "Sent.bool")),
+                _ => panic!("unknown Sent {other}"),
+            },
+        };
+        Mutation {
+            rule: by_name(&RULES, rule, "Rule"),
+            sent,
+        }
+    }
+
+    fn encode_mutation(mutation: &Mutation) -> Value {
+        let sent = match &mutation.sent {
+            Sent::Omitted => json!("omitted"),
+            Sent::EmptyArray => json!("emptyArray"),
+            Sent::EmptyObject => json!("emptyObject"),
+            Sent::Text(text) => json!(["text", text]),
+            Sent::Int(value) => json!(["int", value]),
+            Sent::Bool(value) => json!(["bool", value]),
+        };
+        json!([name_of(&RULES, &mutation.rule), sent])
     }
 
     fn parse_probe_state(value: &Value) -> ProbeState {
@@ -2333,6 +2467,86 @@ mod tests {
                     |value| encode_probe_outcome(*value),
                 ),
 
+                ("Probe", "reconcile_negative") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "reconcileNegative input";
+                        let object = expect_object(value, context);
+                        let status = |value: &Value| {
+                            u16::try_from(expect_u64(value, context)).expect("an HTTP status")
+                        };
+                        (
+                            parse_place(get(object, "place", context)),
+                            parse_vec(get(object, "expected", context), context, status),
+                            status(get(object, "status", context)),
+                            parse_probe_state(get(object, "state", context)),
+                        )
+                    },
+                    |(place, expected, status, state)| {
+                        reconcile_negative(place, &expected, status, state)
+                    },
+                    parse_negative_outcome,
+                    encode_negative_outcome,
+                ),
+                ("Probe", "negative_allowed") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "negativeAllowed input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_bool(get(object, "isGet", context), context),
+                            expect_bool(get(object, "optIn", context), context),
+                        )
+                    },
+                    |(is_get, opt_in)| negative_allowed(is_get, opt_in),
+                    |value| expect_bool(value, "negativeAllowed output"),
+                    |value| json!(value),
+                ),
+                ("Probe", "fuzz") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "fuzz input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_u64(get(object, "seed", context), context),
+                            expect_u64(get(object, "index", context), context),
+                            parse_field(get(object, "field", context)),
+                        )
+                    },
+                    |(seed, index, field)| fuzz(seed, index, &field),
+                    |value| parse_vec(value, "fuzz output", parse_mutation),
+                    |value| Value::Array(value.iter().map(encode_mutation).collect()),
+                ),
+                ("Probe", "fuzz_pattern") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "fuzzPattern input";
+                        let object = expect_object(value, context);
+                        (
+                            expect_u64(get(object, "seed", context), context),
+                            expect_u64(get(object, "index", context), context),
+                            expect_str(get(object, "acceptedStarts", context), context).to_owned(),
+                        )
+                    },
+                    |(seed, index, starts)| {
+                        fuzz_pattern(seed, index, |text| text.starts_with(|c| starts.contains(c)))
+                    },
+                    |value| {
+                        Some(value)
+                            .filter(|value| !value.is_null())
+                            .map(parse_mutation)
+                    },
+                    |value| value.as_ref().map_or(Value::Null, encode_mutation),
+                ),
+
                 // Brief
                 ("Brief", "reference_closure") => replay(
                     model,
@@ -3812,7 +4026,7 @@ mod tests {
     #[test]
     fn replays_probe_oracle_vectors() {
         let (functions, cases) = replay_model("Probe", PROBE_JSON);
-        assert_eq!((functions, cases), (5, 734));
+        assert_eq!((functions, cases), (9, 6503));
     }
 
     #[test]
@@ -3934,13 +4148,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_107_function_entries_and_55719_cases() {
+    fn oracle_files_contain_all_111_function_entries_and_61488_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
-            ("Probe", PROBE_JSON, 5, 734),
+            ("Probe", PROBE_JSON, 9, 6503),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 10, 713),
@@ -3970,7 +4184,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 107);
-        assert_eq!(total_cases, 55719);
+        assert_eq!(total_functions, 111);
+        assert_eq!(total_cases, 61488);
     }
 }
