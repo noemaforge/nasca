@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, Constraint, and GapSummary. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, Constraint, GapSummary, and Security. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -66,6 +66,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to (issue #190) — mirrors `src/core/schema_inline.rs`. |
 | `NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails (issues #159, #164) — mirrors `src/core/constraint.rs`. |
 | `NascaProofs/GapSummary.lean` | The short completeness summary of `assemble` and `verify`, and the emitted pointer of a completeness row (issues #158, #163) — mirrors `src/core/gap_summary.rs`. |
+| `NascaProofs/Security.lean` | Which elements look sensitive, and what overrides do (issue #145) — mirrors `src/core/security.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -88,7 +89,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(560 in total), including all supporting lemmas, and
+(594 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -327,6 +328,27 @@ refusal.
 | `combinedExit_eq_zero_iff` | Neither the lock's failure nor the command's own is hidden. |
 | `drifts_eq_nil_iff` | Used above; audited. |
 
+### `Security.lean` (`src/core/security.rs`)
+
+The review is a guess from names and formats, and it is advisory. These theorems
+say that it is consistent and complete about what it found, not that it is right.
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `words_flatten` / `words_nonempty` | Splitting a name into words neither loses nor adds a letter or digit. |
+| `run_in_name` / `run_is_found` / `no_run_without_name` | The matches of a rule's name are exactly the whole words next to each other that spell it. A match may begin in the parent's name, as in `card.number`, but ends in the element's own. |
+| `nameless_by_format` | An array item, which has no name, is judged by its format only. |
+| `glued_in_name` | A stem, as in `accesstoken`, matches only at the end of a longer word. |
+| `classify_from_rule` / `unclassified_iff` | A classification comes from a rule of the dictionary and is the surest there is. An element is unclassified only when no rule has a candidate. |
+| `format_is_enough` / `flag_needs_always` | An exception to a name does not touch the format. A boolean is classified only by a rule for which a yes or no tells enough, as for health. |
+| `classification_deterministic` | Only the words, the type and the format count, not where the element stands or what cites it. |
+| `override_dominates` / `override_applies_iff` | An override that selects an element decides, whatever the dictionary says. |
+| `pointer_override_first` / `no_override_no_change` | One for the element wins over one for its name. Without one the dictionary decides. |
+| `no_finding_without_element` | A finding has the pointer, the citation and the verdict of an element of the contract. The verdict names the override that was applied. |
+| `sensitive_is_reported` / `dismissal_is_reported` / `unused_iff` | Nothing is dropped silently: a sensitive element without a citation, a dismissed element and an override that applied to no element are all listed. |
+| `dictionary_well_formed` / `benign_names` / `sensitive_names` | The shipped dictionary is usable, and gives the expected answer for a list of names. |
+| Supporting lemmas (`flush_flatten`, `flush_nonempty`, `splitFrom_flatten`, `splitFrom_nonempty`, `afterRun_spells`, `afterRun_complete`, `suffixes_complete`, `mem_suffixes`, `surest_mem`, `surest_max`, `surest_none_iff`) | Used above; all are audited. |
+
 ### `BundleTrust.lean` (`src/core/bundle_trust.rs`)
 
 Whether a signature is valid is a parameter of the model. ed25519 and SHA-256 are
@@ -459,7 +481,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, and `GapSummary` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, `GapSummary`, and `Security` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

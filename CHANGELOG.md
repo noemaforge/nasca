@@ -104,6 +104,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that cite the newer commit, and what each `reason` means in that direction
   (issue #178).
 
+- `nasca review-security` names the parameters, headers and fields that look like
+  they carry secrets, personal, financial or health data (issue #145). Every finding
+  has a pointer, a confidence and the rule that matched, and a citation unless it is
+  listed as uncited. `security-overrides.toml` corrects findings and adds rules, and
+  the report says where an override was applied. Output is text, JSON or SARIF. The
+  review is advisory: it changes no contract, evidence or fingerprint, and gates
+  nothing. The rules are modelled and proved in `formal/NascaProofs/Security.lean`.
+
 ### Fixed
 
 - `nasca citations --claims --changed A..B` no longer counts a claim as

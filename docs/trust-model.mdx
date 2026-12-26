@@ -389,6 +389,7 @@ proof about finite decision logic, not about the whole binary.
 | [`SchemaInline.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean) | A port may write out a schema that the original refers to. The gate finds no schema difference only when both say the same at every place an operation uses one. | [`pass_means_same_shape`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean), [`unexplained_schema_is_reported`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean) |
 | [`Constraint.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean) | An allowed value is shown by a literal or by an enum member that has no other value, and a bound by its number where the label can mean that bound. If the citation of one value fails, the whole `enum` is dropped, so the contract never refuses what the draft allows. | [`text_anchors_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean), [`bound_anchors_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean), [`dropping_widens`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean) |
 | [`GapSummary.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/GapSummary.lean) | The short completeness summary lists every capability with an unknown element, and its numbers add up to those of the full report. | [`summary_gap_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/GapSummary.lean), [`parts_add_up`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/GapSummary.lean), [`gaps_add_up`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/GapSummary.lean) |
+| [`Security.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean) | The advisory security review is consistent, which does not make it right: the same name, type and format always get the same answer, a person's override always wins, and a finding always names a cited element. | [`classification_deterministic`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean), [`override_dominates`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean), [`no_finding_without_element`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean) |
 
 The Rust mirrors are covered by matching unit tests - for example
 [`merge_is_order_independent_for_parallel_assembly`](https://github.com/noemaforge/nasca/blob/main/src/core/evidence.rs#L302),
@@ -397,12 +398,12 @@ The Rust mirrors are covered by matching unit tests - for example
 [`resolved_refs_closed_no_dangling_pointers`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L896),
 and
 [`trust_isolation_gate_always_pending_and_evidence_never_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/discovery.rs#L887)
-- and by the committed differential oracle: 21 models, 115 function entries and
-62,967 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
+- and by the committed differential oracle: 22 models, 122 function entries and
+71,095 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
 formal_oracle`
-([`oracle_files_contain_all_115_function_entries_and_62967_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L4327)).
+([`oracle_files_contain_all_122_function_entries_and_71095_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L4639)).
 `check-model-drift.py` additionally fingerprints the modelled Rust, and the
-axiom audit covers all 560 public theorems with only Lean's standard axioms.
+axiom audit covers all 594 public theorems with only Lean's standard axioms.
 
 **What Lean does not prove** is everything outside those finite rules: HTTP
 execution, URL joining, framework and source parsing, citation mechanics

@@ -707,6 +707,95 @@ line, an `enum` shows at most 24 values and counts the rest.
 - The same contract and budget give identical bytes. `--out` and `--sign-key` are
   for bundles only, and `--budget` for this view only; mixing them exits 2.
 
+### `nasca review-security [--spec PATH [--evidence PATH]] [--overrides PATH] [--out PATH] [--sarif [PATH]]`
+
+Name the parameters, headers and fields that look like they carry secrets,
+personal, financial or health data (issue #145).
+
+```bash
+nasca review-security
+nasca review-security --spec openapi.yaml --sarif security.sarif
+```
+
+```text
+2 of 14 element(s) look sensitive (0 without a citation)
+  high   pii       /components/schemas/User/properties/email  src/models.py:12-12  (rule email, by name)
+  high   secret    /components/schemas/User/properties/password_hash  src/models.py:14-14  (rule password, by name)
+Advisory: these are guesses from names and formats (dictionary 1.0), not facts about the contract.
+```
+
+**The review is advisory.** A finding is a guess about a cited element, from its
+name or its `format`. The review can miss a sensitive field and can name a
+harmless one. That is why a classification is never written to `openapi.yaml` or
+`evidence.json`, is not part of the fingerprint, and gates nothing: `assemble`,
+`verify` and the port gate do not read it, and the command exits `0` whatever it
+finds. It fails only when it cannot make the report, for example because the
+overrides file is not valid.
+
+- Without `--spec`, the contract comes from the workspace and its citations are
+  re-verified, as in `nasca export`. With `--spec`, the contract and its evidence
+  must agree, but citations are not checked against source.
+- The rules are data:
+  [`schemas/security-dictionary-v1.json`](https://github.com/noemaforge/nasca/blob/main/schemas/security-dictionary-v1.json).
+  `accessToken`, `access_token` and `ACCESS-TOKEN` are the same name. A name may
+  begin in the parent, so `card.number` is a card number.
+- A rule matches less surely before another word (`password_note` is `medium`), and
+  not at all when the last word says that the field is about something else, such as
+  `token_count` or `password_policy`. Booleans are not secrets. For health and
+  demographic data the type or a yes or no is already sensitive, so
+  `diagnosis_type` and `has_disability` are findings.
+- Pagination names such as `next_page_token` and `next_token` are not findings, also
+  at the end of a longer word. If yours holds a secret, add an override.
+- A schema that always has fields is not judged by its own name but by its fields and
+  by what refers to it. Any other schema is judged by its name, and so is every field
+  that refers to it: `current: {$ref: Password}` is a password, and the report names
+  the `schema`.
+- When a field that is an object or an array is sensitive, take everything inside it
+  as sensitive. Callbacks and webhooks are not read, and of a reference to another
+  file only the name is.
+- A sensitive element without a citation is listed apart (`uncited` in `--json`).
+- `--out PATH` also writes the JSON report to a file. Relative `--out`, `--sarif` and
+  `--overrides` paths resolve under `--repo`. In SARIF a finding is a `warning`, or
+  a `note` when its confidence is `low`, never an `error`.
+
+#### Overrides
+
+Put your own decisions in `security-overrides.toml` in the repository root, or name
+another file with `--overrides`. An override always wins over the dictionary.
+
+```toml
+# A name, however it is spelled, or one element by its pointer.
+[[override]]
+name = "counter_token"
+sensitive = false
+reason = "counts turnstiles"
+
+[[override]]
+pointer = "/components/schemas/User/properties/handle"
+sensitive = true
+category = "pii"        # secret, financial, health or pii
+confidence = "medium"   # low, medium or high
+reason = "often a real name"
+
+# A rule of your own.
+[[rule]]
+id = "badge-number"
+category = "pii"
+confidence = "high"
+names = ["badge_number"]
+```
+
+An override for a pointer goes before one for a name. One for the name of a schema also
+applies to the fields that refer to it, but does not clear a field whose own name or
+`format` looks sensitive. `reason` is required, and the
+report gives it with every element that the override changed. Elements that an
+override made not sensitive are listed as `dismissed`, and overrides that applied to
+nothing as `unused_overrides`, so a stale file shows. A rule can also have `stems`
+(names that count at the end of a longer word), `except` (names it is not about),
+`formats` (values of `format`) and `always` (booleans and names such as
+`badge_number_type` count too). An unknown key, two overrides for one name, or a rule
+id that exists already is an error.
+
 ### `nasca port brief [--operation SELECTOR]... [--probe-steps] --out DIR [--sign-key PATH]`
 
 Generate a deterministic, self-contained porting bundle from the current
@@ -3686,6 +3775,7 @@ baseline as it was before the run: the baseline is written after the export.
 | `verify --spec ... --sarif` | `nasca/stale/*` for each standalone stale claim, `nasca/stale/observed-reset`, `nasca/standalone/{missing-evidence,orphan-evidence,evidence-error,provenance-mismatch}` |
 | `check --sarif` | `nasca/hygiene/*` |
 | `policy check --sarif` | `nasca/policy/*` |
+| `review-security --sarif` | `nasca/security/{secret,financial,health,pii}`, advisory: warnings and notes only |
 | `changes --profile port --sarif` | `nasca/port/{drift,added,missing,evidence-missing,fingerprint-skew,out-of-scope}`, one result per unpaged port record; locations point to the port spec and messages retain original citations |
 
 The document is:
