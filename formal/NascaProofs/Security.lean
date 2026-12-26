@@ -27,7 +27,11 @@ report. Rust owes the model these things:
   the property around it, or its component schema and each property that refers to
   that schema, directly or as its items. All of them are tried.
 * `kind` is `flag` for a boolean and `number` for an integer or a number, with
-  or without null. A reference is followed first, also for `format`.
+  or without null. A reference is followed first, also for `format`. What may be
+  something else, or does not say what it is, is `text`.
+* An element can be read in several ways: by its own name, by that of a schema
+  without members that it refers to, and in each media type. The surest counts,
+  but an override for the element's own name goes first.
 * An array item has no name. Whoever hides values has to hide everything inside a
   sensitive object or array: its members may not be sensitive by themselves.
 * Rules of a person come after those of the dictionary, so that of two equally

@@ -345,6 +345,11 @@ fn invalid_overrides_are_refused() {
             "two overrides",
         ),
         (entry(&format!("name = \"a\"\nnmae = \"b\"\n{no}")), "nmae"),
+        (
+            entry(&format!("pointer = \"#/components\"\n{no}")),
+            "does not start with `/`",
+        ),
+        (rule("id = \"mine\"\nformats = [\"\"]"), "an empty format"),
         (rule("id = \"token\"\nnames = [\"a\"]"), "already a rule"),
         (rule("id = \"My rule\"\nnames = [\"a\"]"), "the rule id"),
         (rule("id = \"mine\""), "no names, stems or formats"),

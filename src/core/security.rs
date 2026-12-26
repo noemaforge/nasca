@@ -169,7 +169,7 @@ pub struct Dictionary {
 }
 
 /// The type of an element, as far as it matters here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Anything but the others.
     Text,
@@ -324,7 +324,9 @@ fn readings<C>(dict: &Dictionary, element: &Element<C>) -> Vec<(Vec<String>, usi
         if let Some(last) = one.last_mut() {
             *last = singular(last);
         }
-        owners.push(one);
+        if one != *owner {
+            owners.push(one);
+        }
     }
     if owners.is_empty() {
         owners.push(Vec::new());
@@ -433,10 +435,10 @@ pub fn spelling(name: &str) -> String {
 }
 
 impl Selector {
-    fn selects<C>(&self, element: &Element<C>) -> bool {
+    fn selects(&self, pointer: &str, name: &[String]) -> bool {
         match self {
-            Self::Pointer(pointer) => *pointer == element.pointer,
-            Self::Name(name) => !element.name.is_empty() && element.name.concat() == spelling(name),
+            Self::Pointer(own) => own == pointer,
+            Self::Name(own) => !name.is_empty() && name.concat() == spelling(own),
         }
     }
 }
@@ -465,13 +467,19 @@ pub struct Override {
     pub decision: Decision,
 }
 
-/// The override that applies: one for the element itself before one for its
-/// name, and the first of several.
-fn override_for<'a, C>(overrides: &'a [Override], element: &Element<C>) -> Option<&'a Override> {
+/// The override that applies to the element at `pointer` with these words as its
+/// name: one for the element itself before one for its name, and the first of
+/// several.
+#[must_use]
+pub fn override_for<'a>(
+    overrides: &'a [Override],
+    pointer: &str,
+    name: &[String],
+) -> Option<&'a Override> {
     let find = |by_pointer: bool| {
         overrides.iter().find(|entry| {
             matches!(entry.selector, Selector::Pointer(_)) == by_pointer
-                && entry.selector.selects(element)
+                && entry.selector.selects(pointer, name)
         })
     };
     find(true).or_else(|| find(false))
@@ -492,7 +500,7 @@ pub struct Verdict {
 #[must_use]
 pub fn judge<C>(dict: &Dictionary, overrides: &[Override], element: &Element<C>) -> Verdict {
     let dictionary = classify(dict, element);
-    let applied = override_for(overrides, element).cloned();
+    let applied = override_for(overrides, &element.pointer, &element.name).cloned();
     let outcome = match &applied {
         Some(entry) => match entry.decision {
             Decision::NotSensitive => None,
