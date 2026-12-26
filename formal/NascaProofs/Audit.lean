@@ -246,6 +246,10 @@ import NascaProofs.GapSummary
 #print axioms Nasca.ClaimScan.summarize_foldl_unchanged_zero
 #print axioms Nasca.ClaimScan.summarize_foldl_checked
 #print axioms Nasca.ClaimScan.firstSymbolHit_mem
+#print axioms Nasca.ClaimScan.skipCounts_cons
+#print axioms Nasca.ClaimScan.skipCounts_total_zero
+#print axioms Nasca.ClaimScan.symbolSkips_total_zero
+#print axioms Nasca.ClaimScan.skips_counted_once
 #print axioms Nasca.ClaimScan.summary_conservation
 #print axioms Nasca.ClaimScan.filtered_never_unchanged
 #print axioms Nasca.ClaimScan.unchanged_means_considered
@@ -262,8 +266,10 @@ import NascaProofs.GapSummary
 #print axioms Nasca.ClaimScan.read_iff
 #print axioms Nasca.ClaimScan.raising_limit_keeps_reads
 #print axioms Nasca.ClaimScan.no_hit_means_not_in_read_files
-#print axioms Nasca.ClaimScan.absent_means_searched_everywhere
+#print axioms Nasca.ClaimScan.absent_iff_searched_everywhere
 #print axioms Nasca.ClaimScan.incomplete_iff
+#print axioms Nasca.ClaimScan.incomplete_counts_something
+#print axioms Nasca.ClaimScan.cited_files_do_not_count
 #print axioms Nasca.ClaimScan.oversized_only_occurrence_is_incomplete
 #print axioms Nasca.ClaimScan.complete_snippet_search_finds_all
 #print axioms Nasca.ClaimScan.snippet_hits_are_real

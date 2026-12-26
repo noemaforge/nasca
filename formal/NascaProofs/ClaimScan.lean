@@ -38,22 +38,30 @@ commands:
   `rev` is comparable with base `A`, where its lines are at `A`
   (`locateAtBase`, from the file's line count at `A`), and whether a change
   overlaps it directly or only within `--context`.
-* A scanned file is its extension (`Option String`: Rust's
-  `Path::extension`, ASCII-lowercased by Rust, `none` for no extension or a
-  dotfile), an opaque path id, its size in bytes, whether it has a NUL byte,
-  and whether the symbol is in its code text (Rust's language-aware identifier
-  check). That last fact is about the file, not about what the scan saw: it is
-  what the scan would find if it read the file. The cited files' extensions
-  are supplied the same way.
+* A scanned file is a regular file of the commit: its extension
+  (`Option String`: Rust's `Path::extension`, ASCII-lowercased by Rust, `none`
+  for no extension or a dotfile), an opaque path id, its size in bytes,
+  whether it has a NUL byte, and whether the symbol is in its code text (Rust's
+  language-aware identifier check). That last fact is about the file, not about
+  what the scan saw: it is what the scan would find if it read the file.
+* A cited file is its path id and its extension. Cited files were read in full
+  before the scan, whatever their size, so the scan leaves them out.
+* Whether a file is skipped depends on its size, its bytes and the limit only.
+  Rust keeps a cache of files it has read; a file must not escape the rule
+  because another claim happened to put it in that cache.
 
 ## Boundary
 
-Not modelled: lower-casing extensions, diff parsing, hunk overlap arithmetic, revision resolution,
-lexing comments and strings, matching a snippet, counting lines, reading
-blobs, scan order (git's tree order), paging, or JSON rendering. With `--from`,
-a snippet found in the file git says the cited one became is not searched for
-in the other files; `snippetSearch` is the search that runs otherwise. Rust computes the facts; this file proves the
-accounting and the eligibility rule once they are supplied.
+Not modelled: lower-casing extensions, diff parsing, hunk overlap arithmetic,
+revision resolution, lexing comments and strings, matching a snippet, counting
+lines, reading blobs, listing regular files, scan order (git's tree order),
+paging, `--relocation-limit`, or JSON rendering. That includes returning
+`notFound` claims in `results` with the reason from `locateAtBase`, and the
+report's list of skipped files, which is the union over all searches with each
+path once. With `--from`, a snippet found in the file git says the cited one
+became is not searched for in the other files; `snippetSearch` is the search
+that runs otherwise. Rust computes the facts; this file proves the accounting
+and the eligibility rule once they are supplied.
 -/
 
 namespace Nasca.ClaimScan
@@ -198,36 +206,67 @@ structure ScanEntry where
   symbolInCode : Bool
   deriving DecidableEq, Repr
 
+/-- A file that a claim about the symbol cites. -/
+structure CitedFile where
+  path : Nat
+  extension : Option String
+  deriving DecidableEq, Repr
+
+/-- Whether the scan looks for the symbol in this entry: it is not a cited
+file, and its extension is eligible. -/
+def mayHit (cited : List CitedFile) (entry : ScanEntry) : Bool :=
+  !(cited.map (·.path)).contains entry.path &&
+    symbolScanEligible entry.extension (cited.map (·.extension))
+
 /-- Whether the scan skips this entry, and why. -/
 def ScanEntry.skip (limit : Nat) (entry : ScanEntry) : Option SkipReason :=
   scanSkip limit entry.size entry.hasNul
 
 /-- The first eligible file that is read and whose code contains the symbol:
 the `elsewhere_in_repo` location, or `none`. -/
-def firstSymbolHit (limit : Nat) (cited : List (Option String)) : List ScanEntry → Option Nat
+def firstSymbolHit (limit : Nat) (cited : List CitedFile) : List ScanEntry → Option Nat
   | [] => none
   | entry :: rest =>
-    if symbolScanEligible entry.extension cited && (entry.skip limit).isNone &&
-        entry.symbolInCode then some entry.path
+    if mayHit cited entry && (entry.skip limit).isNone && entry.symbolInCode then
+      some entry.path
     else firstSymbolHit limit cited rest
+
+/-- How many files a search skipped, by reason. -/
+structure SkipCounts where
+  tooLarge : Nat
+  binary : Nat
+  deriving DecidableEq, Repr
+
+/-- Count the skipped files among those a search wanted to read. Each file has
+one reason, so it is counted once. -/
+def skipCounts (skips : List (Option SkipReason)) : SkipCounts :=
+  { tooLarge := skips.count (some .tooLarge), binary := skips.count (some .binary) }
+
+/-- All skipped files. -/
+def SkipCounts.total (counts : SkipCounts) : Nat := counts.tooLarge + counts.binary
 
 /-- What a repository-wide search says about one symbol. -/
 inductive SearchAnswer
   | found (path : Nat)
   | absent
-  | incomplete
+  | incomplete (skipped : SkipCounts)
   deriving DecidableEq, Repr
 
+/-- The files skipped in the search for one symbol: only files it would have
+looked in. -/
+def symbolSkips (limit : Nat) (cited : List CitedFile) (entries : List ScanEntry) : SkipCounts :=
+  skipCounts ((entries.filter (mayHit cited)).map (·.skip limit))
+
 /-- The answer for one symbol: where it is, or `absent` when every eligible
-file was read, or `incomplete` when an eligible file was skipped. -/
-def symbolAnswer (limit : Nat) (cited : List (Option String)) (entries : List ScanEntry) :
+file was read, or `incomplete` with the counts when an eligible file was
+skipped. -/
+def symbolAnswer (limit : Nat) (cited : List CitedFile) (entries : List ScanEntry) :
     SearchAnswer :=
   match firstSymbolHit limit cited entries with
   | some path => .found path
   | none =>
-    if entries.any (fun entry =>
-        symbolScanEligible entry.extension cited && (entry.skip limit).isSome) then .incomplete
-    else .absent
+    if (symbolSkips limit cited entries).total = 0 then .absent
+    else .incomplete (symbolSkips limit cited entries)
 
 /-! ## Repository-wide snippet search (`--relocate-across-files`) -/
 
@@ -240,10 +279,12 @@ structure SnippetEntry where
   hasSnippet : Bool
   deriving DecidableEq, Repr
 
-/-- The files a snippet was found in, and whether the search was incomplete. -/
+/-- The files a snippet was found in, and the files that were skipped. The
+search is incomplete when it skipped any: there may be more matches, also when
+it has some. -/
 structure SnippetSearch where
   hits : List Nat
-  incomplete : Bool
+  skipped : SkipCounts
   deriving DecidableEq, Repr
 
 /-- Search every file but the cited one (its own matches are found
@@ -252,7 +293,7 @@ def snippetSearch (limit cited : Nat) (entries : List SnippetEntry) : SnippetSea
   let others := entries.filter (fun entry => entry.path ≠ cited)
   { hits := (others.filter (fun entry =>
       (scanSkip limit entry.size entry.hasNul).isNone && entry.hasSnippet)).map (·.path)
-    incomplete := others.any (fun entry => (scanSkip limit entry.size entry.hasNul).isSome) }
+    skipped := skipCounts (others.map (fun entry => scanSkip limit entry.size entry.hasNul)) }
 
 /-! ## Supporting lemmas -/
 
@@ -287,23 +328,48 @@ theorem summarize_foldl_checked (mode : QueryMode) (claims : List ClaimFacts) (s
     rw [List.foldl_cons, ih]
     cases claimStatus mode claim <;> simp [Summary.add] <;> omega
 
-theorem firstSymbolHit_mem (limit : Nat) (cited : List (Option String)) (entries : List ScanEntry)
+theorem firstSymbolHit_mem (limit : Nat) (cited : List CitedFile) (entries : List ScanEntry)
     (path : Nat) (h : firstSymbolHit limit cited entries = some path) :
-    ∃ entry ∈ entries, entry.path = path ∧
-      symbolScanEligible entry.extension cited = true ∧ entry.skip limit = none ∧
-        entry.symbolInCode = true := by
+    ∃ entry ∈ entries, entry.path = path ∧ mayHit cited entry = true ∧
+      entry.skip limit = none ∧ entry.symbolInCode = true := by
   induction entries with
   | nil => simp [firstSymbolHit] at h
   | cons entry rest ih =>
     unfold firstSymbolHit at h
-    by_cases hit : (symbolScanEligible entry.extension cited && (entry.skip limit).isNone &&
-        entry.symbolInCode) = true
+    by_cases hit : (mayHit cited entry && (entry.skip limit).isNone && entry.symbolInCode) = true
     · simp only [hit, ite_true, Option.some.injEq] at h
       simp at hit
       exact ⟨entry, by simp, h, hit.1.1, hit.1.2, hit.2⟩
     · simp only [hit, Bool.false_eq_true, ite_false] at h
-      rcases ih h with ⟨found, hmem, hpath, helig, hcode⟩
-      exact ⟨found, by simp [hmem], hpath, helig, hcode⟩
+      rcases ih h with ⟨found, hmem, hrest⟩
+      exact ⟨found, by simp [hmem], hrest⟩
+
+theorem skipCounts_cons (skip : Option SkipReason) (rest : List (Option SkipReason)) :
+    (skipCounts (skip :: rest)).total =
+      (skipCounts rest).total + (if skip.isSome then 1 else 0) := by
+  rcases skip with _ | reason
+  · simp [skipCounts, SkipCounts.total]
+  · cases reason <;> simp [skipCounts, SkipCounts.total] <;> omega
+
+theorem skipCounts_total_zero (skips : List (Option SkipReason)) :
+    (skipCounts skips).total = 0 ↔ ∀ skip ∈ skips, skip = none := by
+  induction skips with
+  | nil => simp [skipCounts, SkipCounts.total]
+  | cons skip rest ih =>
+    rw [skipCounts_cons]
+    cases skip <;> simp [ih]
+
+theorem symbolSkips_total_zero (limit : Nat) (cited : List CitedFile)
+    (entries : List ScanEntry) :
+    (symbolSkips limit cited entries).total = 0 ↔
+      ∀ entry ∈ entries, mayHit cited entry = true → entry.skip limit = none := by
+  rw [symbolSkips, skipCounts_total_zero]
+  constructor
+  · intro h entry hmem hmay
+    exact h _ (List.mem_map.mpr ⟨entry, List.mem_filter.mpr ⟨hmem, hmay⟩, rfl⟩)
+  · intro h skip hskip
+    rcases List.mem_map.mp hskip with ⟨entry, hentry, rfl⟩
+    exact h entry (List.mem_filter.mp hentry).1 (List.mem_filter.mp hentry).2
 
 /-! ## Public theorems -/
 
@@ -406,8 +472,9 @@ theorem not_found_means_missing_at_base (mode : QueryMode) (claim : ClaimFacts)
   cases mode <;> cases passes <;> cases comparable <;> cases located <;> cases direct <;>
     cases nearby <;> simp [claimStatus] at h ⊢
 
-/-- Rust locates a claim only when it passes the filters and its revision is
-`A`: for any other claim the location does not matter. -/
+/-- A claim need only be looked up at `A` when it passes the filters and its
+revision is `A`: for any other claim the location does not change the
+status. -/
 theorem location_matters_only_when_compared (mode : QueryMode) (claim : ClaimFacts)
     (h : mode = .file ∨ claim.passesFilter = false ∨ claim.revComparable = false)
     (located : BaseLocation) :
@@ -418,14 +485,20 @@ theorem location_matters_only_when_compared (mode : QueryMode) (claim : ClaimFac
   · cases passes <;> simp [claimStatus] at h ⊢
   · cases mode <;> cases passes <;> cases comparable <;> simp [claimStatus] at h ⊢
 
-/-- Only eligible files produce `elsewhere_in_repo`: a reported hit is an
-eligible file that was read and whose code contains the symbol. -/
-theorem symbol_hit_is_eligible (limit : Nat) (cited : List (Option String)) (entries : List ScanEntry)
-    (path : Nat) (h : firstSymbolHit limit cited entries = some path) :
-    ∃ entry ∈ entries, entry.path = path ∧
-      symbolScanEligible entry.extension cited = true ∧ entry.skip limit = none ∧
-        entry.symbolInCode = true :=
-  firstSymbolHit_mem limit cited entries path h
+/-- Only eligible files produce `elsewhere_in_repo`: a reported hit is a file
+that no claim about the symbol cites, that is eligible, that was read and whose
+code contains the symbol. -/
+theorem symbol_hit_is_eligible (limit : Nat) (cited : List CitedFile)
+    (entries : List ScanEntry) (path : Nat)
+    (h : firstSymbolHit limit cited entries = some path) :
+    path ∉ cited.map (·.path) ∧
+      ∃ entry ∈ entries, entry.path = path ∧
+        symbolScanEligible entry.extension (cited.map (·.extension)) = true ∧
+        entry.skip limit = none ∧ entry.symbolInCode = true := by
+  rcases firstSymbolHit_mem limit cited entries path h with ⟨entry, hmem, rfl, hmay, hread, hcode⟩
+  simp only [mayHit, Bool.and_eq_true, Bool.not_eq_true', List.contains_eq_mem,
+    decide_eq_false_iff_not] at hmay
+  exact ⟨hmay.1, entry, hmem, rfl, hmay.2, hread, hcode⟩
 
 /-- A file is read exactly when it is within the size limit (or there is
 none) and has no NUL byte. -/
@@ -444,10 +517,17 @@ theorem raising_limit_keeps_reads (small large size : Nat) (hasNul : Bool)
   refine ⟨?_, h.2⟩
   omega
 
-/-- No hit means that no eligible file that was read has the symbol. -/
-theorem no_hit_means_not_in_read_files (limit : Nat) (cited : List (Option String))
+/-- Every skipped file is counted, once, under one reason. -/
+theorem skips_counted_once (skips : List (Option SkipReason)) :
+    (skipCounts skips).total = skips.countP (·.isSome) := by
+  induction skips with
+  | nil => simp [skipCounts, SkipCounts.total]
+  | cons skip rest ih => rw [skipCounts_cons, List.countP_cons, ih]
+
+/-- No hit means that no file that was looked in has the symbol. -/
+theorem no_hit_means_not_in_read_files (limit : Nat) (cited : List CitedFile)
     (entries : List ScanEntry) (h : firstSymbolHit limit cited entries = none) :
-    ∀ entry ∈ entries, symbolScanEligible entry.extension cited = true →
+    ∀ entry ∈ entries, mayHit cited entry = true →
       entry.skip limit = none → entry.symbolInCode = false := by
   induction entries with
   | nil => simp
@@ -463,58 +543,136 @@ theorem no_hit_means_not_in_read_files (limit : Nat) (cited : List (Option Strin
         | true => exact absurd (by simp [helig, hread, hc]) hno
       · exact ih h e hmem helig hread
 
-/-- Issue #177: `absent` is a statement about every eligible file, not only
-the ones that were read: all were read and none has the symbol. -/
-theorem absent_means_searched_everywhere (limit : Nat) (cited : List (Option String))
-    (entries : List ScanEntry) (h : symbolAnswer limit cited entries = .absent) :
-    ∀ entry ∈ entries, symbolScanEligible entry.extension cited = true →
-      entry.skip limit = none ∧ entry.symbolInCode = false := by
+/-- Issue #177: `absent` is a statement about every file the symbol could be
+reported in, not only the ones that were read: all were read and none has it.
+Conversely, that is all it takes. -/
+theorem absent_iff_searched_everywhere (limit : Nat) (cited : List CitedFile)
+    (entries : List ScanEntry) :
+    symbolAnswer limit cited entries = .absent ↔
+      ∀ entry ∈ entries, mayHit cited entry = true →
+        entry.skip limit = none ∧ entry.symbolInCode = false := by
+  have hzero := symbolSkips_total_zero limit cited entries
+  constructor
+  · intro h
+    unfold symbolAnswer at h
+    split at h
+    · simp at h
+    · rename_i hnone
+      split at h
+      · rename_i htotal
+        intro entry hmem hmay
+        have hread := hzero.mp htotal entry hmem hmay
+        exact ⟨hread, no_hit_means_not_in_read_files limit cited entries hnone entry hmem hmay
+          hread⟩
+      · simp at h
+  · intro h
+    have hnone : firstSymbolHit limit cited entries = none := by
+      cases hhit : firstSymbolHit limit cited entries with
+      | none => rfl
+      | some path =>
+        rcases firstSymbolHit_mem limit cited entries path hhit with
+          ⟨entry, hmem, _, hmay, _, hcode⟩
+        simp [(h entry hmem hmay).2] at hcode
+    simp [symbolAnswer, hnone, hzero.mpr (fun entry hmem hmay => (h entry hmem hmay).1)]
+
+/-- `incomplete` has a cause: nothing was found, and a file the search would
+have looked in was skipped. A cited file, prose or a file without an extension
+never causes it. -/
+theorem incomplete_iff (limit : Nat) (cited : List CitedFile) (entries : List ScanEntry) :
+    (∃ skipped, symbolAnswer limit cited entries = .incomplete skipped) ↔
+      firstSymbolHit limit cited entries = none ∧
+        ∃ entry ∈ entries, mayHit cited entry = true ∧ entry.skip limit ≠ none := by
+  have hzero := symbolSkips_total_zero limit cited entries
+  unfold symbolAnswer
+  cases firstSymbolHit limit cited entries with
+  | some path => simp
+  | none =>
+    by_cases h : (symbolSkips limit cited entries).total = 0
+    · simp only [h, ite_true]
+      have := hzero.mp h
+      constructor
+      · simp
+      · rintro ⟨_, entry, hmem, hmay, hskip⟩
+        exact absurd (this entry hmem hmay) hskip
+    · simp only [h, ite_false]
+      refine ⟨fun _ => ⟨trivial, ?_⟩, fun _ => ⟨_, rfl⟩⟩
+      apply Classical.byContradiction
+      intro hnot
+      apply h
+      apply hzero.mpr
+      intro entry hmem hmay
+      apply Classical.byContradiction
+      intro hskip
+      exact hnot ⟨entry, hmem, hmay, hskip⟩
+
+/-- The counts that come with `incomplete` are never both zero. -/
+theorem incomplete_counts_something (limit : Nat) (cited : List CitedFile)
+    (entries : List ScanEntry) (skipped : SkipCounts)
+    (h : symbolAnswer limit cited entries = .incomplete skipped) :
+    skipped = symbolSkips limit cited entries ∧ skipped.total ≠ 0 := by
   unfold symbolAnswer at h
   split at h
   · simp at h
-  · rename_i hnone
-    split at h
+  · split at h
     · simp at h
-    · rename_i hskips
-      intro entry hmem helig
-      have hread : entry.skip limit = none := by
-        cases hs : entry.skip limit with
-        | none => rfl
-        | some reason =>
-          exact absurd (List.any_eq_true.mpr ⟨entry, hmem, by simp [helig, hs]⟩) hskips
-      exact ⟨hread, no_hit_means_not_in_read_files limit cited entries hnone entry hmem helig hread⟩
+    · rename_i hne
+      injection h with h
+      subst h
+      exact ⟨rfl, hne⟩
 
-/-- `incomplete` has a cause: nothing was found, and an eligible file was
-skipped. A file that is not eligible (prose, no extension) never causes it. -/
-theorem incomplete_iff (limit : Nat) (cited : List (Option String)) (entries : List ScanEntry) :
-    symbolAnswer limit cited entries = .incomplete ↔
-      firstSymbolHit limit cited entries = none ∧
-        ∃ entry ∈ entries, symbolScanEligible entry.extension cited = true ∧
-          entry.skip limit ≠ none := by
+/-- Cited files were already read in full, so a large or binary cited file
+does not make the search incomplete: whatever else is true of the entries that
+are cited, the answer is the same without them. -/
+theorem cited_files_do_not_count (limit : Nat) (cited : List CitedFile)
+    (entries : List ScanEntry) :
+    symbolAnswer limit cited entries =
+      symbolAnswer limit cited
+        (entries.filter (fun entry => !(cited.map (·.path)).contains entry.path)) := by
+  have hhit : firstSymbolHit limit cited entries = firstSymbolHit limit cited
+      (entries.filter (fun entry => !(cited.map (·.path)).contains entry.path)) := by
+    induction entries with
+    | nil => rfl
+    | cons entry rest ih =>
+      cases hcited : (cited.map (·.path)).contains entry.path with
+      | true =>
+        have hmay : mayHit cited entry = false := by simp only [mayHit, hcited]; rfl
+        rw [List.filter_cons_of_neg (by simp only [hcited]; decide), firstSymbolHit, ih]
+        simp [hmay]
+      | false =>
+        rw [List.filter_cons_of_pos (by simp only [hcited]; rfl)]
+        simp only [firstSymbolHit, ih]
+  have hskips : symbolSkips limit cited entries = symbolSkips limit cited
+      (entries.filter (fun entry => !(cited.map (·.path)).contains entry.path)) := by
+    unfold symbolSkips
+    rw [List.filter_filter]
+    congr 2
+    apply List.filter_congr
+    intro entry _
+    unfold mayHit
+    cases (cited.map (·.path)).contains entry.path <;> simp
   unfold symbolAnswer
-  cases hhit : firstSymbolHit limit cited entries with
-  | some path => simp
-  | none => simp [List.any_eq_true, Option.isSome_iff_ne_none]
+  rw [← hhit, ← hskips]
 
-/-- A symbol that exists only in a file above the limit was `absent` before;
-now the search says it is incomplete. -/
+/-- Example: a Rust file above the limit is the only one with the symbol. The
+answer was `absent` before; now it says that one file was too large. -/
 theorem oversized_only_occurrence_is_incomplete (limit size : Nat) (hlimit : limit ≠ 0)
     (hsize : size > limit) :
-    symbolAnswer limit [some "rs"]
+    symbolAnswer limit [{ path := 0, extension := some "rs" }]
         [{ path := 1, extension := some "rs", size := size, symbolInCode := true }] =
-      .incomplete := by
-  simp [symbolAnswer, firstSymbolHit, symbolScanEligible, ScanEntry.skip, scanSkip, hlimit, hsize]
+      .incomplete { tooLarge := 1, binary := 0 } := by
+  simp [symbolAnswer, symbolSkips, skipCounts, SkipCounts.total, firstSymbolHit, mayHit,
+    symbolScanEligible, ScanEntry.skip, scanSkip, hlimit, hsize]
 
-/-- A snippet search that is not incomplete found every other file with the
+/-- A snippet search that skipped nothing found every other file with the
 snippet, so an empty list means that there is none. -/
 theorem complete_snippet_search_finds_all (limit cited : Nat) (entries : List SnippetEntry)
-    (h : (snippetSearch limit cited entries).incomplete = false) :
+    (h : (snippetSearch limit cited entries).skipped.total = 0) :
     ∀ entry ∈ entries, entry.path ≠ cited → entry.hasSnippet = true →
       entry.path ∈ (snippetSearch limit cited entries).hits := by
   intro entry hmem hother hsnippet
   have hread : scanSkip limit entry.size entry.hasNul = none := by
-    simp only [snippetSearch, List.any_eq_false] at h
-    simpa using h entry (List.mem_filter.mpr ⟨hmem, by simpa using hother⟩)
+    simp only [snippetSearch, skipCounts_total_zero, List.mem_map, List.mem_filter] at h
+    exact h _ ⟨entry, ⟨hmem, by simpa using hother⟩, rfl⟩
   simp only [snippetSearch, List.mem_map, List.mem_filter]
   exact ⟨entry, ⟨⟨hmem, by simpa using hother⟩, by simp [hread, hsnippet]⟩, rfl⟩
 
@@ -528,19 +686,23 @@ theorem snippet_hits_are_real (limit cited path : Nat) (entries : List SnippetEn
   simp at hother hhit
   exact ⟨entry, hmem, rfl, hother, hhit.2, hhit.1⟩
 
-/-- An ineligible file never produces a hit: removing every ineligible file
-from the scan changes nothing. -/
-theorem ineligible_never_hits (limit : Nat) (cited : List (Option String)) (entries : List ScanEntry) :
-    firstSymbolHit limit cited entries =
-      firstSymbolHit limit cited
-        (entries.filter (fun entry => symbolScanEligible entry.extension cited)) := by
-  induction entries with
-  | nil => rfl
-  | cons entry rest ih =>
-    by_cases helig : symbolScanEligible entry.extension cited = true
-    · simp [List.filter, helig, firstSymbolHit, ih]
-    · have hfalse : symbolScanEligible entry.extension cited = false := by simpa using helig
-      simp [List.filter, hfalse, firstSymbolHit, ih]
+/-- A file the symbol cannot be reported in never affects the answer: removing
+every such file from the scan changes nothing, neither the hit nor the
+counts. -/
+theorem ineligible_never_hits (limit : Nat) (cited : List CitedFile) (entries : List ScanEntry) :
+    symbolAnswer limit cited entries =
+      symbolAnswer limit cited (entries.filter (mayHit cited)) := by
+  have hhit : firstSymbolHit limit cited entries =
+      firstSymbolHit limit cited (entries.filter (mayHit cited)) := by
+    induction entries with
+    | nil => rfl
+    | cons entry rest ih =>
+      cases hmay : mayHit cited entry <;> simp [List.filter, hmay, firstSymbolHit, ih]
+  have hskips : symbolSkips limit cited entries =
+      symbolSkips limit cited (entries.filter (mayHit cited)) := by
+    simp [symbolSkips, List.filter_filter]
+  unfold symbolAnswer
+  rw [← hhit, ← hskips]
 
 /-- A prose, markup, data or configuration file is never eligible unless the
 claim itself cites a file of that format, and a file without an extension
@@ -592,32 +754,30 @@ theorem cited_extension_eligible (cited : List (Option String)) (e : String)
 moved to `src/B.java`. Markdown that mentions it earlier in tree order is
 skipped and the Java sibling is reported. -/
 theorem java_sibling_is_found (limit : Nat) (rest : List ScanEntry) :
-    firstSymbolHit limit [some "java"]
+    symbolAnswer limit [{ path := 0, extension := some "java" }]
         ({ path := 1, extension := some "md", symbolInCode := true } ::
           { path := 2, extension := some "java", symbolInCode := true } :: rest) =
-      some 2 := by
-  simp [firstSymbolHit, symbolScanEligible, proseOrDataExtensions, ScanEntry.skip, scanSkip]
+      .found 2 := by
+  simp [symbolAnswer, firstSymbolHit, mayHit, symbolScanEligible, proseOrDataExtensions,
+    ScanEntry.skip, scanSkip]
 
 /-- The issue's case: a scan whose only occurrence of the symbol is in a
 markdown file reports the symbol absent (for a claim that cites no markdown
-file). -/
-theorem markdown_only_occurrence_is_absent (limit : Nat) (cited : List (Option String)) (path : Nat)
-    (rest : List ScanEntry) (hcited : some "md" ∉ cited)
-    (hrest : ∀ entry ∈ rest, entry.symbolInCode = false) :
-    firstSymbolHit limit cited ({ path := path, extension := some "md", symbolInCode := true } :: rest) =
-      none := by
-  have hnone : ∀ entries : List ScanEntry,
-      (∀ entry ∈ entries, entry.symbolInCode = false) → firstSymbolHit limit cited entries = none := by
-    intro entries
-    induction entries with
-    | nil => intro _; rfl
-    | cons entry tail ih =>
-      intro hall
-      have hhead := hall entry (by simp)
-      simp [firstSymbolHit, hhead]
-      exact ih (fun e he => hall e (by simp [he]))
-  have hmd := (prose_never_eligible cited "md" (by simp [proseOrDataExtensions]) hcited).1
-  simp [firstSymbolHit, hmd]
-  exact hnone rest hrest
+file), when it read every other file it wanted to. The markdown file does not
+make the search incomplete, whatever its size. -/
+theorem markdown_only_occurrence_is_absent (limit : Nat) (cited : List CitedFile)
+    (path size : Nat) (hasNul : Bool) (rest : List ScanEntry)
+    (hcited : some "md" ∉ cited.map (·.extension))
+    (hrest : ∀ entry ∈ rest, entry.skip limit = none ∧ entry.symbolInCode = false) :
+    symbolAnswer limit cited
+        ({ path := path, extension := some "md", size := size, hasNul := hasNul,
+           symbolInCode := true } :: rest) = .absent := by
+  rw [absent_iff_searched_everywhere]
+  intro entry hmem hmay
+  rcases List.mem_cons.mp hmem with rfl | hmem
+  · have hmd := (prose_never_eligible (cited.map (·.extension)) "md"
+      (by simp [proseOrDataExtensions]) hcited).1
+    simp [mayHit, hmd] at hmay
+  · exact hrest entry hmem
 
 end Nasca.ClaimScan

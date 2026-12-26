@@ -14,7 +14,9 @@
   size limits: markdown-only
   occurrence, prose before source, a Java sibling, ineligible-only, no
   occurrence, first of several hits, a YAML sibling of a cited YAML file, and
-  occurrences only in, before or after a file that is too large or binary.
+  occurrences only in, before or after a file that is too large or binary,
+  skipped files between readable ones, both reasons at once, and scans that
+  include a cited file.
 * `snippetSearch` on scans with the cited file, readable files and skipped
   files, with and without the snippet.
 -/
@@ -48,10 +50,16 @@ def skipJson : Option SkipReason → Json
   | some .tooLarge => toJson "tooLarge"
   | some .binary => toJson "binary"
 
+def skipCountsJson (counts : SkipCounts) : Json :=
+  Json.mkObj [("tooLarge", toJson counts.tooLarge), ("binary", toJson counts.binary)]
+
 def answerJson : SearchAnswer → Json
   | .found path => Json.mkObj [("found", toJson path)]
   | .absent => toJson "absent"
-  | .incomplete => toJson "incomplete"
+  | .incomplete skipped => Json.mkObj [("incomplete", skipCountsJson skipped)]
+
+def citedFileJson (file : CitedFile) : Json :=
+  Json.mkObj [("path", toJson file.path), ("extension", optStringJson file.extension)]
 
 def factsJson (claim : ClaimFacts) : Json :=
   Json.mkObj [
@@ -98,7 +106,7 @@ def snippetEntryJson (entry : SnippetEntry) : Json :=
 def snippetSearchJson (search : SnippetSearch) : Json :=
   Json.mkObj [
     ("hits", toJson search.hits),
-    ("incomplete", toJson search.incomplete)
+    ("skipped", skipCountsJson search.skipped)
   ]
 
 def allFacts : List ClaimFacts :=
@@ -142,6 +150,14 @@ def citedSamples : List (List (Option String)) := [
   [], [some "rs"], [some "java"], [some "yaml", some "rs"], [none]
 ]
 
+/-- Cited files for the scans. Path 0 is in no sample; path 1 is in most. -/
+def citedFileSamples : List (List CitedFile) := [
+  [], [{ path := 0, extension := some "rs" }], [{ path := 1, extension := some "rs" }],
+  [{ path := 0, extension := some "java" }],
+  [{ path := 0, extension := some "yaml" }, { path := 2, extension := some "rs" }],
+  [{ path := 0, extension := none }]
+]
+
 def scanSamples : List (List ScanEntry) := [
   [],
   [{ path := 1, extension := some "md", symbolInCode := true }],
@@ -168,7 +184,18 @@ def scanSamples : List (List ScanEntry) := [
    { path := 2, extension := some "rs", size := 101, symbolInCode := false }],
   [{ path := 1, extension := some "md", size := 101, symbolInCode := true },
    { path := 2, extension := none, size := 9, hasNul := true, symbolInCode := true }],
-  [{ path := 1, extension := some "yaml", size := 101, symbolInCode := true }]
+  [{ path := 1, extension := some "yaml", size := 101, symbolInCode := true }],
+  [{ path := 1, extension := some "rs", size := 9, hasNul := true, symbolInCode := true },
+   { path := 2, extension := some "rs", size := 9, symbolInCode := true }],
+  [{ path := 1, extension := some "rs", size := 9, symbolInCode := true },
+   { path := 2, extension := some "rs", size := 9, hasNul := true, symbolInCode := true }],
+  [{ path := 1, extension := some "rs", size := 9, symbolInCode := false },
+   { path := 2, extension := some "go", size := 101, symbolInCode := false },
+   { path := 3, extension := some "rs", size := 9, symbolInCode := false }],
+  [{ path := 1, extension := some "rs", size := 101, symbolInCode := false },
+   { path := 2, extension := some "rs", size := 9, hasNul := true, symbolInCode := false },
+   { path := 3, extension := some "go", size := 101, hasNul := true, symbolInCode := true },
+   { path := 4, extension := some "rs", size := 9, symbolInCode := false }]
 ]
 
 /-- Size limits: none, one that the samples straddle, one above them all. -/
@@ -184,7 +211,13 @@ def snippetSamples : List (List SnippetEntry) := [
   [{ path := 2, size := 9, hasNul := true, hasSnippet := true }],
   [{ path := 2, size := 9, hasSnippet := true }, { path := 3, size := 101, hasSnippet := true }],
   [{ path := 2, size := 101, hasNul := true, hasSnippet := false },
-   { path := 3, size := 9, hasSnippet := false }]
+   { path := 3, size := 9, hasSnippet := false }],
+  [{ path := 2, size := 101, hasSnippet := true }, { path := 3, size := 9, hasSnippet := true }],
+  [{ path := 2, size := 9, hasNul := true, hasSnippet := true },
+   { path := 3, size := 9, hasSnippet := true }],
+  [{ path := 1, size := 101, hasSnippet := true }, { path := 2, size := 101, hasSnippet := false },
+   { path := 3, size := 9, hasNul := true, hasSnippet := false },
+   { path := 4, size := 101, hasNul := true, hasSnippet := false }]
 ]
 
 def vectors : Vectors := {
@@ -195,8 +228,8 @@ def vectors : Vectors := {
     "ClaimFacts is {\"passesFilter\": Bool, \"revComparable\": Bool, \"atBase\": BaseLocation, \"direct\": Bool, \"nearby\": Bool}; QueryMode is \"file\"|\"changed\"; ClaimStatus is \"filtered\"|\"matched\"|\"notComparable\"|\"notFound\"|\"direct\"|\"nearby\"|\"unchanged\"; BaseLocation is \"found\"|\"fileMissing\"|\"rangeInvalid\".",
     "locateAtBase input: {\"lines\": null or Nat, \"start\": Nat, \"stop\": Nat}; output: BaseLocation.",
     "claimStatus input: {\"mode\": QueryMode, \"claim\": ClaimFacts}; output: ClaimStatus. summarize input: {\"mode\": QueryMode, \"claims\": [ClaimFacts]}; output: Summary with fields checked, matched, direct, nearby, notComparable, notFound, unchanged, filtered.",
-    "Extensions are lower-case strings or null (no extension). symbolScanEligible input: {\"extension\": null or String, \"cited\": [null or String]}; output: Bool. firstSymbolHit input: {\"limit\": Nat, \"cited\": [null or String], \"entries\": [{\"path\": Nat, \"extension\": null or String, \"size\": Nat, \"hasNul\": Bool, \"symbolInCode\": Bool}]}; output: null or Nat. symbolAnswer has the same input; output: {\"found\": Nat}|\"absent\"|\"incomplete\".",
-    "scanSkip input: {\"limit\": Nat, \"size\": Nat, \"hasNul\": Bool}; output: null|\"tooLarge\"|\"binary\". A limit of 0 is no limit. snippetSearch input: {\"limit\": Nat, \"cited\": Nat, \"entries\": [{\"path\": Nat, \"size\": Nat, \"hasNul\": Bool, \"hasSnippet\": Bool}]}; output: {\"hits\": [Nat], \"incomplete\": Bool}."
+    "Extensions are lower-case strings or null (no extension). symbolScanEligible input: {\"extension\": null or String, \"cited\": [null or String]}; output: Bool. firstSymbolHit input: {\"limit\": Nat, \"cited\": [{\"path\": Nat, \"extension\": null or String}], \"entries\": [{\"path\": Nat, \"extension\": null or String, \"size\": Nat, \"hasNul\": Bool, \"symbolInCode\": Bool}]}; output: null or Nat. symbolAnswer has the same input; output: {\"found\": Nat}|\"absent\"|{\"incomplete\": SkipCounts}, where SkipCounts is {\"tooLarge\": Nat, \"binary\": Nat}.",
+    "scanSkip input: {\"limit\": Nat, \"size\": Nat, \"hasNul\": Bool}; output: null|\"tooLarge\"|\"binary\". A limit of 0 is no limit. snippetSearch input: {\"limit\": Nat, \"cited\": Nat, \"entries\": [{\"path\": Nat, \"size\": Nat, \"hasNul\": Bool, \"hasSnippet\": Bool}]}; output: {\"hits\": [Nat], \"skipped\": SkipCounts}."
   ]
   fns := [
     { lean := "locateAtBase", rust := "locate_at_base",
@@ -234,20 +267,20 @@ def vectors : Vectors := {
               ]) (skipJson (scanSkip limit size hasNul)) },
     { lean := "firstSymbolHit", rust := "first_symbol_hit",
       cases := limitSamples.flatMap fun limit =>
-        citedSamples.flatMap fun cited =>
+        citedFileSamples.flatMap fun cited =>
           scanSamples.map fun entries =>
             case (Json.mkObj [
                 ("limit", toJson limit),
-                ("cited", arr (cited.map optStringJson)),
+                ("cited", arr (cited.map citedFileJson)),
                 ("entries", arr (entries.map entryJson))
               ]) (optNatJson (firstSymbolHit limit cited entries)) },
     { lean := "symbolAnswer", rust := "symbol_answer",
       cases := limitSamples.flatMap fun limit =>
-        citedSamples.flatMap fun cited =>
+        citedFileSamples.flatMap fun cited =>
           scanSamples.map fun entries =>
             case (Json.mkObj [
                 ("limit", toJson limit),
-                ("cited", arr (cited.map optStringJson)),
+                ("cited", arr (cited.map citedFileJson)),
                 ("entries", arr (entries.map entryJson))
               ]) (answerJson (symbolAnswer limit cited entries)) },
     { lean := "snippetSearch", rust := "snippet_search",

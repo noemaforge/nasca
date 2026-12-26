@@ -226,15 +226,15 @@ refusal.
 | `filtered_never_unchanged` / `filtered_changed_claim_not_unchanged` | A claim excluded by `--file`/`--lines` is `filtered`, never `unchanged`, even when its lines changed (the old count's bug). |
 | `unchanged_means_considered` / `file_mode_no_unchanged` | `unchanged` means considered in `--changed` mode, comparable, with its lines at `A` and no overlap; a `--file` query has none. |
 | `located_iff` / `file_missing_iff` / `not_located_is_not_found` / `unchanged_lines_exist` / `not_found_means_missing_at_base` | Issue #176: a claim whose file or lines do not exist at `A` is `not_found`, with the reason `fileMissing` or `rangeInvalid`. It is never `unchanged`, and `unchanged` implies that every cited line exists at `A`. |
-| `location_matters_only_when_compared` | A claim is looked up at `A` only when it passes the filters and its revision is `A`. |
+| `location_matters_only_when_compared` | A claim need only be looked up at `A` when it passes the filters and its revision is `A`. |
 | `filtered_ignores_rev` | Review F12: a claim excluded by `--file`/`--lines` is `filtered` whether or not its `rev` resolves, so its `rev` is never resolved. |
 | `symbol_hit_is_eligible` / `ineligible_never_hits` | A repository-wide `elsewhere_in_repo` hit is always an eligible file containing the symbol; ineligible files never affect the result. |
 | `prose_never_eligible` / `prose_not_eligible` / `markdown_only_occurrence_is_absent` | Prose/data extensions (unless cited in the query) and extensionless files are never eligible: a symbol only in `README.md` prose is `absent`. |
 | `other_languages_eligible` / `java_sibling_is_found` / `cited_extension_eligible` | Review F6: any extension outside the prose/data denylist is searched (a symbol moved to a Java sibling is found), and so is the cited file's own extension. |
 | `read_iff` / `raising_limit_keeps_reads` | Issue #177: the scan reads a file exactly when it is within `--max-file-bytes` (`0` = no limit) and has no NUL byte. A higher limit never loses a file. |
-| `no_hit_means_not_in_read_files` / `absent_means_searched_everywhere` / `incomplete_iff` / `oversized_only_occurrence_is_incomplete` | `absent` means that every eligible file was read and none has the symbol. When an eligible file was skipped, the answer is "not found, and the search was incomplete". |
-| `complete_snippet_search_finds_all` / `snippet_hits_are_real` | `--relocate-across-files`: a search that is not marked incomplete lists every other file with the snippet, and every listed file has it. |
-| Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`) | Fold invariants and hit membership used above; all are audited. |
+| `no_hit_means_not_in_read_files` / `absent_iff_searched_everywhere` / `incomplete_iff` / `incomplete_counts_something` / `skips_counted_once` / `cited_files_do_not_count` / `oversized_only_occurrence_is_incomplete` | `absent` means that every eligible file was read and none has the symbol. When an eligible file was skipped, the answer is "not found, and the search was incomplete", with the number of files too large and binary. A cited file never counts: it was read in full before the scan. |
+| `complete_snippet_search_finds_all` / `snippet_hits_are_real` | `--relocate-across-files`: when the full search runs (no match in the file git says was renamed) and skips nothing, it finds every other file with the snippet, before `--relocation-limit` is applied. Every file found has the snippet. |
+| Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`, `skipCounts_cons`, `skipCounts_total_zero`, `symbolSkips_total_zero`) | Fold invariants, hit membership and skip counts used above; all are audited. |
 
 ### `Lexical.lean` (`src/core/lexical.rs`)
 
