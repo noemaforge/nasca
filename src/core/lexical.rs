@@ -1664,6 +1664,16 @@ pub struct Span {
 /// nothing. An interpolated string is one literal, its expressions included.
 #[must_use]
 pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
+    span_at(family, text, at, &mut None)
+}
+
+/// `literals` are those met on the line of the last call, for the next one.
+fn span_at<'t>(
+    family: Family,
+    text: &'t str,
+    at: usize,
+    literals: &mut Option<Literals<'t>>,
+) -> Option<Span> {
     let quote = *text.as_bytes().get(at)?;
     if !matches!(quote, b'"' | b'\'' | b'`') {
         return None;
@@ -1682,7 +1692,11 @@ pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
     let verbatim = before(1) == Some('@') || (before(1) == Some('$') && before(2) == Some('@'));
     if rules.literals && quote == b'"' {
         let prefixed = matches!(before(1), Some('r' | 'b')) && !before(2).is_some_and(is_name);
-        let mut literals = Literals::new(&text[..content_start + line.len()]);
+        let text = &text[..content_start + line.len()];
+        let literals = match literals {
+            Some(met) if met.text.len() == text.len() => met,
+            _ => literals.insert(Literals::new(text)),
+        };
         if let Some((end, false)) = literals.at(at - usize::from(prefixed)) {
             return Some(Span {
                 content_start,
@@ -1719,9 +1733,10 @@ pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
 #[must_use]
 pub fn string_spans(family: Family, text: &str) -> Vec<Span> {
     let mut spans = Vec::new();
+    let mut literals = None;
     let mut at = 0;
     while at < text.len() {
-        if let Some(span) = string_span_at(family, text, at) {
+        if let Some(span) = span_at(family, text, at, &mut literals) {
             spans.push(span);
             at = span.content_end + 1;
         } else {
@@ -1973,6 +1988,7 @@ mod tests {
             "\"${'\"'",
             "\"\"\"\"${\\",
             "r##\"r#\"",
+            "b\"\"\"#${\"",
         ] {
             let line = piece.repeat(500);
             let start = std::time::Instant::now();
