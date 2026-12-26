@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::core::bundle::member;
 use crate::io::pointer::{
     append_token, escape_token, route_pointer, schema_pointer, unescape_token,
 };
@@ -600,13 +601,11 @@ pub fn fingerprint(contract: &Value) -> FingerprintDocument {
             if let Some(reference) = raw_item.get("$ref").and_then(Value::as_str) {
                 path_item_refs.insert(path.clone(), reference.to_owned());
             }
-            let item = resolve_local_ref(contract, raw_item, 0);
-            if !item.is_object() {
-                continue;
-            }
+            let item = path_item_layers(contract, raw_item);
             for method in HTTP_METHODS {
-                if let Some(operation) = item.get(method) {
-                    operations.push(extract_operation(contract, item, method, path, operation));
+                if let Some(operation) = path_item_member(&item, method) {
+                    let shared = path_item_member(&item, "parameters");
+                    operations.push(extract_operation(contract, shared, method, path, operation));
                 }
             }
         }
@@ -639,7 +638,7 @@ pub fn fingerprint(contract: &Value) -> FingerprintDocument {
 
 fn extract_operation(
     contract: &Value,
-    path_item: &Value,
+    path_parameters: Option<&Value>,
     method: &str,
     path: &str,
     operation: &Value,
@@ -651,7 +650,7 @@ fn extract_operation(
         .map(str::to_owned);
 
     let mut parameters: BTreeMap<(String, String), ParameterFingerprint> = BTreeMap::new();
-    for source in [path_item.get("parameters"), operation.get("parameters")] {
+    for source in [path_parameters, operation.get("parameters")] {
         if let Some(array) = source.and_then(Value::as_array) {
             for parameter in array {
                 let parameter = resolve_local_ref(contract, parameter, 0);
@@ -834,10 +833,15 @@ impl<'a> SeenParts<'a> {
         self.schemas.extend(schemas.into_values().flatten());
     }
 
-    fn operation(&mut self, contract: &'a Value, item: &'a Value, operation: &'a Value) {
+    fn operation(
+        &mut self,
+        contract: &'a Value,
+        path_parameters: Option<&'a Value>,
+        operation: &'a Value,
+    ) {
         let operation = self.resolve(contract, operation);
         let mut parameters = BTreeMap::new();
-        for source in [item.get("parameters"), operation.get("parameters")] {
+        for source in [path_parameters, operation.get("parameters")] {
             for parameter in source.and_then(Value::as_array).into_iter().flatten() {
                 let parameter = self.resolve(contract, parameter);
                 let text = |key| parameter.get(key).and_then(Value::as_str).unwrap_or("");
@@ -871,22 +875,24 @@ pub(crate) fn seen_parts(contract: &Value, wanted: impl Fn(&str, &str) -> bool) 
     let mut seen = SeenParts::default();
     let paths = contract.get("paths").and_then(Value::as_object);
     for (path, raw_item) in paths.into_iter().flatten() {
-        let item = resolve_local_ref(contract, raw_item, 0);
+        let item = path_item_layers(contract, raw_item);
         let mut any = false;
         for method in HTTP_METHODS {
-            if let Some(operation) = item.get(method) {
+            if let Some(operation) = path_item_member(&item, method) {
                 if wanted(&method.to_ascii_uppercase(), path) {
                     any = true;
                     seen.operations.push(operation);
-                    seen.operation(contract, item, operation);
+                    seen.operation(contract, path_item_member(&item, "parameters"), operation);
                 } else {
                     seen.others.push(operation);
                 }
             }
         }
         if any {
-            seen.read.push(raw_item);
-            seen.resolve(contract, raw_item);
+            // The last layer refers to nothing else in this document.
+            let (_, holders) = item.split_last().unwrap_or((&raw_item, &[]));
+            seen.holders.extend(holders);
+            seen.read.extend(&item);
         }
     }
     seen
@@ -1148,6 +1154,32 @@ pub(crate) fn resolve_local_ref<'a>(
         Some(target) => resolve_local_ref(contract, target, depth + 1),
         None => value,
     }
+}
+
+/// `item` and what `next` leads to from it, one after the other. A loop ends
+/// where it would begin again.
+pub(crate) fn layers<'a, T>(item: &'a T, next: impl Fn(&'a T) -> Option<&'a T>) -> Vec<&'a T> {
+    let mut found = vec![item];
+    let mut seen = BTreeSet::from([std::ptr::from_ref(item)]);
+    let mut last = item;
+    while let Some(layer) = next(last)
+        && seen.insert(std::ptr::from_ref(layer))
+    {
+        found.push(layer);
+        last = layer;
+    }
+    found
+}
+
+/// A path item and the items that its `$ref` leads to in this document, in that
+/// order. OpenAPI 3.1 lets an item have members beside its `$ref`.
+pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<&'a Value> {
+    layers(item, |layer| local_ref_target(contract, layer))
+}
+
+/// What a path item says under `key`, given its [`path_item_layers`].
+pub(crate) fn path_item_member<'a>(layers: &[&'a Value], key: &str) -> Option<&'a Value> {
+    member(layers, |layer| layer.get(key))
 }
 
 /// What the `$ref` of `value` leads to in this document.

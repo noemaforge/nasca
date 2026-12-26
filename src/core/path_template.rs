@@ -140,7 +140,8 @@ impl PathTemplate {
 /// rejected by [`is_plausible_regex`], while subtler non-JavaScript regex may
 /// pass it. Parameter names scan Unicode letters/digits (`:café`), but only
 /// `:name` after a non-word character is treated as a parameter, so a literal
-/// colon after a letter or digit (`/time/12:30`) stays literal.
+/// colon after a letter or digit (`/time/12:30`) stays literal, and so does one
+/// after `}` or `>` (`/v1/{name}:cancel`).
 #[must_use]
 pub fn normalize_path_template(raw: &str) -> PathTemplate {
     let mut template = PathTemplate {
@@ -365,7 +366,8 @@ impl PathTemplate {
 fn colon_starts_parameter(raw: &str, index: usize) -> bool {
     match raw[..index].chars().next_back() {
         None => true,
-        Some(previous) => !previous.is_ascii_alphanumeric(),
+        // After a parameter a colon is literal, as in `/v1/{name}:cancel`.
+        Some(previous) => !previous.is_ascii_alphanumeric() && !matches!(previous, '}' | '>'),
     }
 }
 
@@ -721,6 +723,17 @@ mod tests {
         let word = normalize_path_template("/a:b");
         assert_eq!(word.path, "/a:b");
         assert!(word.parameters.is_empty());
+
+        // A custom method after a parameter is not a second parameter.
+        for raw in [
+            "/v1/{name}:cancel",
+            "/v1/{name:[a-z]+}:cancel",
+            "/v1/<name>:cancel",
+        ] {
+            let method = normalize_path_template(raw);
+            assert_eq!(method.path, "/v1/{name}:cancel", "{raw}");
+            assert_eq!(names(&method), ["name"], "{raw}");
+        }
 
         // Express mixed segments still normalize when the colon follows a
         // separator rather than a word character.

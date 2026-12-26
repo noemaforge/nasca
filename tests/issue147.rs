@@ -449,7 +449,6 @@ components:
     key: {type: apiKey, in: header, name: X-Key}
     away: {$ref: "common.yaml#/Scheme"}
 "##,
-        // Strict verification does not follow the reference of a path item.
         json!({"/paths/PUT ~1beside": {"evidence": "inferred"}}),
     );
     assert!(text.contains(

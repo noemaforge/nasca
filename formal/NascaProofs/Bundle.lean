@@ -230,12 +230,9 @@ theorem member_isSome_iff (layers : List (List Parameter)) (key : Nat) :
 
 /-- What stands beside a `$ref` wins over what is behind it. -/
 theorem first_layer_wins (layer : List Parameter) (rest : List (List Parameter))
-    (key : Nat) (h : ∃ found ∈ layer, found.key = key) :
-    member (layer :: rest) key = member [layer] key := by
-  obtain ⟨found, hmem, hkey⟩ := h
-  cases hfind : layer.find? (·.key == key) with
-  | none => exact absurd (List.find?_eq_none.mp hfind found hmem) (by simp [hkey])
-  | some first => simp [member, hfind]
+    (key : Nat) (first : Parameter) (h : layer.find? (·.key == key) = some first) :
+    member (layer :: rest) key = some first.value := by
+  simp [member, h]
 
 /-- What a layer does not have is decided by the next one that does. -/
 theorem next_layer_decides (layer : List Parameter) (rest : List (List Parameter))

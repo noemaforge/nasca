@@ -4080,6 +4080,12 @@ fn print_probe_human(result: &ProbeAppResult) -> Result<(), CliError> {
         result.updates_skipped,
         result.requeues_enqueued,
     ));
+    if !result.ambiguous_steps.is_empty() {
+        out.push_str(&format!(
+            "several stored routes have the path of a step, so none was confirmed: {}\n",
+            result.ambiguous_steps.join(", ")
+        ));
+    }
     if let Some(counts) = &result.negative {
         out.push_str(&format!(
             "negative steps: passed={} failed={} blocked={} unanswered={}\n",

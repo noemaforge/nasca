@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
 use crate::core::brief::{acceptance_checklist, reference_closure};
+use crate::core::fingerprint::{path_item_layers, path_item_member};
 use crate::core::fragment::{Bound, Citation, SchemaFragment};
 use crate::core::schema_places::{mentioned_name, shape_references};
 use crate::fingerprint::{
@@ -1026,7 +1027,8 @@ pub fn generate(
                 manifest.key()
             ))
         })?;
-        let path_item = raw_path_item(&contract, &manifest.path);
+        let path_parameters =
+            path_item_member(&raw_path_item(&contract, &manifest.path), "parameters");
         let roots = schema_references(raw, &manifest.pointer)?;
         let closure = transitive_closure(&contract, &roots)?;
         schema_roots.extend(roots);
@@ -1034,7 +1036,7 @@ pub fn generate(
         let mut elements = Vec::new();
         collect_operation_elements(
             raw,
-            path_item,
+            path_parameters,
             &manifest.path,
             &manifest.pointer,
             &evidence,
@@ -1249,18 +1251,16 @@ pub fn operation_slug(method: &str, path: &str) -> String {
 }
 
 fn raw_operation<'a>(contract: &'a Value, method: &str, path: &str) -> Option<&'a Value> {
-    raw_path_item(contract, path)?.get(method.to_ascii_lowercase())
+    path_item_member(&raw_path_item(contract, path), &method.to_ascii_lowercase())
 }
 
-fn raw_path_item<'a>(contract: &'a Value, path: &str) -> Option<&'a Value> {
-    let item = contract.get("paths")?.get(path)?;
-    let Some(reference) = item.get("$ref").and_then(Value::as_str) else {
-        return Some(item);
-    };
-    reference
-        .strip_prefix('#')
-        .and_then(|pointer| resolve_pointer(contract, pointer))
-        .or(Some(item))
+/// The layers of a path item, or none when the contract has no such path.
+fn raw_path_item<'a>(contract: &'a Value, path: &str) -> Vec<&'a Value> {
+    contract
+        .get("paths")
+        .and_then(|paths| paths.get(path))
+        .map(|item| path_item_layers(contract, item))
+        .unwrap_or_default()
 }
 
 fn schema_references(value: &Value, pointer: &str) -> Result<Vec<(String, String)>, BriefError> {
@@ -1488,17 +1488,14 @@ fn element(
 
 fn collect_operation_elements(
     operation: &Value,
-    path_item: Option<&Value>,
+    path_parameters: Option<&Value>,
     path: &str,
     pointer: &str,
     evidence: &BTreeMap<String, &PointerEvidence>,
     out: &mut Vec<BriefElement>,
 ) -> Result<(), BriefError> {
     element(pointer, operation, evidence, out)?;
-    if let Some(parameters) = path_item
-        .and_then(|item| item.get("parameters"))
-        .and_then(Value::as_array)
-    {
+    if let Some(parameters) = path_parameters.and_then(Value::as_array) {
         let path_item_base = append_token(&append_token("/paths", path), "parameters");
         for (index, parameter) in parameters.iter().enumerate() {
             element(

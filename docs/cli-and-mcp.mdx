@@ -693,7 +693,7 @@ line, an `enum` shows at most 24 values and counts the rest.
 - A reference that is not in this document is printed as it is, such as
   `200: see common.yaml#/Ok`.
 - Members that a path item has beside its `$ref` are shown, and win over those of
-  the item it refers to. The operation index of a bundle leaves them out.
+  the item it refers to.
 - `[no evidence]` marks what has no element of its own in the sidecar, such as a
   parameter of the path item or the document's `security`.
 - From the workspace, citations are re-verified. Stale elements are left out, as
@@ -1028,7 +1028,8 @@ schema boolean schemas, `type`/`format`/`enum`/`pattern`/bounds/`nullable`/
 plus `$ref` targets, `const`, `oneOf`/`anyOf`/`allOf`/`not`,
 `patternProperties`, `prefixItems`, `discriminator`, and `xml`. Names are structural, and `format`, `default`,
 and `nullable` are structural. Path-item `$ref` targets are recorded
-separately so path-item indirection cannot drift silently. Unknown schema
+separately so path-item indirection cannot drift silently. Operations and
+`parameters` beside such a `$ref` are compared too, and win over those behind it. Unknown schema
 keywords are retained verbatim under `x-fingerprint-unsupported` rather than
 ignored, and depth-capped subtrees carry a SHA-256 digest plus a
 `schema_nesting_limit` delta, so unmodeled keywords or deep hidden drift cannot
@@ -3567,7 +3568,8 @@ errors. `nasca probe` exits `0` even when steps mismatch or requeues are
 enqueued; mismatches are structured result data.
 With negative steps the result has `negative` with the counts `passed`, `failed`,
 `blocked` and `unanswered`, and each such step has `negative` with its `spec` and
-`verdict`.
+`verdict`. A step whose path is that of several stored routes confirms none of
+them; `ambiguous_steps` lists such steps and is absent without any.
 
 **Human output:**
 

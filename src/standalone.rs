@@ -52,7 +52,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::AdapterRegistry;
+use crate::core::bundle::member;
 use crate::core::evidence::{ElementKind, Evidence, is_admissible};
+use crate::core::fingerprint::layers;
 use crate::core::fragment::{Bound, Constraint, EnumValue, ParameterLocation};
 use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, MAX_SPAN_LINE_DIFF, identifier_anchor_matches_in,
@@ -1348,17 +1350,12 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
             let Some(path) = path_key.as_str() else {
                 continue;
             };
-            let Some(item) = item.as_mapping() else {
-                continue;
-            };
-            for (method_key, operation) in item {
-                let Some(method) = method_key.as_str() else {
+            let layers = layers(item, |layer| local_ref_target(spec, layer));
+            for method in HTTP_METHODS {
+                let Some(operation) = member(&layers, |layer| operation_of(layer, method)) else {
                     continue;
                 };
                 let method = method.to_ascii_uppercase();
-                if !HTTP_METHODS.contains(&method.to_ascii_lowercase().as_str()) {
-                    continue;
-                }
                 let base = route_pointer(&method, path);
                 walk_operation(&mut walk, &base, &method, path, operation, &key_headers);
             }
@@ -1433,6 +1430,40 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
         }
     }
     walk
+}
+
+/// The operation of a path item. A method in capitals is not OpenAPI, but its
+/// elements need evidence all the same.
+fn operation_of<'a>(
+    item: &&'a serde_yaml_ng::Value,
+    method: &str,
+) -> Option<&'a serde_yaml_ng::Value> {
+    item.as_mapping()?.iter().find_map(|(key, operation)| {
+        key.as_str()?
+            .eq_ignore_ascii_case(method)
+            .then_some(operation)
+    })
+}
+
+/// What the `$ref` of a value leads to in this document.
+fn local_ref_target<'a>(
+    spec: &'a serde_yaml_ng::Value,
+    value: &serde_yaml_ng::Value,
+) -> Option<&'a serde_yaml_ng::Value> {
+    let pointer = value.get("$ref")?.as_str()?.strip_prefix('#')?;
+    if pointer.is_empty() {
+        return Some(spec);
+    }
+    pointer
+        .strip_prefix('/')?
+        .split('/')
+        .try_fold(spec, |value, token| {
+            let token = unescape_token(token).ok()?;
+            match value {
+                serde_yaml_ng::Value::Sequence(items) => items.get(token.parse::<usize>().ok()?),
+                _ => value.get(token.as_str()),
+            }
+        })
 }
 
 /// The header of every declared API key that is sent in one, by scheme name.

@@ -49,7 +49,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Citation.lean` | `CitationFacts`, `SourceKind`, `DropReason`, `verifyElement`, `filterBatch` — mirrors `src/core/citation.rs`. |
 | `NascaProofs/Discovery.lean` | Canonical `(Method, Path)`, `DiscoverySource`, `Transport`, `mergeDiscovered` — mirrors `src/core/discovery.rs`. |
 | `NascaProofs/Merge.lean` | Flat canonical pointer table and `assembleSpec` — mirrors `src/core/merge.rs`. |
-| `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile`, and the negative steps of issue #149: `reconcileNegative`, `fuzz`, `fuzzPattern` — mirrors `src/core/probe.rs`. |
+| `NascaProofs/Probe.lean` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `reconcile`, and the negative steps of issue #149: `reconcileNegative`, `fuzz`, `fuzzPattern`, and `selectRoute`, the stored route that a step confirms — mirrors `src/core/probe.rs`. |
 | `NascaProofs/Brief.lean` | Finite reference closure, fixed-point/membership characterization, cycle/backedge detection, checklist identity, and manifest scope — mirrors `src/core/brief.rs` and the brief cycle-marker decision. |
 | `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic/permutation-invariant fingerprinting, prose-edit invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness — mirrors `src/core/fingerprint.rs`. |
 | `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, port-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
@@ -90,7 +90,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(657 in total), including all supporting lemmas, and
+(665 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -154,6 +154,9 @@ audit or uses an axiom outside Lean's standard set.
 | `rejected_is_4xx` / `named_statuses_are_exact` | Only a 4xx answer passes, and only a named one when the plan names statuses. |
 | `unjudged_needs_naming` | A refusal that is not about the input, such as a 401 or a 428, passes only when the plan names it. |
 | `negative_requeue_iff` | A requeue task is emitted exactly for a failure. |
+| `selected_route_is_the_only_one` | An ordinary step confirms a route exactly when it has the step's method and path and no other stored route does. |
+| `named_route_decides` | When a negative step names a stored route, it confirms the only one that it names, whatever else its path fits. |
+| `unnamed_route_is_ordinary` | When it names none, it is treated as an ordinary step. |
 | `fuzz_deterministic` | The same seed gives the same inputs. |
 | `fuzz_violates` / `fuzzPattern_violates` | Each generated input breaks the rule that it is made for. |
 | `fuzz_ints_exact` / `doubles_keep_order` | Generated integers are within ±(2^53 − 1), so a server that reads numbers as doubles sees them on the same side of the bound. |
@@ -290,6 +293,9 @@ refusal.
 | `operation_pointer_in_source_map` | Every pointer in `operations.json` is a source-map row of that operation. |
 | `operations_share_no_pointer` | No element is listed for two operations. |
 | `path_parameter_in_force` / `own_parameter_wins` | `operations.json` lists every path-item parameter unless the operation overrides it. |
+| `member_isSome_iff` | Nothing in a path item is overlooked, neither beside its `$ref` nor behind it. |
+| `first_layer_wins` | What stands beside a `$ref` wins over what is behind it. |
+| `next_layer_decides` | What a layer does not have is decided by the next one that does. |
 | `effectiveSecurity_eq_none_iff` | `security` is null exactly when neither the operation nor the document states one. |
 | `operationKeys_nodup` | Operations with different routes get different keys, whatever their `operationId`s, so none is overwritten. |
 | Supporting lemmas (`lookup_spec`, `sourceMap_eq_rows`, `mem_effectiveParameters`, `filter_length_one_unique`, `operationKey_injective`, `route_determines_name`) | Used above; all are audited. |

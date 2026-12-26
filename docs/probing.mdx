@@ -355,12 +355,16 @@ inputs (the core decision functions in `src/core/probe.rs` mirror
 Each plan step is matched to stored routes by **method plus canonicalized path
 template only** (`ProbeTarget::matches_route`), never by step name:
 
-- `{{var}}` placeholders in the step template collapse to `{}`, then the
-  shared route canonicalization collapses `{name}`, `:name`, and `<name>`
-  placeholders to `{}`; the comparison is against the route's canonical path.
+- Every placeholder counts as `{}`, whatever its name or spelling: `{{var}}` in
+  the step, and `{name}`, `:name` or `<int:name>` in the route. A constraint does
+  not count either, so `/items/{{id}}` is the stored route `/items/{id:[0-9]+}`.
+  A wildcard such as `{*rest}` matches no placeholder.
 - A trailing `?query` on the step template is stripped before matching, so
   `/api/items?limit=1` matches `/api/items`, and
   `/api/runs/{{run_id}}/config` matches `/api/runs/{id}/config`.
+- When several stored routes have the path, such as `/items/{slug}` and
+  `/items/{id:[0-9]+}`, the step does not say which one it calls. It confirms
+  neither, is counted as `skipped`, and is listed in `ambiguous_steps`.
 - A step with no matching stored route is counted as `skipped` and produces
   no updates or requeues. Step errors and steps with no HTTP response are
   also skipped.
@@ -409,7 +413,8 @@ answer is.
 
 A negative step finds its route by the path in the contract, so
 `/items/{id}` is the stored route `/items/{id:[0-9]+}`. When several stored
-routes have that path, the step is counted as `skipped`. The requeue names the
+routes have that path, the step is counted as `skipped` and listed in
+`ambiguous_steps`. The requeue names the
 broken rule in `expected` and points at the parameter or
 the request body. `--check-unauthenticated` does not repeat negative steps.
 

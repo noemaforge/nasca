@@ -24,7 +24,7 @@ use crate::core::bundle::{
     Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
     operation_pointers, orphans, source_map,
 };
-use crate::core::fingerprint::resolve_local_ref;
+use crate::core::fingerprint::{path_item_layers, path_item_member, resolve_local_ref};
 use crate::fingerprint::fingerprint;
 use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::pointer::{STATIC_FALLBACK_POINTER, route_pointer};
@@ -351,7 +351,7 @@ pub(crate) fn from_documents(
         .map_err(ExportError::Input)?
         .map_err(ExportError::InvalidEvidence)?;
 
-    let operations = contract_operations(&contract);
+    let operations = all_operations(&contract);
     let owners: BTreeSet<&str> = operations
         .iter()
         .map(|operation| operation.pointer.as_str())
@@ -449,38 +449,8 @@ pub(crate) struct ContractOperation<'a> {
     pub(crate) path_parameters: Option<&'a Value>,
 }
 
-/// A path item and the items that its `$ref` leads to in this document, in that
-/// order. OpenAPI 3.1 lets an item have members beside its `$ref`.
-pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<&'a Value> {
-    let mut layers = vec![item];
-    let mut last = item;
-    while let Some(next) = last
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|reference| contract.pointer(reference.strip_prefix('#')?))
-        && !layers.iter().any(|layer| std::ptr::eq(*layer, next))
-    {
-        layers.push(next);
-        last = next;
-    }
-    layers
-}
-
-/// Every operation, including the static fallback extension. Members beside the
-/// `$ref` of a path item are left out, as in the contract's fingerprint.
-fn contract_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
-    operations_of(contract, |item| vec![resolve_local_ref(contract, item, 0)])
-}
-
-/// [`contract_operations`] with those beside the `$ref` of a path item.
+/// Every operation, including the static fallback extension.
 pub(crate) fn all_operations(contract: &Value) -> Vec<ContractOperation<'_>> {
-    operations_of(contract, |item| path_item_layers(contract, item))
-}
-
-fn operations_of<'a>(
-    contract: &'a Value,
-    layers: impl Fn(&'a Value) -> Vec<&'a Value>,
-) -> Vec<ContractOperation<'a>> {
     let mut operations = Vec::new();
     for (path, item) in contract
         .get("paths")
@@ -488,8 +458,8 @@ fn operations_of<'a>(
         .into_iter()
         .flatten()
     {
-        let layers = layers(item);
-        let member = |key: &str| layers.iter().find_map(|layer| layer.get(key));
+        let layers = path_item_layers(contract, item);
+        let member = |key: &str| path_item_member(&layers, key);
         for method in HTTP_METHODS {
             if let Some(body) = member(method) {
                 let method = method.to_ascii_uppercase();

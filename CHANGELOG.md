@@ -134,6 +134,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Operations and `parameters` beside the `$ref` of a path item (OpenAPI 3.1) are no
+  longer ignored by the fingerprint, `nasca changes`, the port gate, `nasca export` and
+  `nasca verify --strict`, and `--strict` now also asks for evidence of the operations
+  behind the `$ref`. What is beside the `$ref` wins. Only contracts with such a `$ref`
+  are affected; Nasca itself never writes one.
+
+- A probe step now finds a stored route whose parameter has a constraint, such as
+  `/items/{id:[0-9]+}`. A step whose path is that of several stored routes, such as
+  `/items/{slug}` and `/items/{id:[0-9]+}`, confirmed the first one, which need not be
+  the one that answered. It now confirms none and is listed in `ambiguous_steps`.
+
+- A colon after a path parameter is literal: `/v1/{name}:cancel` stays as it is in the
+  contract and is no longer written as `/v1/{name}{cancel}`.
+
 - `nasca citations --claims --changed A..B` no longer counts a claim as
   `unchanged` when its file or lines do not exist at `A` (issue #176). Such a
   claim is returned with `status: "not_found"` and the reason `fileMissing` or

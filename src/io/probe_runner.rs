@@ -58,7 +58,7 @@ use crate::core::fragment::{
 use crate::core::path_template::normalize_path_template;
 use crate::core::probe::{
     NegativeVerdict, Observation, ObservedPresence, Place, PrimType, ProbeState, ProbeVerdict,
-    Rule, confirm, negative_verdict, reconcile_negative, verdict_of,
+    Rule, confirm, negative_verdict, reconcile_negative, select_route, verdict_of,
 };
 use crate::io::pointer::{append_token, route_fragment_pointer, schema_pointer};
 use serde::{Deserialize, Serialize};
@@ -1184,13 +1184,6 @@ impl StepOutcome {
     pub fn negative_verdict(&self) -> Option<NegativeVerdict> {
         let place = self.negative.as_ref()?.place;
         Some(negative_verdict(place, &self.expected_status, self.status?))
-    }
-
-    /// The path that names the operation this step called.
-    fn operation_path(&self) -> &str {
-        self.negative
-            .as_ref()
-            .map_or(&self.path_template, |negative| &negative.operation)
     }
 
     /// Produce the sanitized summary view of this step.
@@ -2452,10 +2445,9 @@ fn parse_json_path(path: &str) -> Result<Vec<JsonPathSegment>, String> {
 
 /// Which drafted fragments one probe step reconciles against.
 ///
-/// The caller (T5.4 `App::probe`) builds one target per step by matching the
-/// step's method and canonical path template against the verified route
-/// fragments; [`Self::matches_step`] performs that match so both the runner
-/// and the App share one canonicalization rule.
+/// The caller (T5.4 `App::probe`) builds at most one target per step, for the
+/// verified route that the step's method and path template choose, and
+/// [`Self::matches_step`] finds the target again by the step's name.
 #[derive(Debug, Clone)]
 pub struct ProbeTarget<'a> {
     /// Step name from the probe plan this target reconciles.
@@ -2470,80 +2462,74 @@ pub struct ProbeTarget<'a> {
 }
 
 impl ProbeTarget<'_> {
-    /// Whether this target's route matches a probe step.
+    /// Whether a method and path template are those of this target's route.
     ///
-    /// Whether this target's route matches a method/path-template pair.
-    ///
-    /// The method compares case-insensitively by canonical spelling and paths
-    /// compare after canonicalization: `{{var}}` placeholders in the step
-    /// template and `{name}`/`:name`/`<name>` placeholders in the route path
-    /// both collapse to `{}` (per `crate::adapters::canonical_route_path`), so
-    /// `/api/runs/{{run_id}}/config` matches `/api/runs/{id}/config`. A
-    /// trailing `?query` on the step path template is stripped before
-    /// canonicalization so plan paths carrying a query still match a route.
-    /// Callers selecting a route for a step (such as `App::probe`) must use
-    /// this matcher rather than [`Self::matches_step`] so the step-name
-    /// shortcut cannot select the wrong route.
+    /// Methods compare case-insensitively. In a path, every placeholder counts
+    /// as `{}`, whatever its name, spelling (`{id}`, `:id`, `<int:id>`,
+    /// `{{id}}`) or constraint (`{id:[0-9]+}`), and a trailing `?query` of the
+    /// template does not count. Literal text must be equal.
     #[must_use]
     pub fn matches_route(&self, method: &str, path_template: &str) -> bool {
-        self.route.method.as_str().eq_ignore_ascii_case(method)
-            && canonical_step_path(path_template)
-                == crate::adapters::canonical_route_path(&self.route.path)
+        has_template(self.route, method, path_template)
     }
 
-    /// Whether this target's route matches a probe step.
-    ///
-    /// A step-name match takes precedence over method/path matching; callers
-    /// should construct one target per step so the name uniquely identifies
-    /// the intended target. Otherwise this delegates to
-    /// [`Self::matches_route`], except for a negative step, which only matches
-    /// by name.
+    /// Whether this target was made for a probe step. The caller chooses the
+    /// route of each step, so nothing but the step's name counts here: a step
+    /// without a target must not take that of another step.
     #[must_use]
     pub fn matches_step(&self, step: &StepOutcome) -> bool {
-        if self.step_name == step.name.as_str() {
-            return true;
-        }
-        // [`select_route`] decides for a negative step, also that none fits.
-        if step.negative.is_some() {
-            return false;
-        }
-        self.matches_route(step.method.as_str(), step.operation_path())
+        self.step_name == step.name.as_str()
     }
 }
 
-/// The index of the stored route that a step calls.
+/// [`ProbeTarget::matches_route`] for a route.
+fn has_template(route: &RouteFragment, method: &str, path_template: &str) -> bool {
+    route.method.as_str().eq_ignore_ascii_case(method)
+        && canonical_step_path(path_template) == canonical_stored_path(&route.path)
+}
+
+/// The path of a stored route in the spelling of [`canonical_step_path`].
+fn canonical_stored_path(path: &str) -> String {
+    let template = normalize_path_template(path);
+    let mut path = template.path;
+    for name in &template.parameters {
+        path = path.replace(&format!("{{{name}}}"), "{}");
+    }
+    crate::adapters::canonical_route_path(&path)
+}
+
+/// Which stored route a step confirms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepRoute {
+    /// The route at this index.
+    One(usize),
+    /// Several routes fit, and nothing says which one the step calls.
+    Several,
+    /// No route fits.
+    Unknown,
+}
+
+/// The stored route that a step confirms.
 ///
-/// An ordinary step takes the first route that [`ProbeTarget::matches_route`]
-/// accepts. A negative step names its operation as the contract does, so it
-/// finds a route by its contract spelling (`{id}` for a stored `{id:[0-9]+}`),
-/// and none when several routes have the same one.
-pub(crate) fn select_route(routes: &[(String, RouteFragment)], step: &Step) -> Option<usize> {
-    let first = || {
-        routes.iter().position(|(task_id, route)| {
-            // Never use the step-name shortcut here, or the first route would
-            // match every step.
-            ProbeTarget {
-                step_name: &step.name,
-                route_task_id: task_id,
-                route,
-                schemas: BTreeMap::new(),
-            }
-            .matches_route(step.method.as_str(), step.operation_path())
+/// An ordinary step finds a route by its method and path template. A negative
+/// step names its operation as the contract does, so it finds a route by its
+/// contract spelling first (`{id}` for a stored `{id:[0-9]+}`).
+pub(crate) fn step_route(routes: &[(String, RouteFragment)], step: &Step) -> StepRoute {
+    let fits = |fits: &dyn Fn(&RouteFragment) -> bool| -> Vec<bool> {
+        routes.iter().map(|(_, route)| fits(route)).collect()
+    };
+    let calls = fits(&|route| has_template(route, step.method.as_str(), step.operation_path()));
+    let named = step.negative.as_ref().map(|negative| {
+        let operation = normalize_path_template(&negative.operation).path;
+        fits(&|route| {
+            route.method.as_str() == step.method.as_str()
+                && normalize_path_template(&route.path).path == operation
         })
-    };
-    let Some(negative) = &step.negative else {
-        return first();
-    };
-    let operation = normalize_path_template(&negative.operation).path;
-    let mut named = (0..routes.len()).filter(|index| {
-        let route = &routes[*index].1;
-        route.method.as_str() == step.method.as_str()
-            && normalize_path_template(&route.path).path == operation
     });
-    match (named.next(), named.next()) {
-        (None, _) => first(),
-        (found, None) => found,
-        _ => None,
+    match select_route(named.as_deref(), &calls) {
+        Some(index) => StepRoute::One(index),
+        None if calls.iter().chain(named.iter().flatten()).any(|fits| *fits) => StepRoute::Several,
+        None => StepRoute::Unknown,
     }
 }
 
@@ -7298,52 +7284,44 @@ expect_status = [200]
     }
 
     #[test]
-    fn probe_targets_match_steps_by_canonical_path() {
+    fn a_step_matches_only_its_own_target() {
         let schema = t53_schema();
         let route = t53_route(None, Transport::Http);
         let target = t53_target(&route, &schema);
-        assert!(target.matches_step(&t53_step(
-            "get-run",
-            "/api/runs/{{run_id}}",
-            200,
-            true,
-            None
-        )));
-        // Alternate placeholder spellings canonicalize to the same route.
-        let mut colon_route = t53_route(None, Transport::Http);
-        colon_route.path = "/api/runs/:id".to_owned();
-        let colon_target = ProbeTarget {
-            step_name: "other",
-            route_task_id: "route:GET /api/runs/:id",
-            route: &colon_route,
-            schemas: BTreeMap::new(),
+        let path = "/api/runs/{{run_id}}";
+        assert!(target.matches_step(&t53_step("get-run", path, 200, true, None)));
+        assert!(!target.matches_step(&t53_step("other", path, 200, true, None)));
+    }
+
+    #[test]
+    fn a_route_matches_a_path_template_whatever_its_placeholders_say() {
+        let matches = |stored: &str, step: &str| {
+            let mut route = t53_route(None, Transport::Http);
+            route.path = stored.to_owned();
+            has_template(&route, "get", step)
         };
-        assert!(colon_target.matches_step(&t53_step(
-            "any-name",
-            "/api/runs/{{run_id}}",
-            200,
-            true,
-            None
-        )));
-        // Different path does not match (name also differs).
-        assert!(!target.matches_step(&t53_step(
-            "list-users",
-            "/api/users/{{user_id}}",
-            200,
-            true,
-            None
-        )));
-        // A trailing query on the step path template is stripped before
-        // canonicalization.
-        assert!(target.matches_step(&t53_step(
-            "other-name",
-            "/api/runs/{{run_id}}?verbose=true",
-            200,
-            true,
-            None
-        )));
-        // Name match takes precedence over method/path mismatch.
-        assert!(target.matches_step(&t53_step("get-run", "/somewhere/else", 200, true, None)));
+        for stored in [
+            "/api/runs/{id}",
+            "/api/runs/:id",
+            "/api/runs/<int:id>",
+            "/api/runs/{id:[0-9]+}",
+            "/api/runs/{id:[0-9]{2,4}}",
+            "/api/runs/{id:[a-z]+/[0-9]+}",
+            r"/api/runs/:id(\d+)",
+            "/api/runs/{run-id}",
+            "/api/runs/{id:path}/",
+        ] {
+            assert!(matches(stored, "/api/runs/{{run_id}}"), "{stored}");
+            assert!(matches(stored, "/api/runs/{{run_id}}?a={{b}}"), "{stored}");
+            for other in ["/api/users/{{id}}", "/api/runs/7", "/api/runs/{{a}}/{{b}}"] {
+                assert!(!matches(stored, other), "{stored} {other}");
+            }
+        }
+        assert!(matches("/f/{name}.{ext:[a-z]+}", "/f/{{a}}.{{b}}"));
+        assert!(matches("/v1/{name}:cancel", "/v1/{{name}}:cancel"));
+        assert!(!matches("/v1/{name}:cancel", "/v1/{{name}}:archive"));
+        // What a wildcard stands for is not one segment.
+        assert!(!matches("/api/runs/{*rest}", "/api/runs/{{rest}}"));
     }
 
     #[test]

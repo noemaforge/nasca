@@ -110,7 +110,8 @@ T2.7 decoder must map:
   and `reconcile` (all 256 observations against a fixed state plus every
   verdict x 21 states). For negative steps: `reconcileNegative` (4 places x
   statuses 100 to 599, plus named statuses and every state),
-  `fuzz` (4 places x 7 types x 26 sets of constraints x 5
+  `selectRoute` (up to four routes, each of which fits or not and is named or
+  not), `fuzz` (4 places x 7 types x 26 sets of constraints x 5
   seeds), and `fuzzPattern`.
 - **Brief**: `closure` (cyclic/acyclic fixed points), `checklist`,
   `manifestContains`, `closesCycle`, and `isBackedge`.
@@ -150,7 +151,8 @@ T2.7 decoder must map:
   later arguments, before a call, and after the path of a call on a value; each
   under both rules).
 - **Bundle**: `gaps`, `orphans`, `sourceMap`, `operationPointers` (every pairing
-  of 9 element lists and 11 entry lists), `effectiveParameters`,
+  of 9 element lists and 11 entry lists), `effectiveParameters`, `member` (up to
+  three layers of 6 parameter lists, and 4 keys),
   `effectiveSecurity`, and `operationKeys` (up to three operations whose ids are
   missing, unique, shared or equal to a route).
 - **ProbeReplay**: `planProblems` (every plan of up to two of 10 steps against 4
