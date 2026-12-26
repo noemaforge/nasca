@@ -178,8 +178,8 @@ T2.7 decoder must map:
   capabilities, one of them the probe, and some longer ones) and `rebase` (every
   pair of bases of up to two tokens with every pointer of up to three).
 - **Security**: `dictionary` (the shipped one, and a small one for the tests),
-  `words` (92 spellings), `runs` (four targets in every name of up to three
-  words, under three owners), `classify` (every name of every rule, and names
-  that are easy to get wrong, in every type and under seven owners; formats;
-  every name of the small dictionary), `judge` and `review` (every list of up
-  to two of six overrides over a contract of six elements).
+  `words` (names in many spellings), `runs` (four targets in every name of up to
+  three words, under three owners), `singular`, `classify` (every name of every
+  rule, and names that are easy to get wrong, in every type and under nine
+  owners; formats; every name of the small dictionary), `judge` and `review`
+  (every list of up to two of six overrides over a contract of seven elements).

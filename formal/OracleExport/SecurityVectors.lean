@@ -42,14 +42,16 @@ def optJson {α : Type} (encode : α → Json) : Option α → Json
 def ruleJson (rule : Rule) : Json :=
   Json.mkObj [("id", toJson rule.id), ("category", categoryJson rule.category),
     ("confidence", confidenceJson rule.confidence), ("names", stringsJson rule.names),
+    ("stems", stringsJson rule.stems), ("always", toJson rule.always),
     ("except", stringsJson rule.except), ("formats", stringsJson rule.formats)]
 
 def dictionaryJson (dict : Dictionary) : Json :=
   Json.mkObj [("version", toJson dict.version), ("benignHeads", stringsJson dict.benignHeads),
+    ("carriers", stringsJson dict.carriers),
     ("rules", arr (dict.rules.map ruleJson))]
 
 def elementJson (e : Element Nat) : Json :=
-  Json.mkObj [("pointer", toJson e.pointer), ("owner", wordsJson e.owner),
+  Json.mkObj [("pointer", toJson e.pointer), ("owners", arr (e.owners.map wordsJson)),
     ("name", wordsJson e.name), ("kind", kindJson e.kind), ("format", optJson (toJson ·) e.format),
     ("citation", optNatJson e.citation)]
 
@@ -59,7 +61,7 @@ def classificationJson (c : Classification) : Json :=
 
 def selectorJson : Selector → Json
   | .pointer p => arr [toJson "pointer", toJson p]
-  | .name spelling => arr [toJson "name", wordJson spelling]
+  | .name text => arr [toJson "name", toJson text]
 
 def decisionJson : Decision → Json
   | .notSensitive => toJson "notSensitive"
@@ -77,16 +79,19 @@ def verdictJson (v : Verdict) : Json :=
     ("dictionary", optJson classificationJson v.dictionary),
     ("override", optJson overrideJson v.override)]
 
+def entryJson (e : Entry) : Json :=
+  Json.mkObj [("pointer", toJson e.pointer), ("verdict", verdictJson e.verdict)]
+
 def findingJson (f : Finding Nat) : Json :=
-  Json.mkObj [("pointer", toJson f.pointer), ("citation", toJson f.citation),
-    ("category", categoryJson f.category), ("confidence", confidenceJson f.confidence)]
+  Json.mkObj [("entry", entryJson f.entry), ("citation", toJson f.citation)]
 
 def reviewJson (r : Review Nat) : Json :=
-  Json.mkObj [("findings", arr (r.findings.map findingJson)), ("uncited", stringsJson r.uncited),
-    ("dismissed", stringsJson r.dismissed), ("unused", arr (r.unused.map overrideJson))]
+  Json.mkObj [("findings", arr (r.findings.map findingJson)),
+    ("uncited", arr (r.uncited.map entryJson)), ("dismissed", arr (r.dismissed.map entryJson)),
+    ("unused", arr (r.unused.map overrideJson))]
 
 def element (owner name : String) (kind : Kind) (format : Option String) : Element Nat :=
-  ⟨"/x", words owner.toList, words name.toList, kind, format, some 1⟩
+  ⟨"/x", if owner.isEmpty then [] else [words owner.toList], words name.toList, kind, format, some 1⟩
 
 def spellings : List String := [
   "", "_", "a", "A", "accessToken", "access_token", "ACCESS-TOKEN", "AccessTOKEN", "HTTPServer",
@@ -95,7 +100,7 @@ def spellings : List String := [
   "日本Name", "with space", "tab\tname", "e-mail", "E_Mail", "iOSToken", "aB", "Ab", "ABc", "ABCd",
   "[]", "items[0].token", "$filter", "@type", "naïveToken", "TOKENé"]
 
-def ownNames : List String := dictionary.rules.flatMap fun rule => rule.names ++ rule.except
+def ownNames : List String := dictionary.rules.flatMap fun rule => rule.names ++ rule.stems.map ("my" ++ ·) ++ rule.except
 
 def tricky : List String := [
   "id", "number", "name", "code", "key", "value", "accountNumber", "email_address_2",
@@ -105,9 +110,15 @@ def tricky : List String := [
   "emails", "pinned", "pin", "pin2", "pin_code", "secretary", "secrets", "apiKeyId", "api_keys",
   "card_last4", "cvv2", "address", "address_line_1", "tokenizer", "pass_word", "ssn_last_4",
   "email_token", "username_password", "status", "authorization_endpoint", "set-cookie",
-  "session_id", "count", "count_token", "last"]
+  "session_id", "count", "count_token", "last", "accesstoken", "accesstokens", "nextpagetoken",
+  "sync_token_jwt", "token_count_2", "token_2_count", "billingAddresses", "salaries", "diagnoses",
+  "diagnosis_type", "has_disability", "raw_value", "data", "values", "JWTtoken", "2faCode"]
 
-def owners : List String := ["", "Card", "credit_card", "access", "UserEmail", "next_page", "token"]
+def owners : List String :=
+  ["", "Card", "credit_cards", "access", "UserEmails", "next_page", "Token", "token_type", "Addresses"]
+
+def singulars : List String := ["", "s", "ss", "ies", "es", "cards", "addresses", "address",
+  "salaries", "status", "boxes", "y", "sses", "card"]
 
 def kinds : List Kind := [.text, .number, .flag]
 
@@ -115,27 +126,30 @@ def formats : List (Option String) :=
   [none, some "email", some "password", some "ipv4", some "date-time", some "EMAIL", some ""]
 
 /-- Rules that do not come from the dictionary: a benign word that is also a
-rule's name, equal confidences, and a rule with a format only. -/
+rule's name, an exception, equal confidences, a stem, a rule that is never
+cleared, and one with a format only. -/
 def custom : Dictionary where
   version := "test"
   benignHeads := ["count", "b"]
-  rules := [⟨"first", .pii, .medium, ["a", "ab"], ["ba"], ["f"]⟩,
-    ⟨"second", .health, .medium, ["b", "ab"], [], ["f", "g"]⟩,
-    ⟨"third", .secret, .high, ["aba"], [], []⟩,
-    ⟨"fourth", .financial, .low, [], [], ["h"]⟩]
+  carriers := ["1", "c"]
+  rules := [⟨"first", .pii, .medium, ["a", "ab"], [], ["ba"], ["f"], false⟩,
+    ⟨"second", .health, .medium, ["b", "ab"], [], [], ["f", "g"], true⟩,
+    ⟨"third", .secret, .high, ["aba"], ["b"], ["cab"], [], false⟩,
+    ⟨"fourth", .financial, .low, [], [], [], ["h"], false⟩]
 
 def customNames : List (List Word) :=
-  let parts : List Word := [['a'], ['b'], ['a', 'b'], ['s'], ['1'], ['c', 'o', 'u', 'n', 't']]
+  let parts : List Word := [['a'], ['b'], ['a', 'b'], ['s'], ['1'], ['c'],
+    ['c', 'o', 'u', 'n', 't']]
   [[]] ++ parts.map (fun p => [p]) ++ parts.flatMap (fun p => parts.map fun q => [p, q]) ++
     parts.flatMap fun p => [['a'], ['b'], ['1']].flatMap fun q => parts.map fun r => [p, q, r]
 
 def overrides : List Override := [
-  ⟨.name "token".toList, .notSensitive⟩,
-  ⟨.name "token".toList, .sensitive .secret .low⟩,
+  ⟨.name "token", .notSensitive⟩,
+  ⟨.name "token", .sensitive .secret .low⟩,
   ⟨.pointer "/a", .sensitive .health .high⟩,
   ⟨.pointer "/b", .notSensitive⟩,
-  ⟨.name "accesstoken".toList, .sensitive .pii .medium⟩,
-  ⟨.name [], .notSensitive⟩]
+  ⟨.name "Access_Token", .sensitive .pii .medium⟩,
+  ⟨.name "_", .notSensitive⟩]
 
 def overrideLists : List (List Override) :=
   [[]] ++ overrides.map (fun o => [o]) ++
@@ -147,7 +161,8 @@ def contract : List (Element Nat) := [
   ⟨"/c", [], words "Token".toList, .flag, none, some 3⟩,
   ⟨"/d", [], [], .text, some "email", some 4⟩,
   ⟨"/e", [], words "email".toList, .text, none, none⟩,
-  ⟨"/f", [], words "id".toList, .text, none, none⟩]
+  ⟨"/f", [], words "id".toList, .text, none, none⟩,
+  ⟨"/g", [words "Token".toList], words "value".toList, .text, none, some 7⟩]
 
 def classifyCase (dict : Dictionary) (name : String) (e : Element Nat) : Json :=
   case (Json.mkObj [("dictionary", toJson name), ("element", elementJson e)])
@@ -172,6 +187,9 @@ def vectors : Vectors := {
           case (Json.mkObj [("target", toJson target), ("owner", wordsJson owner),
             ("name", wordsJson name)])
             (arr ((runs target.toList owner name).map wordsJson)) },
+    { lean := "singular", rust := "singular",
+      cases := singulars.map fun word =>
+        case (toJson word) (wordJson (singular word.toList)) },
     { lean := "classify", rust := "classify",
       cases :=
         (ownNames.flatMap fun name => kinds.map fun kind =>
@@ -180,10 +198,10 @@ def vectors : Vectors := {
           classifyCase dictionary "built-in" (element owner name kind none)) ++
         (formats.flatMap fun format => ["", "id", "email", "token"].flatMap fun name =>
           kinds.map fun kind => classifyCase dictionary "built-in" (element "" name kind format)) ++
-        (customNames.flatMap fun name => [[], [['a']]].flatMap fun owner =>
-          [Kind.text, .number].map fun kind =>
-            classifyCase custom "custom" ⟨"/x", owner, name, kind, none, none⟩) ++
-        ([some "f", some "g", some "h"].flatMap fun format => customNames.take 7 |>.map fun name =>
+        (customNames.flatMap fun name => [[], [[['a']]], [[['a'], ['b', 's']], [['b']]]].flatMap fun owners =>
+          kinds.map fun kind =>
+            classifyCase custom "custom" ⟨"/x", owners, name, kind, none, none⟩) ++
+        ([some "f", some "g", some "h"].flatMap fun format => (customNames.filter fun name => name.length ≤ 2).map fun name =>
           classifyCase custom "custom" ⟨"/x", [], name, .text, format, none⟩) },
     { lean := "judge", rust := "judge",
       cases := overrideLists.flatMap fun list => contract.map fun e =>

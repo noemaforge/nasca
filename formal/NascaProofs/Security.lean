@@ -23,12 +23,17 @@ compares them.
 Outside the model: reading the contract, following `$ref`, and the text of a
 report. Rust owes the model these things:
 
-* `owner` holds the words of what the element is a member of: a property's
-  parent, or its component schema. The parent of an array item's member is named
-  in the singular. A parameter, a header and the top of an inline body have none.
+* `owners` holds the words of everything that the element is a member of: the
+  property around it, its component schema, and each property that refers to that
+  schema, directly or as its items. All of them are tried.
 * `kind` is `flag` for a boolean and `number` for an integer or a number, with
-  or without null. A reference is followed first.
-* A rule's names are lowercase letters and digits, and not empty.
+  or without null. A reference is followed first, also for `format`.
+* An array item has no name. Whoever hides values has to hide everything inside a
+  sensitive object or array: its members may not be sensitive by themselves.
+* Rules of a person come after those of the dictionary, so that of two equally
+  sure ones the dictionary's is named. Rule ids are unique among all of them.
+* A rule's names, stems and exceptions are the letters and digits that `words`
+  leaves of what is written, and not empty. A rule's exceptions are its own.
 -/
 
 namespace Nasca.Security
@@ -41,7 +46,7 @@ abbrev Word := List Char
 inductive CharClass | upper | lower | digit | separator
   deriving DecidableEq, Repr
 
-/-- ASCII only: every other letter counts as a lowercase one. -/
+/-- ASCII only: every other character counts as a lowercase letter. -/
 def classOf (c : Char) : CharClass :=
   if c.isUpper then .upper
   else if c.isDigit then .digit
@@ -100,16 +105,23 @@ structure Rule where
   confidence : Confidence
   /-- Spellings without separators: `apikey` is also `api_key` and `ApiKey`. -/
   names : List String
+  /-- Names that also count at the end of a longer word, as in `accesstoken`. -/
+  stems : List String
   /-- Spellings that this rule is not about, such as `pagetoken`. -/
   except : List String
   /-- Values of the schema keyword `format`. -/
   formats : List String
+  /-- Whether a type, a status or a yes or no already tells what is sensitive, as
+  in `diagnosis_type`. Benign last words and booleans then clear nothing. -/
+  always : Bool
   deriving DecidableEq, Repr
 
 structure Dictionary where
   version : String
   /-- Last words that make a name about something else: `token_count`. -/
   benignHeads : List String
+  /-- Names that say nothing by themselves: `Token.value` is a token. -/
+  carriers : List String
   rules : List Rule
   deriving DecidableEq, Repr
 
@@ -119,7 +131,7 @@ inductive Kind | text | number | flag
 /-- An element of the contract that carries data. `γ` is its citation. -/
 structure Element (γ : Type) where
   pointer : String
-  owner : List Word
+  owners : List (List Word)
   name : List Word
   kind : Kind
   format : Option String
@@ -146,23 +158,66 @@ def runs (target : Word) (owner name : List Word) : List (List Word) :=
   ((suffixes (owner ++ name)).filterMap (afterRun target)).filter
     fun rest => decide (rest.length < name.length)
 
-def plural (target : Word) : Word := target ++ ['s']
+/-- What is left of the name after each word that is longer than `stem` and ends
+in it. -/
+def glued (stem : Word) (name : List Word) : List (List Word) :=
+  (suffixes name).filterMap fun
+    | [] => none
+    | word :: rest => if word != stem && stem.isSuffixOf word then some rest else none
 
-def spelled (target : Word) (owner name : List Word) : Bool :=
-  !(runs target owner name).isEmpty || !(runs (plural target) owner name).isEmpty
+def plurals (target : Word) : List Word :=
+  [target ++ ['s'], target ++ ['e', 's']] ++
+    if target.getLast? == some 'y' then [target.dropLast ++ ['i', 'e', 's']] else []
 
-/-- How sure a run makes us. At the end of the name, but for a number as in
+def withPlurals (targets : List String) : List Word :=
+  let targets := targets.map String.toList
+  targets ++ targets.flatMap plurals
+
+/-- What is left of the name after each match of a name or a stem. -/
+def ends (names stems : List Word) (owner name : List Word) : List (List Word) :=
+  names.flatMap (fun target => runs target owner name) ++
+    stems.flatMap fun stem => glued stem name
+
+/-- The matches of a rule that none of its exceptions ends at. A number is never
+several passwords: `prompt_tokens` counts them. -/
+def nameEnds (rule : Rule) (kind : Kind) (owner name : List Word) : List (List Word) :=
+  let forms := fun targets =>
+    if kind = .number then targets.map String.toList else withPlurals targets
+  let excused := ends (withPlurals rule.except) (withPlurals rule.except) owner name
+  (ends (forms rule.names) (forms rule.stems) owner name).filter fun rest => !excused.contains rest
+
+def isNumber (word : Word) : Bool := word.all Char.isDigit
+
+/-- How sure a match makes us. At the end of the name, but for a number as in
 `cvv2`, as sure as the rule is. Before another word less so, and not at all when
 the last word is a benign one. -/
 def runConfidence (dict : Dictionary) (rule : Rule) (rest : List Word) : Option Confidence :=
-  if rest.all (fun word => word.all Char.isDigit) then some rule.confidence
-  else if dict.benignHeads.any (fun head => rest.getLast? == some head.toList) then none
-  else some rule.confidence.lowered
+  match (rest.filter fun word => !isNumber word).getLast? with
+  | none => some rule.confidence
+  | some last =>
+    if !rule.always && dict.benignHeads.any (fun head => last == head.toList) then none
+    else some rule.confidence.lowered
 
-/-- A number is never several passwords: `prompt_tokens` counts them. -/
-def nameTargets (kind : Kind) (rule : Rule) : List Word :=
-  let names := rule.names.map String.toList
-  if kind = .number then names else names ++ names.map plural
+/-- One of a plural: `cards.number` is a card number. -/
+def singular (word : Word) : Word :=
+  if ['i', 'e', 's'].isSuffixOf word then word.take (word.length - 3) ++ ['y']
+  else if ['s', 's', 'e', 's'].isSuffixOf word then word.take (word.length - 2)
+  else if ['s', 's'].isSuffixOf word then word
+  else if ['s'].isSuffixOf word then word.dropLast
+  else word
+
+def singularLast (name : List Word) : List Word :=
+  match name.getLast? with
+  | none => []
+  | some last => name.dropLast ++ [singular last]
+
+/-- The owners and names to try. A carrier is named by its owner. -/
+def readings {γ : Type} (dict : Dictionary) (e : Element γ) : List (List Word × List Word) :=
+  let owners := if e.owners.isEmpty then [[]] else
+    e.owners.flatMap fun owner => [owner, singularLast owner]
+  let carrier := !e.name.isEmpty &&
+    e.name.all fun word => dict.carriers.any fun text => word == text.toList
+  owners.map fun owner => if carrier && !owner.isEmpty then ([], owner) else (owner, e.name)
 
 inductive Basis | name | format
   deriving DecidableEq, Repr
@@ -182,22 +237,21 @@ def surest : List Classification → Option Classification
     | none => some c
     | some d => if c.confidence.rank < d.confidence.rank then some d else some c
 
-/-- What one rule says of an element, format first. -/
+/-- What one rule says of an element, format first. A boolean says something
+about a secret, as in `password_required`; it does not hold one. -/
 def candidates {γ : Type} (dict : Dictionary) (rule : Rule) (e : Element γ) :
     List Classification :=
+  if e.kind = .flag && !rule.always then [] else
   (if e.format.any rule.formats.contains then
     [⟨rule.id, rule.category, rule.confidence, .format⟩] else []) ++
-  (if rule.except.any (fun spelling => spelled spelling.toList e.owner e.name) then [] else
-    (nameTargets e.kind rule).flatMap fun target =>
-      (runs target e.owner e.name).filterMap fun rest =>
-        (runConfidence dict rule rest).map fun confidence =>
-          ⟨rule.id, rule.category, confidence, .name⟩)
+  (readings dict e).flatMap fun (owner, name) =>
+    (nameEnds rule e.kind owner name).filterMap fun rest =>
+      (runConfidence dict rule rest).map fun confidence =>
+        ⟨rule.id, rule.category, confidence, .name⟩
 
-/-- What the dictionary says. A boolean says something about a secret, as in
-`password_required`; it does not hold one. -/
+/-- What the dictionary says. -/
 def classify {γ : Type} (dict : Dictionary) (e : Element γ) : Option Classification :=
-  if e.kind = .flag then none
-  else surest (dict.rules.flatMap fun rule => candidates dict rule e)
+  surest (dict.rules.flatMap fun rule => candidates dict rule e)
 
 /-! ## Overrides -/
 
@@ -205,7 +259,7 @@ inductive Selector
   /-- One element. -/
   | pointer (pointer : String)
   /-- Every element with this name, however it is spelled. -/
-  | name (spelling : Word)
+  | name (text : String)
   deriving DecidableEq, Repr
 
 inductive Decision
@@ -225,7 +279,7 @@ def Selector.isPointer : Selector → Bool
 def Selector.selects {γ : Type} (s : Selector) (e : Element γ) : Bool :=
   match s with
   | .pointer p => p == e.pointer
-  | .name spelling => !e.name.isEmpty && e.name.flatten == spelling
+  | .name text => !e.name.isEmpty && e.name.flatten == (words text.toList).flatten
 
 /-- The override that applies: one for the element itself before one for its
 name, and the first of several. -/
@@ -253,39 +307,44 @@ def judge {γ : Type} (dict : Dictionary) (overrides : List Override) (e : Eleme
 
 /-! ## The review -/
 
-/-- A finding is about an element and its citation, both taken from the list. -/
-structure Finding (γ : Type) where
+/-- An element with what is said about it, and why. -/
+structure Entry where
   pointer : String
+  verdict : Verdict
+  deriving DecidableEq, Repr
+
+structure Finding (γ : Type) where
+  entry : Entry
   citation : γ
-  category : Category
-  confidence : Confidence
   deriving DecidableEq, Repr
 
 structure Review (γ : Type) where
   findings : List (Finding γ)
   /-- Sensitive elements without a citation. -/
-  uncited : List String
+  uncited : List Entry
   /-- Elements that an override made, or kept, not sensitive. -/
-  dismissed : List String
+  dismissed : List Entry
   /-- Overrides that applied to no element. -/
   unused : List Override
   deriving DecidableEq, Repr
 
+def entry {γ : Type} (dict : Dictionary) (overrides : List Override) (e : Element γ) : Entry :=
+  ⟨e.pointer, judge dict overrides e⟩
+
 def finding {γ : Type} (dict : Dictionary) (overrides : List Override) (e : Element γ) :
     Option (Finding γ) :=
-  match (judge dict overrides e).outcome, e.citation with
-  | some (category, confidence), some citation =>
-    some ⟨e.pointer, citation, category, confidence⟩
-  | _, _ => none
+  if (judge dict overrides e).outcome.isSome then
+    e.citation.map fun citation => ⟨entry dict overrides e, citation⟩
+  else none
 
 def review {γ : Type} (dict : Dictionary) (overrides : List Override)
     (elements : List (Element γ)) : Review γ where
   findings := elements.filterMap (finding dict overrides)
   uncited := (elements.filter fun e =>
-    (judge dict overrides e).outcome.isSome && e.citation.isNone).map (·.pointer)
+    (judge dict overrides e).outcome.isSome && e.citation.isNone).map (entry dict overrides)
   dismissed := (elements.filter fun e =>
     (judge dict overrides e).outcome.isNone && (judge dict overrides e).override.isSome).map
-      (·.pointer)
+      (entry dict overrides)
   unused := overrides.filter fun o =>
     elements.all fun e => overrideFor overrides e != some o
 
@@ -362,6 +421,43 @@ theorem afterRun_spells (target : Word) (ws rest : List Word) :
         simp
       · cases h
 
+/-- No run is missed: reading a word as soon as it fits finds every run. -/
+theorem afterRun_complete (run rest : List Word) (hne : run ≠ []) (h : ∀ w ∈ run, w ≠ []) :
+    afterRun run.flatten (run ++ rest) = some rest := by
+  induction run with
+  | nil => exact absurd rfl hne
+  | cons word more ih =>
+    cases more with
+    | nil => simp [afterRun]
+    | cons next others =>
+      have hnext : next ≠ [] := h next (by simp)
+      have hstep : (word == word ++ (next :: others).flatten) = false := by
+        cases next with
+        | nil => exact absurd rfl hnext
+        | cons c cs => simp
+      have hprefix : word.isPrefixOf (word ++ (next :: others).flatten) = true :=
+        List.isPrefixOf_iff_prefix.mpr (List.prefix_append _ _)
+      have := ih (by simp) fun w hw => h w (List.mem_cons_of_mem _ hw)
+      rw [List.flatten_cons, List.cons_append, afterRun, hstep, hprefix]
+      simpa using this
+
+theorem suffixes_complete {α : Type} (before : List α) (x : α) (after : List α) :
+    x :: after ∈ suffixes (before ++ x :: after) := by
+  induction before with
+  | nil => simp [suffixes]
+  | cons y ys ih => simp [suffixes, ih]
+
+/-- Whole words that spell the target, and end in the name, are always found. -/
+theorem run_is_found (owner name before run rest : List Word) (hne : run ≠ [])
+    (h : ∀ w ∈ run, w ≠ []) (hsplit : owner ++ name = before ++ run ++ rest)
+    (hlen : rest.length < name.length) : rest ∈ runs run.flatten owner name := by
+  refine List.mem_filter.mpr ⟨List.mem_filterMap.mpr ⟨run ++ rest, ?_, ?_⟩, by simpa using hlen⟩
+  · rw [hsplit, List.append_assoc]
+    cases run with
+    | nil => exact absurd rfl hne
+    | cons w ws => exact suffixes_complete _ _ _
+  · exact afterRun_complete run rest hne h
+
 theorem mem_suffixes {α : Type} (xs ys : List α) (h : ys ∈ suffixes xs) :
     ∃ before, xs = before ++ ys := by
   induction xs with
@@ -382,6 +478,22 @@ theorem run_in_name (target : Word) (owner name rest : List Word)
   obtain ⟨before, hb⟩ := mem_suffixes _ _ hs
   obtain ⟨run, hrun, hspell⟩ := afterRun_spells _ _ _ hr
   exact ⟨⟨before, run, by simp [hb, hrun], hspell⟩, by simpa using hl⟩
+
+/-- A stem counts only at the end of a longer word of the name. -/
+theorem glued_in_name (stem : Word) (name rest : List Word) (h : rest ∈ glued stem name) :
+    ∃ before word, name = before ++ word :: rest ∧ word ≠ stem ∧ stem <:+ word := by
+  obtain ⟨suffix, hs, hr⟩ := List.mem_filterMap.mp h
+  obtain ⟨before, hb⟩ := mem_suffixes _ _ hs
+  cases suffix with
+  | nil => simp at hr
+  | cons word more =>
+    simp only at hr
+    split at hr
+    · rename_i hc
+      cases hr
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, List.isSuffixOf_iff_suffix] at hc
+      exact ⟨before, word, hb, hc.1, hc.2⟩
+    · cases hr
 
 /-- An element without a name of its own, such as an array item, is judged by
 its format only. -/
@@ -450,44 +562,46 @@ theorem classify_from_rule {γ : Type} (dict : Dictionary) (e : Element γ) (c :
         c.category = rule.category) ∧
       ∀ rule ∈ dict.rules, ∀ d ∈ candidates dict rule e,
         d.confidence.rank ≤ c.confidence.rank := by
-  unfold classify at h
-  split at h
-  · cases h
-  · constructor
-    · obtain ⟨rule, hr, hc⟩ := List.mem_flatMap.mp (surest_mem _ _ h)
-      refine ⟨rule, hr, hc, ?_⟩
-      unfold candidates at hc
-      rcases List.mem_append.mp hc with hc | hc
+  constructor
+  · obtain ⟨rule, hr, hc⟩ := List.mem_flatMap.mp (surest_mem _ _ h)
+    refine ⟨rule, hr, hc, ?_⟩
+    unfold candidates at hc
+    split at hc
+    · simp at hc
+    · rcases List.mem_append.mp hc with hc | hc
       · split at hc <;> simp at hc
         subst hc; simp
-      · split at hc
-        · simp at hc
-        · obtain ⟨_, _, hc⟩ := List.mem_flatMap.mp hc
-          obtain ⟨_, _, hc⟩ := List.mem_filterMap.mp hc
-          obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp hc
-          simp
-    · intro rule hr d hd
-      exact surest_max _ _ h _ (List.mem_flatMap.mpr ⟨rule, hr, hd⟩)
+      · obtain ⟨_, _, hc⟩ := List.mem_flatMap.mp hc
+        obtain ⟨_, _, hc⟩ := List.mem_filterMap.mp hc
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp hc
+        simp
+  · intro rule hr d hd
+    exact surest_max _ _ h _ (List.mem_flatMap.mpr ⟨rule, hr, hd⟩)
 
-/-- Nothing is overlooked that a rule says: an element is not classified only
-when it is a boolean or no rule has a candidate. -/
+/-- An element is unclassified only when no rule has a candidate. -/
 theorem unclassified_iff {γ : Type} (dict : Dictionary) (e : Element γ) :
-    classify dict e = none ↔
-      e.kind = .flag ∨ ∀ rule ∈ dict.rules, candidates dict rule e = [] := by
-  unfold classify
-  by_cases h : e.kind = .flag <;> simp [h, surest_none_iff]
+    classify dict e = none ↔ ∀ rule ∈ dict.rules, candidates dict rule e = [] := by
+  simp [classify, surest_none_iff]
 
-theorem flag_is_not_sensitive {γ : Type} (dict : Dictionary) (e : Element γ)
-    (h : e.kind = .flag) : classify dict e = none := by
-  simp [classify, h]
+/-- A format that a rule names is a candidate, whatever the name is. -/
+theorem format_is_enough {γ : Type} (dict : Dictionary) (rule : Rule) (e : Element γ)
+    (format : String) (hk : e.kind ≠ .flag) (hf : e.format = some format)
+    (hm : format ∈ rule.formats) :
+    ⟨rule.id, rule.category, rule.confidence, .format⟩ ∈ candidates dict rule e := by
+  simp [candidates, hk, hf, hm]
+
+/-- A boolean is classified only by a rule for which a yes or no tells enough. -/
+theorem flag_needs_always {γ : Type} (dict : Dictionary) (rule : Rule) (e : Element γ)
+    (hk : e.kind = .flag) (ha : rule.always = false) : candidates dict rule e = [] := by
+  simp [candidates, hk, ha]
 
 /-- The classification depends on the words, the type and the format, and on
 nothing else: not on where the element stands or what cites it. -/
 theorem classification_deterministic {γ δ : Type} (dict : Dictionary)
-    (a : Element γ) (b : Element δ) (howner : a.owner = b.owner) (hname : a.name = b.name)
+    (a : Element γ) (b : Element δ) (howners : a.owners = b.owners) (hname : a.name = b.name)
     (hkind : a.kind = b.kind) (hformat : a.format = b.format) :
     classify dict a = classify dict b := by
-  simp only [classify, candidates, howner, hname, hkind, hformat]
+  simp only [classify, candidates, readings, howners, hname, hkind, hformat]
 
 /-! ## Overrides -/
 
@@ -543,30 +657,32 @@ theorem no_override_no_change {γ : Type} (dict : Dictionary) (overrides : List 
 /-! ## The review -/
 
 /-- A finding is about an element of the contract, with that element's own
-citation. -/
+citation and verdict. The verdict names the override that was applied. -/
 theorem no_finding_without_element {γ : Type} (dict : Dictionary) (overrides : List Override)
     (elements : List (Element γ)) (f : Finding γ)
     (h : f ∈ (review dict overrides elements).findings) :
-    ∃ e ∈ elements, e.pointer = f.pointer ∧ e.citation = some f.citation ∧
-      (judge dict overrides e).outcome = some (f.category, f.confidence) := by
+    ∃ e ∈ elements, f.entry = entry dict overrides e ∧ e.citation = some f.citation ∧
+      f.entry.verdict.outcome.isSome = true ∧
+      f.entry.verdict.override = overrideFor overrides e := by
   obtain ⟨e, he, hf⟩ := List.mem_filterMap.mp h
   refine ⟨e, he, ?_⟩
   unfold finding at hf
   split at hf
-  · rename_i ho hc
-    cases hf
-    exact ⟨rfl, hc, ho⟩
+  · rename_i ho
+    obtain ⟨citation, hc, rfl⟩ := Option.map_eq_some_iff.mp hf
+    refine ⟨rfl, hc, ho, ?_⟩
+    simp only [entry, judge]
+    split <;> simp_all
   · cases hf
 
 /-- Every sensitive element is reported: as a finding when it has a citation, and
 in the list of uncited elements when it has none. -/
 theorem sensitive_is_reported {γ : Type} (dict : Dictionary) (overrides : List Override)
     (elements : List (Element γ)) (e : Element γ) (he : e ∈ elements)
-    (category : Category) (confidence : Confidence)
-    (h : (judge dict overrides e).outcome = some (category, confidence)) :
+    (h : (judge dict overrides e).outcome.isSome = true) :
     (∃ citation, e.citation = some citation ∧
-        ⟨e.pointer, citation, category, confidence⟩ ∈ (review dict overrides elements).findings) ∨
-      (e.citation = none ∧ e.pointer ∈ (review dict overrides elements).uncited) := by
+        ⟨entry dict overrides e, citation⟩ ∈ (review dict overrides elements).findings) ∨
+      (e.citation = none ∧ entry dict overrides e ∈ (review dict overrides elements).uncited) := by
   cases hc : e.citation with
   | none =>
     refine .inr ⟨rfl, List.mem_map.mpr ⟨e, ?_, rfl⟩⟩
@@ -579,7 +695,7 @@ theorem sensitive_is_reported {γ : Type} (dict : Dictionary) (overrides : List 
 theorem dismissal_is_reported {γ : Type} (dict : Dictionary) (overrides : List Override)
     (elements : List (Element γ)) (e : Element γ) (he : e ∈ elements) (o : Override)
     (ho : overrideFor overrides e = some o) (hd : o.decision = .notSensitive) :
-    e.pointer ∈ (review dict overrides elements).dismissed := by
+    entry dict overrides e ∈ (review dict overrides elements).dismissed := by
   refine List.mem_map.mpr ⟨e, ?_, rfl⟩
   simp [he, judge, ho, hd, Decision.outcome]
 
@@ -595,89 +711,118 @@ theorem unused_iff {γ : Type} (dict : Dictionary) (overrides : List Override)
 /-- The same data as `schemas/security-dictionary-v1.json`. -/
 def dictionary : Dictionary where
   version := "1.0"
-  benignHeads := [
-    "count", "counts", "limit", "limits", "length", "size", "type", "kind",
-    "status", "policy", "expiry", "expiration", "expires", "in", "at", "ttl",
-    "lifetime", "verified", "enabled", "required", "valid", "template", "endpoint", "format",
-    "version", "schema"]
+  benignHeads :=
+      ["count", "counts", "limit", "limits", "length", "size", "type", "kind", "status",
+        "policy", "expiry", "expiration", "expires", "in", "at", "ttl", "lifetime",
+        "verified", "enabled", "required", "valid", "template", "endpoint", "format",
+        "version", "schema", "method", "provider", "scheme", "scope", "scopes"]
+  carriers := ["value", "values", "data", "raw", "text", "plaintext"]
   rules := [
     ⟨"password", .secret, .high,
-      ["password", "passwd", "pwd", "passphrase", "passcode"],
-      [], ["password"]⟩,
+      ["password", "passwd", "pwd", "passphrase", "passcode", "passwordhash", "creds",
+        "credential"],
+      ["password", "passwd"], [], ["password"], false⟩,
     ⟨"secret", .secret, .high,
-      ["secret"],
-      [], []⟩,
+      ["secret", "securityanswer", "connectionstring", "mnemonic", "seedphrase",
+        "recoveryphrase", "signedurl", "presignedurl", "sasurl"],
+      ["secret"], [], [], false⟩,
     ⟨"token", .secret, .high,
-      ["token", "jwt"],
-      ["pagetoken", "nexttoken", "previoustoken", "prevtoken", "continuationtoken",
-        "cursortoken", "synctoken", "designtoken"], []⟩,
+      ["token", "jwt", "bearer"],
+      ["token"], ["pagetoken", "nexttoken", "previoustoken", "prevtoken",
+        "continuationtoken", "cursortoken", "synctoken", "designtoken", "paginationtoken",
+        "resumetoken", "starttoken", "skiptoken", "cancellationtoken", "eostoken",
+        "bostoken", "padtoken", "stoptoken"], [], false⟩,
     ⟨"api-key", .secret, .high,
       ["apikey", "accesskey", "secretkey", "privatekey", "signingkey", "encryptionkey",
-        "sshkey"],
-      [], []⟩,
+        "decryptionkey", "sshkey", "authkey", "appkey", "masterkey", "clientkey",
+        "consumerkey", "sharedkey", "servicekey", "accountkey", "subscriptionkey",
+        "licensekey", "symmetrickey", "aeskey", "rsakey", "hmackey", "encryptedkey",
+        "recoverykey"],
+      ["apikey"], [], [], false⟩,
     ⟨"authorization", .secret, .high,
-      ["authorization", "cookie", "credential"],
-      [], []⟩,
+      ["authorization", "cookie", "basicauth"],
+      [], [], [], false⟩,
     ⟨"one-time-code", .secret, .high,
-      ["otp", "totp", "mfacode", "verificationcode", "recoverycode", "backupcode"],
-      [], []⟩,
+      ["otp", "totp", "otpcode", "mfacode", "2facode", "twofactorcode", "verificationcode",
+        "recoverycode", "backupcode", "authcode", "authorizationcode", "smscode",
+        "confirmationcode", "resetcode", "accesscode", "devicecode", "codeverifier"],
+      [], [], [], false⟩,
     ⟨"session", .secret, .medium,
-      ["sessionid", "sessionkey"],
-      [], []⟩,
+      ["sessionid", "sessionkey", "sid", "jsessionid", "phpsessid"],
+      [], [], [], false⟩,
     ⟨"pin", .secret, .medium,
-      ["pin"],
-      ["pincode"], []⟩,
+      ["pin", "pincode"],
+      [], [], [], false⟩,
+    ⟨"possible-secret", .secret, .medium,
+      ["pass", "auth", "signature"],
+      [], [], [], false⟩,
     ⟨"card-number", .financial, .high,
-      ["cardnumber", "creditcard", "debitcard", "ccnumber"],
-      [], []⟩,
+      ["cardnumber", "cardno", "creditcard", "debitcard", "ccnumber", "ccnum"],
+      [], [], [], false⟩,
     ⟨"card-security-code", .financial, .high,
-      ["cvv", "cvc", "securitycode"],
-      [], []⟩,
+      ["cvv", "cvc", "csc", "securitycode"],
+      [], [], [], false⟩,
+    ⟨"card-details", .financial, .medium,
+      ["pan", "cardexpiry", "cardholder", "cardholdername"],
+      [], [], [], false⟩,
     ⟨"bank-account", .financial, .high,
-      ["iban", "bankaccount", "accountnumber", "routingnumber", "sortcode"],
-      [], []⟩,
+      ["iban", "bankaccount", "accountnumber", "accountno", "acctnumber", "acctno",
+        "routingnumber", "sortcode", "swiftcode", "bic", "ifsc", "ifsccode"],
+      [], [], [], false⟩,
     ⟨"income", .financial, .medium,
-      ["salary", "income"],
-      [], []⟩,
-    ⟨"health", .health, .high,
-      ["diagnosis", "medicalrecord", "bloodtype"],
-      [], []⟩,
+      ["salary", "income", "balance", "creditscore"],
+      [], [], [], false⟩,
     ⟨"national-id", .pii, .high,
-      ["ssn", "socialsecurity", "nationalid", "taxid", "passport", "driverlicense",
-        "driverslicense", "aadhaar"],
-      [], []⟩,
+      ["ssn", "ssnlast", "socialsecurity", "socialsecuritynumber", "nationalid",
+        "nationalinsurance", "nationalinsurancenumber", "idnumber", "taxid", "taxnumber",
+        "taxpayerid", "itin", "cpf", "passport", "passportnumber", "driverlicense",
+        "driverslicense", "driverlicence", "driverslicence", "drivinglicense",
+        "drivinglicence", "aadhaar", "aadhar"],
+      [], [], [], false⟩,
+    ⟨"health", .health, .high,
+      ["diagnosis", "diagnoses", "medicalrecord", "medicalrecordnumber", "mrn",
+        "medication", "allergy", "prescription", "bloodtype", "bloodgroup",
+        "insurancenumber", "disability"],
+      [], [], [], true⟩,
     ⟨"birth-date", .pii, .high,
       ["dob", "birthdate", "dateofbirth", "birthday"],
-      [], []⟩,
+      [], [], [], false⟩,
     ⟨"email", .pii, .high,
       ["email", "emailaddress"],
-      [], ["email", "idn-email"]⟩,
+      ["email"], [], ["email", "idn-email"], false⟩,
     ⟨"phone", .pii, .high,
-      ["phone", "phonenumber", "telephone", "mobilenumber", "msisdn"],
-      [], []⟩,
+      ["phone", "phonenumber", "telephone", "mobile", "mobilenumber", "cellphone",
+        "contactnumber", "msisdn", "fax"],
+      [], [], [], false⟩,
     ⟨"person-name", .pii, .medium,
       ["firstname", "lastname", "fullname", "middlename", "surname", "maidenname",
-        "givenname", "familyname"],
-      [], []⟩,
+        "givenname", "familyname", "legalname", "customername", "patientname",
+        "contactname", "fname", "lname"],
+      [], [], [], false⟩,
     ⟨"postal-address", .pii, .medium,
       ["streetaddress", "homeaddress", "postaladdress", "mailingaddress", "billingaddress",
-        "shippingaddress", "addressline"],
-      [], []⟩,
+        "shippingaddress", "addressline", "street"],
+      [], [], [], false⟩,
     ⟨"location", .pii, .medium,
-      ["latitude", "longitude", "geolocation"],
-      [], []⟩,
+      ["latitude", "longitude", "geolocation", "coordinates", "lat", "lng", "lon"],
+      [], [], [], false⟩,
     ⟨"demographic", .pii, .medium,
-      ["gender", "ethnicity", "religion", "nationality"],
-      [], []⟩,
+      ["gender", "ethnicity", "religion", "nationality", "race", "sexualorientation",
+        "maritalstatus"],
+      [], [], [], true⟩,
     ⟨"username", .pii, .low,
-      ["username"],
-      [], []⟩,
+      ["username", "displayname"],
+      [], [], [], false⟩,
     ⟨"postal-code", .pii, .low,
-      ["postalcode", "postcode", "zipcode", "pincode"],
-      [], []⟩,
+      ["postalcode", "postcode", "zipcode", "zip"],
+      [], [], [], false⟩,
     ⟨"ip-address", .pii, .low,
-      ["ipaddress", "clientip", "remoteip"],
-      [], ["ipv4", "ipv6"]⟩]
+      ["ip", "ipaddress", "clientip", "remoteip", "sourceip", "userip", "remoteaddr",
+        "forwardedfor"],
+      [], [], ["ipv4", "ipv6"], false⟩,
+    ⟨"address", .pii, .low,
+      ["address", "city"],
+      [], [], [], false⟩]
 
 def lowercase (text : String) : Bool :=
   !text.isEmpty && text.toList.all fun c => c.isLower || c.isDigit
@@ -685,29 +830,34 @@ def lowercase (text : String) : Bool :=
 /-- The dictionary keeps what the model expects of it. -/
 theorem dictionary_well_formed :
     dictionary.rules.all (fun rule =>
-      (rule.names ++ rule.except).all lowercase && !rule.names.isEmpty) = true ∧
-    dictionary.benignHeads.all lowercase = true ∧
+      (rule.names ++ rule.stems ++ rule.except).all lowercase && !rule.names.isEmpty) = true ∧
+    (dictionary.benignHeads ++ dictionary.carriers).all lowercase = true ∧
     (dictionary.rules.map (·.id)).Nodup := by
   decide +kernel
 
 def named (owner name : String) (kind : Kind) : Element Unit :=
-  ⟨"", words owner.toList, words name.toList, kind, none, none⟩
+  ⟨"", if owner.isEmpty then [] else [words owner.toList], words name.toList, kind, none, none⟩
 
 /-- Names that must not be findings. -/
 theorem benign_names :
-    [named "" "token_count" .text, named "" "tokenCount" .number, named "" "promptTokens" .number,
-      named "" "next_page_token" .text, named "" "password_required" .flag,
+    [named "" "token_count" .text, named "" "token_count_2" .text, named "" "tokenCount" .number,
+      named "" "promptTokens" .number, named "" "next_page_token" .text,
+      named "" "nextpagetoken" .text, named "" "password_required" .flag,
       named "" "tokenizer" .text, named "" "emailVerifiedAt" .text, named "" "pinned" .text,
-      named "" "secretary" .text, named "Order" "number" .text].all
+      named "" "secretary" .text, named "Order" "number" .text, named "Order" "value" .text,
+      named "Token" "id" .text].all
       (fun e => (classify dictionary e).isNone) = true := by
   decide +kernel
 
 /-- Names that must be findings, however they are spelled. -/
 theorem sensitive_names :
     [named "" "email" .text, named "" "userEmailAddress" .text, named "" "X-API-Key" .text,
-      named "" "APIKeys" .text, named "" "refresh_token" .text, named "" "SSN" .number,
-      named "" "cvv2" .text, named "Card" "number" .text, named "" "Set-Cookie" .text,
-      named "" "dateOfBirth" .text].all
+      named "" "APIKeys" .text, named "" "refresh_token" .text, named "" "accesstoken" .text,
+      named "" "JWTtoken" .text, named "" "clientsecret" .text, named "" "SSN" .number,
+      named "" "cvv2" .text, named "Cards" "number" .text, named "" "Set-Cookie" .text,
+      named "" "dateOfBirth" .text, named "Token" "value" .text, named "emails" "value" .text,
+      named "" "billingAddresses" .text, named "" "salaries" .text,
+      named "" "diagnosis_status" .text, named "" "has_disability" .flag].all
       (fun e => (classify dictionary e).isSome) = true := by
   decide +kernel
 
