@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report instead. Exit codes do not change. The rules
   are modelled and proved in `formal/NascaProofs/GapSummary.lean`.
 
+- Negative probe steps (issue #149). `nasca probe --plan-from-spec --negative
+  [--seed N]` writes steps that send input which breaks one rule of the contract
+  and expect a refusal. A server that accepts it, or fails on it, is reported and
+  requeued with the rule. A refusal never raises a grade. Steps that can change
+  data are commented out and need `allow_negative_mutations = true` in the plan.
+  Plans with these steps have `version = 2`; older plans load unchanged. The
+  rules are modelled and proved in `formal/NascaProofs/Probe.lean`.
+
 ### Fixed
 
 - Completeness rows use the pointers of `openapi.yaml` and `evidence.json`, such as

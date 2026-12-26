@@ -977,6 +977,7 @@ dependencies = [
  "getrandom 0.4.4",
  "jsonschema",
  "libc",
+ "regex",
  "rmcp",
  "rusqlite",
  "schemars",

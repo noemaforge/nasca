@@ -64,8 +64,12 @@ use crate::core::fragment::{
     ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
     SchemaFragment, SchemaType, SecurityDraft,
 };
+use crate::core::probe::Place;
 use crate::io::pointer::is_static_fallback_route;
-use crate::io::probe_runner::{BaseUrlPolicy, ProbeError, ProbePlan, validate_base_url};
+use crate::io::probe_negative::{BaseRequest, invalid_requests};
+use crate::io::probe_runner::{
+    BaseUrlPolicy, NegativeSpec, PROBE_PLAN_VERSION, ProbeError, ProbePlan, validate_base_url,
+};
 
 /// Default probe plan `base_url` (localhost safety lock unchanged).
 pub const DEFAULT_PROBE_BASE_URL: &str = "http://127.0.0.1:8080";
@@ -97,6 +101,9 @@ pub struct GeneratedProbeStep {
     pub comments: Vec<String>,
     /// Exact TOML fragment for this step, including comments.
     pub toml: String,
+    /// The broken rule, on a negative step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative: Option<NegativeSpec>,
 }
 
 /// Result of generating a probe plan skeleton.
@@ -116,6 +123,8 @@ pub struct GeneratedProbePlan {
     pub commented_steps: usize,
     /// Whether an `[auth]` block was emitted.
     pub auth_configured: bool,
+    /// Negative steps among [`Self::steps`].
+    pub negative_steps: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +178,9 @@ struct RenderedStep {
     expect_status: Vec<u16>,
     save: BTreeMap<String, String>,
     comments: Vec<String>,
+    operation_path: String,
+    headers: BTreeMap<String, String>,
+    negative: Option<NegativeSpec>,
 }
 
 /// Generate a probe plan using [`DEFAULT_PROBE_BASE_URL`].
@@ -187,6 +199,17 @@ pub fn generate_probe_plan_with_base_url(
     routes: &[RouteFragment],
     schemas: &BTreeMap<String, SchemaFragment>,
     base_url: &str,
+) -> Result<GeneratedProbePlan, ProbeError> {
+    generate_probe_plan_with_seed(routes, schemas, base_url, None)
+}
+
+/// Generate a probe plan, with negative steps when a seed for their invalid
+/// values is given. The same routes and seed give the same document.
+pub fn generate_probe_plan_with_seed(
+    routes: &[RouteFragment],
+    schemas: &BTreeMap<String, SchemaFragment>,
+    base_url: &str,
+    negative_seed: Option<u64>,
 ) -> Result<GeneratedProbePlan, ProbeError> {
     validate_base_url(base_url, BaseUrlPolicy::LOCAL_ONLY)?;
 
@@ -396,7 +419,74 @@ pub fn generate_probe_plan_with_base_url(
             expect_status: op.expect_status.clone(),
             save,
             comments,
+            operation_path: op.route.path.clone(),
+            headers: BTreeMap::new(),
+            negative: None,
         });
+    }
+
+    let mut uncovered = Vec::new();
+    if let Some(seed) = negative_seed {
+        for (idx, op) in ops.iter().enumerate() {
+            let (path, json) = (
+                rendered_steps[idx].path.clone(),
+                rendered_steps[idx].json.clone(),
+            );
+            let base = BaseRequest {
+                route: op.route,
+                path: &path,
+                segments: op
+                    .placeholders
+                    .iter()
+                    .map(|placeholder| (placeholder.param_name.as_str(), placeholder.segment_index))
+                    .collect(),
+                json: json.as_ref(),
+            };
+            let made = invalid_requests(seed, &base, schemas);
+            let operation = format!("{} {}", op.route.method.as_str(), op.route.path);
+            uncovered.extend(
+                made.uncovered
+                    .iter()
+                    .map(|what| format!("{operation}: {what}")),
+            );
+            for request in made.requests {
+                let negative = request.negative;
+                let replaced = |placeholder: &Placeholder| {
+                    negative.place == Place::Path && placeholder.param_name == negative.field
+                };
+                let mut edges = Vec::new();
+                let mut unresolved = Vec::new();
+                for (placeholder, provider) in op.placeholders.iter().zip(&resolved_providers[idx])
+                {
+                    match provider {
+                        _ if replaced(placeholder) => {}
+                        Some(provider) => edges.push(*provider),
+                        None => unresolved.push(placeholder.param_name.as_str()),
+                    }
+                }
+                let comments = negative_comments(op, &negative, &unresolved);
+                let name = names.next_name(&format!(
+                    "{}-invalid-{}-{}",
+                    step_slug(op.route.method, &op.route.path),
+                    slug(&negative.field),
+                    negative.rule.as_str().to_ascii_lowercase(),
+                ));
+                provider_edges.push(edges);
+                rendered_steps.push(RenderedStep {
+                    active: comments.is_empty(),
+                    name,
+                    method: op.route.method.as_str().to_owned(),
+                    path: request.path,
+                    json: request.json,
+                    expect_status: Vec::new(),
+                    save: BTreeMap::new(),
+                    comments,
+                    operation_path: op.route.path.clone(),
+                    headers: request.headers,
+                    negative: Some(negative),
+                });
+            }
+        }
     }
 
     let order = topological_order(&provider_edges, &rendered_steps);
@@ -407,7 +497,7 @@ pub fn generate_probe_plan_with_base_url(
             GeneratedProbeStep {
                 name: step.name.clone(),
                 method: step.method.clone(),
-                operation_path: ops[*idx].route.path.clone(),
+                operation_path: step.operation_path.clone(),
                 path: step.path.clone(),
                 json: step.json.clone(),
                 expect_status: step.expect_status.clone(),
@@ -415,6 +505,7 @@ pub fn generate_probe_plan_with_base_url(
                 active: step.active,
                 comments: step.comments.clone(),
                 toml: render_step(step),
+                negative: step.negative.clone(),
             }
         })
         .collect();
@@ -425,6 +516,19 @@ pub fn generate_probe_plan_with_base_url(
          # Review before running. Only localhost (127.0.0.1, localhost, [::1]) is\n\
          # allowed by default; remote hosts require --allow-remote and --confirm-remote.\n",
     );
+    if let Some(seed) = negative_seed {
+        // TOML integers are signed.
+        let seed = i64::try_from(seed)
+            .map_err(|_| invalid_plan(format!("the seed must be at most {}", i64::MAX)))?;
+        document.push_str(&format!(
+            "version = {PROBE_PLAN_VERSION}\n\
+             # Negative steps send invalid input and expect a refusal. Their values were\n\
+             # generated from this seed.\n\
+             seed = {seed}\n\
+             # Negative steps other than GET can change data when the server accepts them.\n\
+             allow_negative_mutations = false\n"
+        ));
+    }
     document.push_str(&format!("base_url = {}\n", toml_quote(base_url)));
     if let Some(auth) = &auth {
         document.push_str("\n[auth]\n");
@@ -435,6 +539,13 @@ pub fn generate_probe_plan_with_base_url(
         document.push('\n');
         document.push_str(&render_step(&rendered_steps[idx]));
         document.push('\n');
+    }
+
+    if !uncovered.is_empty() {
+        document.push_str("\n# No negative step was generated for:\n");
+        for what in &uncovered {
+            document.push_str(&format!("# - {}\n", what.escape_debug()));
+        }
     }
 
     let ready_steps = rendered_steps.iter().filter(|step| step.active).count();
@@ -453,7 +564,60 @@ pub fn generate_probe_plan_with_base_url(
         ready_steps,
         commented_steps,
         auth_configured: auth.is_some(),
+        negative_steps: rendered_steps
+            .iter()
+            .filter(|step| step.negative.is_some())
+            .count(),
     })
+}
+
+/// Why a negative step is not ready to run; empty when it is.
+fn negative_comments(
+    op: &PendingOp<'_>,
+    negative: &NegativeSpec,
+    unresolved: &[&str],
+) -> Vec<String> {
+    let mut comments = Vec::new();
+    if op.route.method != Method::Get {
+        comments.push(format!(
+            "Inactive by default: {} can change server state when the server accepts the input. \
+             Make the rest of the request valid, set `allow_negative_mutations = true`, and \
+             review before uncommenting.",
+            op.route.method.as_str()
+        ));
+    }
+    if op.route.transport != Transport::Http {
+        comments.push(format!(
+            "TODO: transport `{}` is not supported by the HTTP probe runner.",
+            op.route.transport.as_str()
+        ));
+    }
+    for placeholder in &op.placeholders {
+        if let Some(segment) = &placeholder.unsupported {
+            comments.push(format!("TODO: unsupported path placeholder `{segment}`."));
+        }
+    }
+    // Another missing parameter would explain the refusal.
+    let this = format!("{} ({})", negative.field, negative.place.as_str());
+    let mut others: Vec<String> = op
+        .required_non_path
+        .iter()
+        .filter(|name| **name != this)
+        .cloned()
+        .collect();
+    others.extend(
+        op.unmatched_declared_path
+            .iter()
+            .map(|name| format!("{name} (path)")),
+    );
+    others.extend(unresolved.iter().map(|name| format!("{name} (path)")));
+    if !others.is_empty() {
+        comments.push(format!(
+            "TODO: supply the other parameters before uncommenting: {}.",
+            others.join(", ")
+        ));
+    }
+    comments
 }
 
 fn invalid_plan(message: impl Into<String>) -> ProbeError {
@@ -1127,26 +1291,32 @@ impl StepNames {
     }
 }
 
+/// Lowercase ASCII letters and digits, with one dash for each other run.
+fn slug(text: &str) -> String {
+    let mut part = String::new();
+    let mut last_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            part.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !part.is_empty() {
+            part.push('-');
+            last_dash = true;
+        }
+    }
+    while part.ends_with('-') {
+        part.pop();
+    }
+    part
+}
+
 fn step_slug(method: Method, path: &str) -> String {
     let mut parts = vec![method.as_str().to_ascii_lowercase()];
     for segment in path.split('/') {
         if segment.is_empty() {
             continue;
         }
-        let mut part = String::new();
-        let mut last_dash = false;
-        for ch in segment.chars() {
-            if ch.is_ascii_alphanumeric() {
-                part.push(ch.to_ascii_lowercase());
-                last_dash = false;
-            } else if !last_dash && !part.is_empty() {
-                part.push('-');
-                last_dash = true;
-            }
-        }
-        while part.ends_with('-') {
-            part.pop();
-        }
+        let part = slug(segment);
         if !part.is_empty() {
             parts.push(part);
         }
@@ -1208,17 +1378,37 @@ fn render_step(step: &RenderedStep) -> String {
         format!("method = {}", toml_quote(&step.method)),
         format!("path = {}", toml_quote(&step.path)),
     ];
+    if let Some(negative) = &step.negative {
+        body.push(format!(
+            "negative = {{ operation = {}, in = {}, field = {}, rule = {} }}",
+            toml_quote(&negative.operation),
+            toml_quote(negative.place.as_str()),
+            toml_quote(&negative.field),
+            toml_quote(negative.rule.as_str()),
+        ));
+    }
+    if !step.headers.is_empty() {
+        let entries = step
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{} = {}", render_toml_key(name), toml_quote(value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        body.push(format!("headers = {{ {entries} }}"));
+    }
     if let Some(json) = &step.json {
         body.push(format!("json = {}", render_toml_value(json)));
     }
-    body.push(format!(
-        "expect_status = [{}]",
-        step.expect_status
-            .iter()
-            .map(u16::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
+    if !step.expect_status.is_empty() {
+        body.push(format!(
+            "expect_status = [{}]",
+            step.expect_status
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if !step.save.is_empty() {
         let entries = step
             .save

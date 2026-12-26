@@ -885,6 +885,7 @@ fn observed_evidence_inverts_exactly_with_route_identities() {
                     response_json_present: true,
                     response_content_type: Some("application/json".to_owned()),
                     error: None,
+                    negative: None,
                 }],
                 all_statuses_matched: true,
                 has_errors: false,

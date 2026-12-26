@@ -1493,6 +1493,7 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
             response_json: Some(json!({ "id": "run", "run_id": "seven" })),
             response_content_type: Some("application/json".to_owned()),
             error: None,
+            negative: None,
         }],
     };
     let target = ProbeTarget {

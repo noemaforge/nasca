@@ -201,7 +201,7 @@ pub fn check_plan_against(plan: &ProbePlan, contract: &Value) -> PlanCheck {
         .iter()
         .map(|step| Step {
             method: step.method.as_str().to_owned(),
-            path: segments(&canonical_step_path(&step.path)),
+            path: segments(&canonical_step_path(step.operation_path())),
             params: step_params(&step.path, step.headers.keys()),
             statuses: step.expect_status.clone(),
             has_body: step.body.is_some() || step.json.is_some(),
@@ -652,7 +652,8 @@ impl Side {
         let reached: BTreeSet<usize> = self
             .steps
             .iter()
-            .filter(|step| step.status.is_some())
+            // A refusal of invalid input does not reach the operation's work.
+            .filter(|step| step.status.is_some() && step.negative.is_none())
             .filter_map(|step| {
                 select_operation(
                     &table,

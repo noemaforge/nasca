@@ -431,6 +431,7 @@ fn run_in_workspace(options: DemoOptions, workspace: &Workspace) -> Result<DemoR
         json: None,
         expect_status: vec![200],
         save: BTreeMap::new(),
+        negative: None,
     };
     let plan = ProbePlan::new(
         server.base_url(),

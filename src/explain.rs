@@ -1350,7 +1350,8 @@ pub(crate) fn matching_probe_runs(
         };
         let mut steps = Vec::new();
         for step in &summary.steps {
-            if !step.status_matched {
+            // A refusal of invalid input does not show that the route works.
+            if !step.status_matched || step.negative.is_some() {
                 continue;
             }
             let step_path =

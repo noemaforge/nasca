@@ -1605,6 +1605,10 @@ impl ProbeIndex {
             };
             index.has_summary = true;
             for step in steps {
+                // A refusal of invalid input does not confirm the operation.
+                if step.get("negative").is_some_and(|value| !value.is_null()) {
+                    continue;
+                }
                 let method = step.get("method").and_then(serde_json::Value::as_str);
                 let path = step
                     .get("path_template")
