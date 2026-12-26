@@ -583,6 +583,17 @@ pub struct ProbePlan {
     allow_negative_mutations: bool,
 }
 
+impl Step {
+    /// Who sends the step, for the fence.
+    const fn caller(&self) -> Caller {
+        if self.negative.is_some() {
+            Caller::Negative
+        } else {
+            Caller::Step
+        }
+    }
+}
+
 impl ProbePlan {
     /// Construct a plan from already-typed parts under `policy`.
     ///
@@ -642,8 +653,7 @@ impl ProbePlan {
     /// The first negative step that needs an opt-in which the plan lacks.
     fn refused_mutation(&self) -> Option<&Step> {
         self.steps.iter().find(|step| {
-            step.negative.is_some()
-                && method_refusal(Caller::Negative, step.method.as_str(), self.grant()).is_some()
+            method_refusal(step.caller(), step.method.as_str(), self.grant()).is_some()
         })
     }
 
@@ -1660,11 +1670,7 @@ fn execute_step_inner(
     };
 
     let prepared = PreparedRequest {
-        caller: if step.negative.is_some() {
-            Caller::Negative
-        } else {
-            Caller::Step
-        },
+        caller: step.caller(),
         grant,
         method: step.method,
         url: resolved,
@@ -5574,6 +5580,60 @@ expect_status = [200]
         let requests = server.finish();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].header("x-api-key"), Some("left-right"));
+    }
+
+    #[test]
+    fn every_request_asks_the_fence_whatever_was_checked_before() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let local = format!("http://{}/", listener.local_addr().unwrap());
+        let open = Grant {
+            allow_remote: true,
+            confirm_remote: true,
+            mutations: true,
+        };
+        for (caller, url, method, grant) in [
+            // Nothing listens at .invalid, so a request that was sent has another error.
+            (
+                Caller::Step,
+                "http://api.invalid/",
+                Method::Get,
+                Grant::default(),
+            ),
+            (
+                Caller::Tool,
+                "http://api.invalid/",
+                Method::Get,
+                Grant {
+                    confirm_remote: false,
+                    ..open
+                },
+            ),
+            (Caller::Tool, &local, Method::Delete, Grant::default()),
+            (
+                Caller::Negative,
+                &local,
+                Method::Post,
+                Grant {
+                    mutations: false,
+                    ..open
+                },
+            ),
+        ] {
+            let url = Url::parse(url).unwrap();
+            let request = PreparedRequest {
+                caller,
+                grant,
+                method,
+                url: url.clone(),
+                headers: Vec::new(),
+                body: None,
+            };
+            let agent = http_agent(&url, Duration::from_secs(1), "test");
+            let err = send_request(&agent, &request, "x").unwrap_err();
+            assert!(matches!(err, ProbeRunError::InvalidRequest { .. }), "{err}");
+        }
+        assert!(listener.accept().is_err(), "a request was sent");
     }
 
     #[test]

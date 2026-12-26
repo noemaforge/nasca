@@ -3759,17 +3759,21 @@ tool widens it.
   every request. The server URL in the contract is never used, only `--base-url`.
 - **Only what the contract declares.** An unknown argument is refused. A path argument
   is one encoded segment, so it cannot lead to another path. The agent cannot set
-  `Host`, `Content-Type`, `Authorization`, `Cookie` and other headers that belong to
-  HTTP or to the credential. Without `--allow-mutations` it cannot set
-  `X-HTTP-Method-Override` and the like either. Redirects are reported, not followed.
+  `Host`, `Content-Type`, `Authorization`, `Cookie`, `X-Forwarded-*`, `X-Original-URL`
+  and other headers that belong to HTTP or to a proxy, nor a parameter that is an API
+  key in any security scheme of the contract. Without `--allow-mutations` it cannot set
+  `X-HTTP-Method-Override` and the like either. Such parameters are named in the tool.
+  A header that only your API gives a special meaning is not known to Nasca.
+  Redirects are reported, not followed.
 - **The credential stays with the server.** `NASCA_PROBE_TOKEN` is sent only to
   operations whose contract asks for a credential, in the form of its security scheme:
   bearer, OAuth 2, OpenID Connect, basic, digest, or an API key in a header. Without a
   token such a call is refused with `missing_credential`. Nasca does not show the token
   to the agent, but an API that repeats request headers in its answers would.
 - **Prose is left out.** Summaries and descriptions of the contract are not shown,
-  because an agent could take them for instructions. Path and field names, enum
-  values and captured examples are shown, and so are the answers of the API.
+  because an agent could take them for instructions. Path and field names, patterns,
+  the values of `enum`, `const` and `default`, and captured examples are shown, and so
+  are the answers of the API.
 
 ```bash
 nasca serve                                        # the workspace in ., at http://127.0.0.1:8080
@@ -3814,14 +3818,18 @@ The arguments are the same in both forms: an object for each of `path`, `query`,
 {"name": "getNode", "arguments": {"path": {"id": "3f0e6b0a-0000-4000-8000-000000000001"}}}
 ```
 
-The result has `operation`, `status`, `content_type` and `body`. A status of 400 or
-more is marked as an error. A body is limited to 1 MiB, and one that is not text is left
-out with a `note`. A call that sent nothing or got no answer has
-`{"error": {"code", "message"}}`.
+Nasca does not check the values against the schema; the API does. `null` for an
+optional argument or body means that it is not sent.
+
+The result has `operation`, `status`, `content_type` and `body`, and the `location` of a
+redirect. A status of 400 or more is marked as an error. A body that is not text is left
+out with a `note`. Integers beyond 64 bits lose digits. A call that was refused, that
+failed, or whose answer has more than 1 MiB has `{"error": {"code", "message"}}`. A tool
+that does not exist is an error of the protocol.
 
 Not supported: WebSocket and event-stream routes and static fallbacks (withheld), file
-uploads and other bodies that are not JSON, form fields or text, parameters with an
-unusual `style`, and API keys in a query or a cookie.
+uploads and other bodies that are not JSON, form fields or text, parameters that
+take objects or have an unusual `style`, and API keys in a query or a cookie.
 
 ### `nasca completions <SHELL>`
 

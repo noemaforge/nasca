@@ -30,8 +30,8 @@ use crate::core::serve::{
     GENERIC_TOOL, Operation, Outcome, Surface, call, split, surface as make_surface,
 };
 use crate::export::{
-    Bundle, BundleManifest, BundleOperation, ExportError, ExportSource, all_operations,
-    from_documents,
+    BUNDLE_FORMAT_VERSION, Bundle, BundleManifest, BundleOperation, ExportError, ExportSource,
+    all_operations, from_documents,
 };
 use crate::io::pointer::{STATIC_FALLBACK_POINTER, route_pointer, unescape_token};
 use crate::io::probe_runner::{
@@ -78,14 +78,40 @@ const TRANSPORT_HEADERS: [&str; 17] = [
     "upgrade",
 ];
 
-/// Parameters that some servers take for the method of the request.
-const METHOD_OVERRIDES: [&str; 5] = [
-    "_method",
+/// Headers that a proxy sets and some servers take for the path or the host.
+const PROXY_HEADERS: [&str; 5] = [
+    "x-host",
+    "x-original-host",
+    "x-original-uri",
+    "x-original-url",
+    "x-rewrite-url",
+];
+
+/// Parameters that some servers take for the method of the request, as
+/// [`plain_name`] writes them.
+const METHOD_OVERRIDES: [&str; 6] = [
+    "-method",
     "x-http-method",
     "x-http-method-override",
     "x-method",
     "x-method-override",
+    "x-original-method",
 ];
+
+/// A parameter name as servers compare it: some do not tell `_` from `-`, and some
+/// read `name[]` as `name`.
+fn plain_name(name: &str) -> String {
+    let name = name.split('[').next().unwrap_or(name).trim();
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// Whether a header belongs to HTTP or to a proxy.
+fn is_transport_header(name: &str) -> bool {
+    let name = plain_name(name);
+    TRANSPORT_HEADERS.contains(&name.as_str())
+        || PROXY_HEADERS.contains(&name.as_str())
+        || name.starts_with("x-forwarded-")
+}
 
 /// Where the contract comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +250,7 @@ pub struct Answer {
     /// Its `Location`, which was not followed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
-    /// The body: JSON as it is, other text as a string.
+    /// The body: parsed JSON, or other text as a string.
     pub body: Value,
     /// Why there is no body, or no JSON where the API promised some.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -741,7 +767,9 @@ impl Api {
         endpoint.fill(arguments, &mut request)?;
         endpoint.authorize(self.token.as_deref(), &mut request)?;
         let failed = |err: crate::io::probe_runner::ProbeRunError| {
-            CallError::new("request_failed", err.to_string())
+            let message = err.to_string();
+            let message = message.strip_prefix("probe step ").unwrap_or(&message);
+            CallError::new("request_failed", message)
         };
         let response = send_request(&self.agent, &request, &route).map_err(failed)?;
         let status = response.status().as_u16();
@@ -839,6 +867,12 @@ fn read_bundle(
             printable(&err.to_string())
         ))
     })?;
+    if manifest.format_version != BUNDLE_FORMAT_VERSION {
+        return Err(untrusted(format!(
+            "its format is {}, and this Nasca reads {BUNDLE_FORMAT_VERSION}",
+            printable(&manifest.format_version)
+        )));
+    }
     let (openapi, evidence) = (read(OPENAPI_FILENAME)?, read(EVIDENCE_FILENAME)?);
     let signed_by = match (&manifest.signature, trusted_keys) {
         (Some(signature), None) => {
@@ -905,6 +939,7 @@ impl Endpoint {
                 })
             });
         let credential = read_credential(contract, &operation.security);
+        let api_keys = api_keys(contract);
         let mut parameters: Vec<Parameter> = Vec::new();
         let mut left_out = Vec::new();
         for parameter in operation.parameters.as_array().into_iter().flatten() {
@@ -915,14 +950,12 @@ impl Endpoint {
             let (Some(name), Some(place)) = (text("name"), place) else {
                 continue;
             };
-            let lower = name.to_ascii_lowercase();
-            let is_credential = matches!(&credential, Credential::Headers { headers, .. }
-                if headers.iter().any(|(header, _)| header.eq_ignore_ascii_case(name)));
-            let kept_back = (place == Place::Header
-                && (TRANSPORT_HEADERS.contains(&lower.as_str()) || is_credential))
+            let plain = plain_name(name);
+            let kept_back = (place == Place::Header && is_transport_header(name))
+                || api_keys.contains(&(place.name().to_owned(), plain.clone()))
                 || (place != Place::Path
                     && !mutations
-                    && METHOD_OVERRIDES.contains(&lower.as_str()));
+                    && METHOD_OVERRIDES.contains(&plain.as_str()));
             if kept_back {
                 left_out.push(format!("{} {}", place.name(), printable(name)));
                 continue;
@@ -945,7 +978,8 @@ impl Endpoint {
                     .and_then(Value::as_bool)
                     .unwrap_or(default_style == "form"),
                 unusual: text("style").is_some_and(|style| style != default_style)
-                    || parameter.get("content").is_some(),
+                    || parameter.get("content").is_some()
+                    || has_objects(contract, parameter.get("schema")),
             });
         }
         let path = split_path(&operation.path, &parameters);
@@ -981,6 +1015,13 @@ impl Endpoint {
         let mut problems = Vec::new();
         if !self.left_out.is_empty() {
             problems.push(format!("Not for you to set: {}.", self.left_out.join(", ")));
+        }
+        for parameter in self.parameters.iter().filter(|one| one.unusual) {
+            problems.push(format!(
+                "The {} parameter {} cannot be sent.",
+                parameter.place.name(),
+                printable(&parameter.name)
+            ));
         }
         if let Some(body) = &self.body
             && body.form.is_none()
@@ -1199,7 +1240,7 @@ impl Endpoint {
                 Some(_) => Err(CallError::arguments("the operation has no body")),
             };
         };
-        let Some(given) = given else {
+        let Some(given) = given.filter(|given| body.required || !given.is_null()) else {
             if body.required {
                 return Err(CallError::arguments("`body` is required"));
             }
@@ -1425,6 +1466,34 @@ fn read_credential(contract: &Value, security: &Value) -> Credential {
     }
 }
 
+/// Place and name of every API key of the contract, also of those that the operation
+/// does not ask for: an agent must not act under a credential of its own.
+fn api_keys(contract: &Value) -> BTreeSet<(String, String)> {
+    let schemes = contract.pointer("/components/securitySchemes");
+    schemes
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, scheme)| {
+            let scheme = resolve_local_ref(contract, scheme, 0);
+            let text = |key: &str| scheme.get(key).and_then(Value::as_str);
+            (text("type") == Some("apiKey"))
+                .then(|| Some((text("in")?.to_owned(), plain_name(text("name")?))))?
+        })
+        .collect()
+}
+
+/// Whether a parameter takes objects, or lists of anything but scalars.
+fn has_objects(contract: &Value, schema: Option<&Value>) -> bool {
+    let is = |schema: &Value, name: &str| schema.get("type").is_some_and(|one| one == name);
+    let Some(schema) = schema.map(|schema| resolve_local_ref(contract, schema, 0)) else {
+        return false;
+    };
+    let items = schema.get("items").filter(|_| is(schema, "array"));
+    let items = items.map(|items| resolve_local_ref(contract, items, 0));
+    is(schema, "object") || items.is_some_and(|items| is(items, "object") || is(items, "array"))
+}
+
 fn scheme_header(scheme: &Value) -> Option<(String, &'static str)> {
     let text = |key: &str| scheme.get(key).and_then(Value::as_str);
     let authorization = |prefix| Some(("Authorization".to_owned(), prefix));
@@ -1438,8 +1507,7 @@ fn scheme_header(scheme: &Value) -> Option<(String, &'static str)> {
         },
         "apiKey" if text("in") == Some("header") => {
             let name = text("name")?;
-            let lower = name.to_ascii_lowercase();
-            let framing = TRANSPORT_HEADERS.contains(&lower.as_str()) && lower != "authorization";
+            let framing = is_transport_header(name) && plain_name(name) != "authorization";
             (!framing).then(|| (name.to_owned(), ""))
         }
         _ => None,
@@ -1477,57 +1545,96 @@ impl<'a> Definitions<'a> {
         };
         let mut out = Map::new();
         for (key, value) in members {
-            let value = match key.as_str() {
-                "$ref" => {
-                    let token = value
-                        .as_str()
-                        .and_then(|one| one.strip_prefix(SCHEMA_PREFIX));
-                    let name = token.and_then(|token| unescape_token(token).ok());
-                    let (Some(token), Some(name)) = (token, name) else {
-                        continue;
-                    };
-                    if self.component(&name).is_none() {
-                        continue;
-                    }
-                    if self.seen.insert(name.clone()) {
-                        self.pending.push(name);
-                    }
-                    json!(format!("#/$defs/{token}"))
-                }
-                "properties" | "patternProperties" | "dependentSchemas" | "$defs"
-                | "definitions" => match value {
-                    Value::Object(map) => Value::Object(
-                        map.iter()
-                            .map(|(name, one)| (name.clone(), self.schema(one)))
-                            .collect(),
-                    ),
-                    _ => continue,
-                },
-                "allOf" | "anyOf" | "oneOf" | "prefixItems" => match value {
-                    Value::Array(list) => {
-                        Value::Array(list.iter().map(|one| self.schema(one)).collect())
-                    }
-                    _ => continue,
-                },
-                "items"
-                | "additionalProperties"
-                | "not"
-                | "if"
-                | "then"
-                | "else"
-                | "contains"
-                | "propertyNames"
-                | "unevaluatedItems"
-                | "unevaluatedProperties"
-                | "contentSchema" => self.schema(value),
-                "description" | "title" | "$comment" | "example" | "examples" | "externalDocs"
-                | "xml" | "discriminator" | "$id" | "$schema" => continue,
-                extension if extension.starts_with("x-") => continue,
-                _ => value.clone(),
-            };
-            out.insert(key.clone(), value);
+            if let Some(value) = self.keyword(key, value) {
+                out.insert(key.clone(), value);
+            }
         }
         Value::Object(out)
+    }
+
+    /// The value of a keyword, or `None` to leave it out. Only keywords of JSON Schema
+    /// that say what is allowed stay, and only with a value that they can have: a
+    /// client may refuse the whole tool list for one schema that is not valid, and
+    /// anything else may be prose.
+    fn keyword(&mut self, key: &str, value: &Value) -> Option<Value> {
+        let is_schema = |value: &Value| value.is_object() || value.is_boolean();
+        let names = |value: &Value| {
+            value.as_array().is_some_and(|names| {
+                let unique: BTreeSet<Option<&str>> = names.iter().map(Value::as_str).collect();
+                unique.len() == names.len() && !unique.contains(&None)
+            })
+        };
+        let valid = match key {
+            "$ref" => {
+                let token = value.as_str()?.strip_prefix(SCHEMA_PREFIX)?;
+                let name = unescape_token(token).ok()?;
+                self.component(&name)?;
+                if self.seen.insert(name.clone()) {
+                    self.pending.push(name);
+                }
+                return Some(json!(format!("#/$defs/{token}")));
+            }
+            "properties" | "patternProperties" | "dependentSchemas" => {
+                let map = value.as_object()?.iter();
+                return Some(Value::Object(
+                    map.map(|(name, one)| (name.clone(), self.schema(one)))
+                        .collect(),
+                ));
+            }
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                let list = value.as_array().filter(|list| !list.is_empty())?;
+                return Some(Value::Array(
+                    list.iter().map(|one| self.schema(one)).collect(),
+                ));
+            }
+            "items"
+            | "additionalProperties"
+            | "if"
+            | "then"
+            | "else"
+            | "contains"
+            | "propertyNames"
+            | "unevaluatedItems"
+            | "unevaluatedProperties" => {
+                return is_schema(value).then(|| self.schema(value));
+            }
+            "not" => {
+                let schema = is_schema(value).then(|| self.schema(value))?;
+                // Nothing is left of it, and `not` of everything allows nothing.
+                let emptied = schema.as_object().is_some_and(Map::is_empty);
+                return (!emptied).then_some(schema);
+            }
+            "type" => {
+                let known = |value: &Value| {
+                    value.as_str().is_some_and(|name| {
+                        [
+                            "array", "boolean", "integer", "null", "number", "object", "string",
+                        ]
+                        .contains(&name)
+                    })
+                };
+                known(value)
+                    || (names(value)
+                        && value
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty() && list.iter().all(known)))
+            }
+            "format" => value
+                .as_str()
+                .is_some_and(|name| !name.contains(char::is_whitespace)),
+            "pattern" => value.is_string(),
+            "enum" => value.is_array(),
+            "const" | "default" => true,
+            "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
+            "multipleOf" => value.as_f64().is_some_and(|number| number > 0.0),
+            "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties"
+            | "maxProperties" | "minContains" | "maxContains" => value.is_u64(),
+            "uniqueItems" | "deprecated" | "readOnly" | "writeOnly" => value.is_boolean(),
+            "required" => names(value),
+            "dependentRequired" => value.as_object().is_some_and(|map| map.values().all(names)),
+            _ => false,
+        };
+        valid.then(|| value.clone())
     }
 
     /// The responses: schemas, headers, and the examples of the contract.
