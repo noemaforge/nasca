@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::core::fingerprint::{local_target, resolve_local_ref};
 use crate::core::fragment::Citation;
 use crate::core::security::{
-    Category, Classification, Confidence, Decision, Dictionary, Element, Entry, Kind, Override,
-    Rule, Selector, classify, override_for, review, spelling, words,
+    Basis, Category, Classification, Confidence, Decision, Dictionary, Element, Entry, Kind,
+    Override, Rule, Selector, classify, override_for, review, spelling, words,
 };
 use crate::export::{ExportError, ExportSource, SourceMapEntry, all_operations, build};
 use crate::io::pointer::{append_token, schema_pointer};
@@ -300,6 +300,8 @@ fn checked_override(entry: OverrideEntry) -> Result<(Override, String), String> 
 struct Found {
     /// The scope that the element is a member of.
     scope: usize,
+    /// The schema whose name this is; without one the name is its own.
+    schema: Option<String>,
     name: Vec<String>,
     kind: Kind,
     format: Option<String>,
@@ -323,12 +325,12 @@ struct Walk<'a> {
     scopes: Vec<Scope>,
     /// The scopes that a schema was visited in.
     visited: HashMap<*const Value, Vec<usize>>,
-    /// The schemas that a scope refers to.
-    references: Vec<(usize, *const Value)>,
+    /// The schemas that a scope refers to, with the reference.
+    references: Vec<(usize, &'a str, &'a Value)>,
     /// The types that a schema allows, as far as they are known.
     types: HashMap<*const Value, Option<u8>>,
-    /// Whether a schema has fields.
-    with_members: HashMap<*const Value, bool>,
+    /// Whether everything that a schema allows has fields.
+    only_members: HashMap<*const Value, bool>,
 }
 
 /// Every element of the contract that carries data, by pointer. Callbacks and
@@ -338,7 +340,7 @@ pub(crate) fn elements(
     contract: &Value,
     rules: &Rules,
     citations: &BTreeMap<String, SourceMapEntry>,
-) -> Vec<Element<SourceCitation>> {
+) -> Vec<Read> {
     let mut walk = Walk {
         contract,
         found: BTreeMap::new(),
@@ -347,7 +349,7 @@ pub(crate) fn elements(
         visited: HashMap::new(),
         references: Vec::new(),
         types: HashMap::new(),
-        with_members: HashMap::new(),
+        only_members: HashMap::new(),
     };
     for operation in all_operations(contract) {
         let shared = append_token("/paths", &operation.path);
@@ -382,7 +384,14 @@ pub(crate) fn elements(
             walk.shared(&schema_pointer(name), 0, name, schema);
         }
     }
+    walk.unvisited();
     walk.finish(rules, citations)
+}
+
+/// An element, and the schema that it was named after if not by its own name.
+pub(crate) struct Read {
+    pub(crate) element: Element<SourceCitation>,
+    pub(crate) schema: Option<String>,
 }
 
 fn members<'a>(node: &'a Value, key: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
@@ -449,19 +458,46 @@ impl<'a> Walk<'a> {
             self.element(pointer, 0, name, Some(schema));
             self.children(pointer, schema, scope);
         }
+        for (_, media) in members(node, "content") {
+            for (part, encoding) in members(media, "encoding") {
+                let part = append_token(&append_token(pointer, "encoding"), part);
+                let headers = append_token(&part, "headers");
+                for (name, header) in members(encoding, "headers") {
+                    self.carrier(&append_token(&headers, name), name, header);
+                }
+            }
+        }
+    }
+
+    /// Schemas that are only reached by a reference, such as `#/definitions/A`.
+    fn unvisited(&mut self) {
+        let mut next = 0;
+        while let Some((_, reference, target)) = self.references.get(next).copied() {
+            next += 1;
+            let pointer = reference.trim_start_matches('#');
+            if pointer.is_empty() || self.visited.contains_key(&std::ptr::from_ref(target)) {
+                continue;
+            }
+            let name = reference_name(reference).unwrap_or_default();
+            self.shared(pointer, 0, &name, target);
+        }
     }
 
     /// A schema that is declared to be referred to. One with members is judged
     /// by them, and by the fields that hold it, not by its own name.
     fn shared(&mut self, pointer: &str, scope: usize, name: &str, schema: &'a Value) {
-        let own = if self.has_members(schema) { "" } else { name };
+        let own = if self.only_members(schema, 0) {
+            ""
+        } else {
+            name
+        };
         self.element(pointer, scope, own, Some(schema));
         let scope = self.scope(name);
         self.children(pointer, schema, scope);
     }
 
     fn element(&mut self, pointer: &str, scope: usize, name: &str, schema: Option<&'a Value>) {
-        let mut names = vec![words(name)];
+        let mut names = vec![(None, words(name))];
         let mut formats = BTreeSet::new();
         let mut kind = Kind::Text;
         if let Some(schema) = schema {
@@ -472,12 +508,17 @@ impl<'a> Walk<'a> {
             };
             for part in self.parts(schema) {
                 formats.extend(part.get("format").and_then(Value::as_str));
-                // `current: Password` is a password.
-                if let Some(target) = self.target(part)
-                    && let Some(name) = part.get("$ref").and_then(shared_name)
-                    && !self.has_members(target)
+                // `current: Password` is a password. Of another file only the name
+                // is known.
+                let Some(reference) = part.get("$ref").and_then(Value::as_str) else {
+                    continue;
+                };
+                let target = self.target(part);
+                if !target.is_some_and(|target| self.only_members(target, 0))
+                    && let Some(name) = reference_name(reference)
                 {
-                    names.push(words(&name));
+                    let words = words(&name);
+                    names.push((Some(name), words));
                 }
             }
         }
@@ -490,11 +531,12 @@ impl<'a> Walk<'a> {
                 .collect()
         };
         let found = self.found.entry(pointer.to_owned()).or_default();
-        for (index, name) in names.into_iter().enumerate() {
+        for (schema, name) in names {
             for format in &formats {
                 found.push(Found {
                     // The name of a schema stands for itself.
-                    scope: if index == 0 { scope } else { 0 },
+                    scope: if schema.is_none() { scope } else { 0 },
+                    schema: schema.clone(),
                     name: name.clone(),
                     kind,
                     format: format.clone(),
@@ -509,8 +551,10 @@ impl<'a> Walk<'a> {
             .entry(std::ptr::from_ref(schema))
             .or_default()
             .push(scope);
-        if let Some(target) = self.target(schema) {
-            self.references.push((scope, std::ptr::from_ref(target)));
+        if let Some(target) = self.target(schema)
+            && let Some(reference) = schema.get("$ref").and_then(Value::as_str)
+        {
+            self.references.push((scope, reference, target));
         }
         for (name, property) in members(schema, "properties") {
             let pointer = append_token(&append_token(pointer, "properties"), name);
@@ -634,17 +678,48 @@ impl<'a> Walk<'a> {
         types
     }
 
-    fn has_members(&mut self, schema: &'a Value) -> bool {
+    /// Whether everything that a schema allows, but for null, has fields. Then its
+    /// members are judged and its name is not. A schema that also allows a plain
+    /// value or fields without a name keeps its name.
+    fn only_members(&mut self, schema: &'a Value, depth: usize) -> bool {
+        if depth > MAX_TYPE_DEPTH {
+            return false;
+        }
         let key = std::ptr::from_ref(schema);
-        if let Some(known) = self.with_members.get(&key) {
+        if let Some(known) = self.only_members.get(&key) {
             return *known;
         }
-        let found = self
-            .parts(schema)
+        // The answer inside a cycle.
+        self.only_members.insert(key, false);
+        let plain = |name: &Value| !matches!(name.as_str(), Some("object" | "null"));
+        let open = match schema.get("type") {
+            Some(Value::Array(names)) => names.iter().any(plain),
+            Some(name) => plain(name),
+            None => false,
+        } || ["additionalProperties", "unevaluatedProperties"]
             .iter()
-            .any(|part| members(part, "properties").next().is_some());
-        self.with_members.insert(key, found);
-        found
+            .any(|key| schema.get(key).is_some_and(Value::is_object));
+        let mut only = members(schema, "properties").next().is_some();
+        if let Some(target) = self.target(schema) {
+            only |= self.only_members(target, depth + 1);
+        }
+        for part in list(schema, "allOf") {
+            only |= self.only_members(part, depth + 1);
+        }
+        for key in ["anyOf", "oneOf"] {
+            let mut alternatives = 0;
+            let mut all = true;
+            for part in list(schema, key) {
+                if self.types(part, 0) != Some(NULL) {
+                    alternatives += 1;
+                    all &= self.only_members(part, depth + 1);
+                }
+            }
+            only |= alternatives > 0 && all;
+        }
+        let only = only && !open;
+        self.only_members.insert(key, only);
+        only
     }
 
     /// The names of a scope and of every scope that refers to it.
@@ -665,13 +740,14 @@ impl<'a> Walk<'a> {
         owners
     }
 
-    fn finish(
-        mut self,
-        rules: &Rules,
-        citations: &BTreeMap<String, SourceMapEntry>,
-    ) -> Vec<Element<SourceCitation>> {
-        for (from, target) in std::mem::take(&mut self.references) {
-            for scope in self.visited.get(&target).into_iter().flatten() {
+    fn finish(mut self, rules: &Rules, citations: &BTreeMap<String, SourceMapEntry>) -> Vec<Read> {
+        for (from, _, target) in std::mem::take(&mut self.references) {
+            for scope in self
+                .visited
+                .get(&std::ptr::from_ref(target))
+                .into_iter()
+                .flatten()
+            {
                 if let Some(scope) = self.scopes.get_mut(*scope) {
                     scope.referrers.insert(from);
                 }
@@ -697,43 +773,63 @@ impl<'a> Walk<'a> {
                 format: found.format.clone(),
                 citation: citation.clone(),
             };
-            if let [only] = found.as_slice() {
-                elements.push(element(only));
-                continue;
-            }
-            // Of several readings the surest counts, but when an override applies
-            // to some, then the surest of those that the first one applies to.
-            let applied: Vec<Option<&Override>> = found
-                .iter()
-                .map(|found| override_for(&rules.overrides, pointer, &found.name))
-                .collect();
-            let first = applied.iter().flatten().next();
-            let mut best: Option<(Option<Confidence>, &Found)> = None;
-            for (found, applied) in found.iter().copied().zip(&applied) {
-                if applied.as_ref() != first {
-                    continue;
-                }
-                let sure = *judged.entry(found).or_insert_with(|| {
-                    classify(&rules.dictionary, &element(found)).map(|found| found.confidence)
-                });
-                if best.as_ref().is_none_or(|(known, _)| *known < sure) {
-                    best = Some((sure, found));
-                }
-            }
-            elements.extend(best.map(|(_, found)| element(found)));
+            let chosen = if let [only] = found.as_slice() {
+                Some(*only)
+            } else {
+                strongest(&found, &rules.overrides, pointer, |found| {
+                    *judged.entry(found).or_insert_with(|| {
+                        classify(&rules.dictionary, &element(found)).map(|class| class.confidence)
+                    })
+                })
+            };
+            elements.extend(chosen.map(|found| Read {
+                element: element(found),
+                schema: found.schema.clone(),
+            }));
         }
         elements
     }
 }
 
-/// The name of the shared schema that a `$ref` leads to.
-fn shared_name(reference: &Value) -> Option<String> {
-    let (parent, name) = reference.as_str()?.rsplit_once('/')?;
-    ["/schemas", "/$defs", "/definitions"]
+/// Of the ways to read one element, the one that counts. An override for its
+/// pointer or its own name decides. Otherwise the surest reading counts, each
+/// with the override for its name. When none is sensitive, one that an override
+/// cleared is preferred, so that the report lists it.
+fn strongest<'a>(
+    found: &[&'a Found],
+    overrides: &[Override],
+    pointer: &str,
+    mut classified: impl FnMut(&'a Found) -> Option<Confidence>,
+) -> Option<&'a Found> {
+    let applied = |found: &Found| override_for(overrides, pointer, &found.name);
+    let decided = found
         .iter()
-        .any(|end| parent.ends_with(end))
-        .then(|| crate::io::pointer::unescape_token(name).ok())
-        .flatten()
+        .any(|found| found.schema.is_none() && applied(found).is_some());
+    let mut best: Option<((Option<Confidence>, bool), &Found)> = None;
+    for found in found.iter().copied() {
+        let rank = if decided {
+            if found.schema.is_some() {
+                continue;
+            }
+            (classified(found), true)
+        } else {
+            match applied(found).map(|applied| applied.decision) {
+                Some(Decision::NotSensitive) => (None, true),
+                Some(Decision::Sensitive { confidence, .. }) => (Some(confidence), true),
+                None => (classified(found), false),
+            }
+        };
+        if best.as_ref().is_none_or(|(known, _)| *known < rank) {
+            best = Some((rank, found));
+        }
+    }
+    best.map(|(_, found)| found)
+}
+
+/// The name of the schema that a `$ref` leads to.
+fn reference_name(reference: &str) -> Option<String> {
+    let (_, name) = reference.rsplit_once('/')?;
+    crate::io::pointer::unescape_token(name).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -782,6 +878,10 @@ pub struct ReportedElement {
     /// How sure that is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<Confidence>,
+    /// The schema that the element refers to, when it was judged by the name of
+    /// that schema and not by its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// What the dictionary says, also when an override was applied.
     pub dictionary: Option<Classification>,
     /// The override that was applied.
@@ -828,7 +928,16 @@ pub fn run(source: &ExportSource, rules: &Rules) -> Result<SecurityReport, Secur
             },
         ))
     })?;
-    let elements = elements(&contract, rules, &bundle.source_map.elements);
+    let mut schemas = BTreeMap::new();
+    let elements: Vec<_> = elements(&contract, rules, &bundle.source_map.elements)
+        .into_iter()
+        .map(|read| {
+            if let Some(schema) = read.schema {
+                schemas.insert(read.element.pointer.clone(), schema);
+            }
+            read.element
+        })
+        .collect();
     let reviewed = elements.len();
     let result = review(&rules.dictionary, &rules.overrides, elements);
     let reported = |entry: &Override| ReportedOverride {
@@ -836,6 +945,7 @@ pub fn run(source: &ExportSource, rules: &Rules) -> Result<SecurityReport, Secur
         reason: rules.reason(entry),
     };
     let element = |entry: Entry, citation| ReportedElement {
+        schema: schemas.get(&entry.pointer).cloned(),
         pointer: entry.pointer,
         category: entry.verdict.outcome.map(|(category, _)| category),
         confidence: entry.verdict.outcome.map(|(_, confidence)| confidence),
@@ -880,9 +990,10 @@ impl ReportedElement {
             (None, Some(found)) => format!(
                 "rule {}, by {}",
                 found.rule,
-                match found.basis {
-                    crate::core::security::Basis::Name => "name",
-                    crate::core::security::Basis::Format => "format",
+                match (found.basis, &self.schema) {
+                    (Basis::Format, _) => "format".to_owned(),
+                    (Basis::Name, None) => "name".to_owned(),
+                    (Basis::Name, Some(schema)) => format!("the name of schema {schema}"),
                 }
             ),
             (None, None) => String::new(),
@@ -1040,7 +1151,7 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
         let contract = serde_json::to_value(&yaml).expect("json");
         let found: Vec<String> = elements(&contract, &shipped(), &BTreeMap::new())
             .into_iter()
-            .map(|element| element.pointer)
+            .map(|read| read.element.pointer)
             .collect();
         let expected: Vec<String> = contract_elements(&yaml)
             .into_iter()
@@ -1081,7 +1192,10 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
 
     /// The pointers of the sensitive elements.
     fn sensitive(contract: &Value, rules: &Rules) -> Vec<String> {
-        let elements = elements(contract, rules, &BTreeMap::new());
+        let elements = elements(contract, rules, &BTreeMap::new())
+            .into_iter()
+            .map(|read| read.element)
+            .collect();
         review(&rules.dictionary, &rules.overrides, elements)
             .uncited
             .into_iter()
@@ -1210,6 +1324,167 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
         check(
             json!({"A": {"patternProperties": {"^password$": {"type": "string"}, ".*": {}}}}),
             &["A/patternProperties/^password$"],
+        );
+    }
+
+    #[test]
+    fn only_a_schema_that_always_has_fields_loses_its_name() {
+        let fields = json!({"type": "object", "properties": {"id": {"type": "string"}}});
+        let text = json!({"type": "string"});
+        for (schema, by_fields) in [
+            (fields.clone(), true),
+            (json!({"allOf": [{"description": "x"}, fields]}), true),
+            (json!({"oneOf": [fields, {"type": "null"}]}), true),
+            (json!({"oneOf": [fields, fields]}), true),
+            (json!({"oneOf": [text, fields]}), false),
+            (json!({"anyOf": [fields, {}]}), false),
+            (
+                json!({"type": ["string", "object"], "properties": {"id": text}}),
+                false,
+            ),
+            (
+                json!({"properties": {"id": text}, "additionalProperties": text}),
+                false,
+            ),
+            (json!({"properties": {}}), false),
+        ] {
+            let expected: &[&str] = if by_fields {
+                &[]
+            } else {
+                &["A/properties/current", "Password"]
+            };
+            check(
+                json!({
+                    "A": {"properties": {"current": {"$ref": "#/components/schemas/Password"}}},
+                    "Password": schema,
+                }),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn references_are_followed_wherever_they_lead() {
+        let contract = json!({
+            "definitions": {
+                "Login": {"properties": {
+                    "password": {"type": "string"},
+                    "next": {"$ref": "#/x-more/Next"},
+                }},
+            },
+            "x-more": {"Next": {"properties": {"ssn": {"type": "string"}}}},
+            "paths": {},
+            "components": {"schemas": {"A": {"properties": {
+                "login": {"$ref": "#/definitions/Login"},
+                "self": {"$ref": "#"},
+                "far": {"$ref": "other.yaml#/components/schemas/api~1key"},
+                "near": {"$ref": "#/components/schemas/A/$defs/Pwd"},
+            }, "$defs": {"Pwd": {"type": "string"}}}}},
+        });
+        assert_eq!(
+            sensitive(&contract, &shipped()),
+            [
+                "/components/schemas/A/$defs/Pwd",
+                "/components/schemas/A/properties/far",
+                "/components/schemas/A/properties/near",
+                "/definitions/Login/properties/password",
+                "/x-more/Next/properties/ssn",
+            ]
+        );
+    }
+
+    #[test]
+    fn owners_and_formats_that_are_easy_to_lose() {
+        let text = json!({"type": "string"});
+        let number = json!({"properties": {"number": text}});
+        check(
+            json!({"A": {"patternProperties": {"^card$": number}}}),
+            &["A/patternProperties/^card$/properties/number"],
+        );
+        // The name of a schema has no owner: this is no `card.number`.
+        check(
+            json!({
+                "A": {"properties": {"card": {"properties": {
+                    "x": {"$ref": "#/components/schemas/Number"},
+                }}}},
+                "Number": text,
+            }),
+            &[],
+        );
+        for key in ["then", "else"] {
+            check(
+                json!({"A": {"properties": {"x": {key: {"format": "email"}}}}}),
+                &["A/properties/x"],
+            );
+        }
+        // One response of two operations, whose schema a field refers to.
+        let responses = json!({"200": {"$ref": "#/components/responses/R"}});
+        let contract = json!({
+            "paths": {"/a": {
+                "get": {"responses": responses},
+                "put": {
+                    "responses": responses,
+                    "requestBody": {"content": {"multipart/form-data": {"encoding": {
+                        "f": {"headers": {"X-Token": {"schema": text}}},
+                    }}}},
+                },
+            }},
+            "components": {
+                "responses": {"R": {"content": {"a/b": {"schema": number}}}},
+                "schemas": {"A": {"properties": {"card": {
+                    "$ref": "#/components/responses/R/content/a~1b/schema",
+                }}}},
+            },
+        });
+        assert_eq!(
+            sensitive(&contract, &shipped()),
+            [
+                "/paths/GET ~1a/responses/200/properties/number",
+                "/paths/PUT ~1a/requestBody/encoding/f/headers/X-Token",
+                "/paths/PUT ~1a/responses/200/properties/number",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_override_for_a_schema_clears_only_the_name_of_that_schema() {
+        let refer = |name: &str| json!({"$ref": format!("#/components/schemas/{name}")});
+        let contract = json!({"paths": {}, "components": {"schemas": {
+            "A": {"properties": {
+                "api_key": refer("Token"),
+                "other": refer("Token"),
+                "x": {"oneOf": [refer("Token"), refer("Password")]},
+            }},
+            "Password": {"type": "string"},
+            "Token": {"type": "string"},
+        }}});
+        let mut rules = shipped();
+        rules
+            .add("[[override]]\nname = \"token\"\nsensitive = false\nreason = \"r\"\n")
+            .expect("overrides");
+        assert_eq!(
+            sensitive(&contract, &rules),
+            [
+                "/components/schemas/A/properties/api_key",
+                "/components/schemas/A/properties/x",
+                "/components/schemas/Password",
+            ]
+        );
+        let elements = elements(&contract, &rules, &BTreeMap::new())
+            .into_iter()
+            .map(|read| read.element)
+            .collect();
+        let dismissed: Vec<String> = review(&rules.dictionary, &rules.overrides, elements)
+            .dismissed
+            .into_iter()
+            .map(|entry| entry.pointer)
+            .collect();
+        assert_eq!(
+            dismissed,
+            [
+                "/components/schemas/A/properties/other",
+                "/components/schemas/Token",
+            ]
         );
     }
 

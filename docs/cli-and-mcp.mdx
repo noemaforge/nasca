@@ -746,11 +746,13 @@ overrides file is not valid.
   `diagnosis_type` and `has_disability` are findings.
 - Pagination names such as `next_page_token` and `next_token` are not findings, also
   at the end of a longer word. If yours holds a secret, add an override.
-- A schema with fields is not judged by its own name but by its fields and by what
-  refers to it. Any other schema is judged by its name, and so is every field that
-  refers to it: `current: {$ref: Password}` is a password.
+- A schema that always has fields is not judged by its own name but by its fields and
+  by what refers to it. Any other schema is judged by its name, and so is every field
+  that refers to it: `current: {$ref: Password}` is a password, and the report names
+  the `schema`.
 - When a field that is an object or an array is sensitive, take everything inside it
-  as sensitive. References to other files, callbacks and webhooks are not read.
+  as sensitive. Callbacks and webhooks are not read, and of a reference to another
+  file only the name is.
 - A sensitive element without a citation is listed apart (`uncited` in `--json`).
 - `--out PATH` also writes the JSON report to a file. Relative `--out`, `--sarif` and
   `--overrides` paths resolve under `--repo`. In SARIF a finding is a `warning`, or
@@ -783,7 +785,9 @@ confidence = "high"
 names = ["badge_number"]
 ```
 
-An override for a pointer goes before one for a name. `reason` is required, and the
+An override for a pointer goes before one for a name. One for the name of a schema also
+applies to the fields that refer to it, but does not clear a field whose own name looks
+sensitive. `reason` is required, and the
 report gives it with every element that the override changed. Elements that an
 override made not sensitive are listed as `dismissed`, and overrides that applied to
 nothing as `unused_overrides`, so a stale file shows. A rule can also have `stems`

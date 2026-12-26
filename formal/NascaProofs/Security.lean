@@ -30,8 +30,9 @@ report. Rust owes the model these things:
   or without null. A reference is followed first, also for `format`. What may be
   something else, or does not say what it is, is `text`.
 * An element can be read in several ways: by its own name, by that of a schema
-  without members that it refers to, and in each media type. The surest counts,
-  but an override for the element's own name goes first.
+  that it refers to and that can hold a value without a field, and in each media
+  type. An override for its pointer or its own name decides. Otherwise the surest
+  reading counts, each with the override for its own name.
 * An array item has no name. Whoever hides values has to hide everything inside a
   sensitive object or array: its members may not be sensitive by themselves.
 * Rules of a person come after those of the dictionary, so that of two equally
