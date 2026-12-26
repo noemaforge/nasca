@@ -889,7 +889,7 @@ affect the exit code, which is `0` whenever the report was made.
 | --- | --- | --- |
 | `steps` | Plan step | Response status, and the status without credentials when that was probed |
 | `elements` | Contract element that a run observed | Verdict, and the JSON type, status or media type seen. Never a value. |
-| `operations` | Operation in either contract | Whether each run got a response for it (`null`: not in that contract) |
+| `operations` | Operation in either contract | Whether each run got a response for it. A step in `ambiguous_steps` counts for none. (`null`: not in that contract) |
 
 A step or element has one `result`: `agreement`, `mismatch`, `original_only`,
 `port_only` or `unobserved`. A step that got no response has no observation, so

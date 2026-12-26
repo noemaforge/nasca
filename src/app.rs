@@ -4600,7 +4600,7 @@ impl App {
             // one mismatch per target.
             summary_value["observations"] = serde_json::json!(reconciliation.observations);
             if !ambiguous.is_empty() {
-                // `nasca report` and `nasca explain` must not count these.
+                // `report`, `explain` and `port compare-probes` must not count these.
                 summary_value["ambiguous_steps"] = serde_json::json!(ambiguous);
             }
             let summary_json = summary_value.to_string();

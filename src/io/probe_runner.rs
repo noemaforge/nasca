@@ -2062,7 +2062,8 @@ struct RawStep {
 }
 
 /// Whether a path segment is one of a contract's, such as `{name}:cancel`, with
-/// some text for each placeholder.
+/// any text for each placeholder. A variable fits as a whole segment or in the
+/// place of a placeholder, not for a part of the literal text.
 fn segment_fits(expected: &str, sent: &str) -> bool {
     // A variable can hold the text of the whole segment.
     if sent == "{}" && expected.contains('{') {
