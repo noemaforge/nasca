@@ -734,6 +734,7 @@ paths:
         - {name: _method, in: query, schema: {type: string}}
         - {name: "_method[]", in: query, schema: {type: string}}
         - {name: X-Real-IP, in: header, schema: {type: string}}
+        - {name: X-Webauth-User, in: header, schema: {type: string}}
         - {name: X-Remote-User, in: header, schema: {type: string}}
         - {name: Via, in: header, schema: {type: string}}
         - {name: Proxy-Authenticate, in: header, schema: {type: string}}
@@ -745,6 +746,7 @@ paths:
         - {name: maybe, in: query, schema: {type: [object, "null"]}}
         - {name: either, in: query, schema: {anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}}
         - {name: rows, in: query, schema: {type: array, items: {properties: {a: {}}}}}
+        - {name: loop, in: query, schema: {type: string}, required: false}
         - {name: loop, in: query, schema: {$ref: "#/components/schemas/Loop"}}
         - {name: id, in: query, schema: {anyOf: [{type: integer}, {type: "null"}]}}
       responses: {"200": {description: OK}}
@@ -783,6 +785,10 @@ paths:
   "/pair/{a}{b}":
     get:
       operationId: pair
+      responses: {"200": {description: OK}}
+  "/semi/{a};x":
+    get:
+      operationId: semi
       responses: {"200": {description: OK}}
   "/literal?a#b":
     get:
@@ -846,6 +852,7 @@ components:
         never: {not: {type: string, note: PROSE}}
         names: {patternProperties: {"^a\\Z": {}}, additionalProperties: false, minProperties: 1}
         rest: {allOf: [{patternProperties: {"(?i)a": {}}}], properties: {}, unevaluatedProperties: false}
+        null30: {type: string, nullable: true}
         two: {anyOf: [{type: string}, {type: "null"}], oneOf: [{type: string}]}
         next: {$dynamicRef: "#meta", anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}
 "##;
@@ -941,6 +948,8 @@ fn an_agent_sets_no_credential_host_path_or_method() {
         let arguments = json!({"path": {"a": a, "b": b}});
         assert_eq!(client.refused("pair", &arguments), "invalid_arguments");
     }
+    let arguments = json!({"path": {"a": ".."}});
+    assert_eq!(client.refused("semi", &arguments), "invalid_arguments");
     assert_eq!(client.refused("up", &json!({})), "unsupported_path");
     assert_eq!(
         first_lines(&log),
@@ -1025,6 +1034,7 @@ fn schemas_are_valid_complete_and_without_prose() {
                 "never": {},
                 "names": {"minProperties": 1},
                 "rest": {"allOf": [{}], "properties": {}},
+                "null30": {"type": ["string", "null"]},
                 "two": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                 "next": {"anyOf": [{"$ref": "#/$defs/Obj"}, {"type": "null"}]},
             },

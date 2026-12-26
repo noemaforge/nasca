@@ -3764,7 +3764,7 @@ tool widens it.
   set `Host`, `Content-Type`, `Accept`, `Authorization`, `Cookie` and the headers for the
   framing of a request, nor those by which common proxies pass on the path, the host,
   the client and the user (such as `X-Forwarded-*`, `X-Real-IP`, `X-Original-URL`,
-  `X-Remote-User`), nor a parameter that is an API
+  `X-Remote-User`; the list cannot be complete), nor a parameter that is an API
   key in any security scheme of the contract. Without `--allow-mutations` it cannot set
   `X-HTTP-Method-Override` and the like either. Such parameters are named in the tool.
   A header that only your API gives a special meaning is not known to Nasca.
@@ -3824,7 +3824,8 @@ The arguments are the same in both forms: an object for each of `path`, `query`,
 
 A schema that a tool shows allows all that the contract allows, and sometimes more: it
 leaves out what is not valid JSON Schema, patterns that a JavaScript client might not be
-able to read, and `not`, `if` and `contains`, and it has `anyOf` for `oneOf`. Nasca does not check the values against them;
+able to read, `not`, `if`, `contains`, `unevaluatedProperties` and
+`unevaluatedItems`, and it has `anyOf` for `oneOf`. Nasca does not check the values against them;
 the API does. `null` for an
 optional argument or body means that it is not sent.
 
@@ -3836,7 +3837,8 @@ that does not exist is an error of the protocol.
 
 Not supported: WebSocket and event-stream routes and static fallbacks (withheld), file
 uploads and other bodies that are not JSON, form fields or text, parameters that
-take objects or have an unusual `style`, and API keys in a query or a cookie.
+take objects or have an unusual `style`, a path that has an encoded slash next to
+a parameter, and API keys in a query or a cookie.
 
 ### `nasca completions <SHELL>`
 

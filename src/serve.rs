@@ -125,6 +125,13 @@ fn is_transport_header(name: &str) -> bool {
             "remote-",
             "x-remote-",
             "x-auth-request-",
+            "x-webauth-",
+            "x-goog-authenticated-user-",
+            "x-goog-iap-",
+            "x-amzn-oidc-",
+            "x-ms-client-principal",
+            "x-ssl-",
+            "tailscale-user-",
         ]
         .iter()
         .any(|start| name.starts_with(start))
@@ -973,6 +980,13 @@ impl Endpoint {
                 || (place != Place::Path
                     && !mutations
                     && METHOD_OVERRIDES.contains(&plain.as_str()));
+            // One that is listed twice is still one.
+            if parameters
+                .iter()
+                .any(|one| one.place == place && one.name == name)
+            {
+                continue;
+            }
             if kept_back {
                 left_out.push(format!("{} {}", place.name(), printable(name)));
                 continue;
@@ -1375,7 +1389,9 @@ fn leads_elsewhere(segment: &str) -> bool {
     let mut text = segment.as_bytes().to_vec();
     // Nobody encodes a value more often, and each round reads all of it.
     for _ in 0..6 {
-        if text == b"." || text == b".." || text.iter().any(|byte| matches!(byte, b'/' | b'\\')) {
+        // Some servers cut off what follows a semicolon.
+        let name = text.split(|byte| *byte == b';').next().unwrap_or_default();
+        if name == b"." || name == b".." || text.iter().any(|byte| matches!(byte, b'/' | b'\\')) {
             return true;
         }
         let next = percent_decoded(&text);
@@ -1634,6 +1650,19 @@ impl<'a> Definitions<'a> {
                 out.insert(key.clone(), value);
             }
         }
+        // How OpenAPI 3.0 says that a value may be null.
+        if members.get("nullable") == Some(&Value::Bool(true))
+            && let Some(kind) = out.get_mut("type")
+        {
+            let mut kinds = match kind.take() {
+                Value::Array(kinds) => kinds,
+                one => vec![one],
+            };
+            if !kinds.iter().any(|one| one == "null") {
+                kinds.push(json!("null"));
+            }
+            *kind = Value::Array(kinds);
+        }
         // These are about what the others leave over, so they go when one of them went.
         for (rest, others) in [
             (
@@ -1675,6 +1704,10 @@ impl<'a> Definitions<'a> {
                 let token = value.as_str()?.strip_prefix(SCHEMA_PREFIX)?;
                 let name = unescape_token(token).ok()?;
                 self.component(&name)?;
+                // A reference is a URL, so this would name another definition.
+                if name.contains('%') {
+                    return None;
+                }
                 if self.seen.insert(name.clone()) {
                     self.pending.push(name);
                 }
