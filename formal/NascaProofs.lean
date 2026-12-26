@@ -17,4 +17,5 @@ import NascaProofs.Lock
 import NascaProofs.BundleTrust
 import NascaProofs.Context
 import NascaProofs.SchemaInline
+import NascaProofs.Constraint
 import NascaProofs.Audit

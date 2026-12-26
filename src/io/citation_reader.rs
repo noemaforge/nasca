@@ -55,11 +55,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::core::citation::{CitationFacts, DropReason, SourceKind, VerifyResult, verify_element};
 use crate::core::dependency::Dependency;
 use crate::core::evidence::{ElementKind, Evidence};
-use crate::core::fragment::{ParameterLocation, description_allowed, is_valid_route_path};
+use crate::core::fragment::{
+    Constraint, ParameterLocation, description_allowed, is_valid_route_path,
+};
 use crate::core::lexical::{self, Family};
 use crate::core::param_source::{self, HeaderUse, Syntax};
 use crate::core::path_template::normalize_path_template;
 use crate::core::route_anchor::{self, LiteralSpan};
+use crate::core::value_source::{self, Language};
 use crate::io::go_lex::{go_string_literal_at, lex_go, skip_go_literal_at};
 use crate::io::js_lex::JsLexTracker;
 use crate::io::store::DropRecord;
@@ -235,6 +238,13 @@ impl<'a> AnchorRules<'a> {
                 let identifier = identifier_anchor_matches_in(text, name, language);
                 header_anchor_matches_in(text, name, HeaderUse::Set, identifier, language)
             }
+            (
+                ElementKind::Param
+                | ElementKind::RequestField
+                | ElementKind::ResponseField
+                | ElementKind::Header,
+                AnchorTarget::Constraint { constraint, names },
+            ) => constraint_anchor_matches_in(text, constraint, names, language),
             (ElementKind::StatusCode, AnchorTarget::StatusCode(code)) => {
                 status_code_anchor_matches_in(text, *code, self, language)
             }
@@ -291,6 +301,13 @@ pub enum AnchorTarget {
         name: String,
         /// Where it is sent.
         location: ParameterLocation,
+    },
+    /// An allowed value, a bound or a pattern ([`crate::core::constraint`]).
+    Constraint {
+        /// What the span has to show.
+        constraint: Constraint,
+        /// The names of the constrained element on the wire and in the code.
+        names: Vec<String>,
     },
     /// HTTP status code: explicit literal, adapter symbol, or (for 200 only)
     /// an adapter implicit-OK marker.
@@ -3314,6 +3331,45 @@ fn header_anchor_matches_in(
         let literals = literal_spans(text, language);
         param_source::header_anchors(syntax, text, &literals, name, header_use, other)
     })
+}
+
+/// Whether `text` shows an allowed value, a bound or a pattern of the element
+/// that is called one of `names`.
+fn constraint_anchor_matches_in(
+    text: &str,
+    constraint: &Constraint,
+    names: &[String],
+    language: AnchorLanguage,
+) -> bool {
+    let literals = literal_spans(text, language);
+    let language = value_language(language);
+    match constraint {
+        Constraint::Value(value) => value_source::value_anchors(language, text, &literals, value),
+        Constraint::Pattern(pattern) => {
+            value_source::pattern_anchors(language, text, &literals, pattern)
+        }
+        Constraint::Bound(bound, value) => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            value_source::bound_anchors(language, text, &literals, &names, *bound, value)
+        }
+    }
+}
+
+/// The language as [`crate::core::value_source`] knows it.
+const fn value_language(language: AnchorLanguage) -> Language {
+    match language {
+        AnchorLanguage::Rust => Language::Rust,
+        AnchorLanguage::Python => Language::Python,
+        AnchorLanguage::JavaScript => Language::JavaScript,
+        AnchorLanguage::Go => Language::Go,
+        AnchorLanguage::Other(Family::CLike) => Language::Java,
+        AnchorLanguage::Other(Family::CNested) => Language::Kotlin,
+        AnchorLanguage::Other(Family::Csharp) => Language::Csharp,
+        AnchorLanguage::Other(Family::Swift) => Language::Swift,
+        AnchorLanguage::Other(Family::Php) => Language::Php,
+        AnchorLanguage::Other(Family::Ruby) => Language::Ruby,
+        AnchorLanguage::Other(_) => Language::Other,
+    }
 }
 
 /// The language as [`crate::core::param_source`] knows it.
@@ -6484,9 +6540,29 @@ struct CachedSource {
     /// The normalized lines under the rules of [`AnchorLanguage::Other`],
     /// scanned once for all citations of the file.
     scanned: OnceLock<Vec<String>>,
+    /// [`constraint_source`] of a Rust or Python file.
+    constraints: OnceLock<String>,
 }
 
 impl CachedSource {
+    /// The text that shows an allowed value, a bound or a pattern.
+    fn constraint_text(&self, start: u32, end: u32) -> String {
+        let language = anchor_language(&self.resolved);
+        if !matches!(language, AnchorLanguage::Rust | AnchorLanguage::Python) {
+            return self.anchor_text(start, end);
+        }
+        let source = self
+            .constraints
+            .get_or_init(|| constraint_source(&String::from_utf8_lossy(&self.content), language));
+        source
+            .split('\n')
+            .skip((start as usize).saturating_sub(1))
+            .take((end as usize + 1).saturating_sub(start as usize))
+            .map(|line| line.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// [`anchor_text_for_span`] for a span that was checked to be in range.
     fn anchor_text(&self, start: u32, end: u32) -> String {
         if let AnchorLanguage::Other(family) = anchor_language(&self.resolved) {
@@ -6839,7 +6915,9 @@ impl CitationReader {
             });
         };
 
+        let constraint = self.constraint_text(citation, &element.target);
         let anchor = |text: &str, language: AnchorLanguage| {
+            let text = constraint.as_deref().unwrap_or(text);
             rules.matches_in(element.kind, &element.target, text, language)
         };
         let mut check = self.check(citation, Some(&anchor), true);
@@ -6877,6 +6955,18 @@ impl CitationReader {
                 check,
             }),
         }
+    }
+
+    /// The cited text for a target that is an allowed value, a bound or a
+    /// pattern, and `None` for any other. Those are read from string literals
+    /// and attributes that the other anchors do not look at.
+    #[must_use]
+    pub fn constraint_text(&self, citation: &Citation, target: &AnchorTarget) -> Option<String> {
+        if !matches!(target, AnchorTarget::Constraint { .. }) {
+            return None;
+        }
+        let cached = self.load_source(&citation.file).ok()?;
+        Some(cached.constraint_text(citation.start_line, citation.end_line))
     }
 
     /// Verify an uncited `Description` annotation gated on its parent element.
@@ -7098,6 +7188,7 @@ impl CitationReader {
             content,
             normalized,
             scanned: OnceLock::new(),
+            constraints: OnceLock::new(),
         });
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(cited.to_owned(), Arc::clone(&cached));
@@ -7349,6 +7440,193 @@ pub fn anchor_text_for_span(path: &Path, full_text: &str, start: u32, end: u32) 
         let initial_state = python_line_state_before(full_text, start);
         mask_multiline_python_strings(&stripped, &span_text, initial_state)
     }
+}
+
+/// Attributes that say something about the values of what follows.
+const CONSTRAINT_ATTRIBUTES: [&str; 6] =
+    ["serde", "validate", "garde", "schemars", "schema", "param"];
+
+/// A Rust or Python file in which comments, strings of more than one line,
+/// Python's triple-quoted strings and attributes other than
+/// [`CONSTRAINT_ATTRIBUTES`] are blank. Other strings are kept in full, also
+/// with a `#` or `//` inside. Lines stay where they are.
+pub(crate) fn constraint_source(source: &str, language: AnchorLanguage) -> String {
+    let rust = language == AnchorLanguage::Rust;
+    let masked = if rust {
+        mask_rust_block_comments_preserve_len(source)
+    } else {
+        source.to_owned()
+    };
+    let source = masked.as_str();
+    let bytes = source.as_bytes();
+    let line_end = |at: usize| source[at..].find('\n').map_or(source.len(), |end| at + end);
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    // What to leave out of a `cfg_attr`, from the last part to the first.
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    while at < bytes.len() {
+        while parts.pop_if(|(start, _)| *start < at).is_some() {}
+        let blank = if let Some((_, end)) = parts.pop_if(|(start, _)| *start == at) {
+            Some(end)
+        } else if rust && source[at..].starts_with("//") || !rust && bytes[at] == b'#' {
+            Some(line_end(at))
+        } else if rust && bytes[at] == b'#' {
+            rust_attribute(source, at).and_then(|(name, end)| {
+                if name == "cfg_attr"
+                    && let Some(end) = end
+                {
+                    parts = conditional_parts(source, at, end);
+                }
+                let end = end.unwrap_or_else(|| line_end(at));
+                if !parts.is_empty() {
+                    return None;
+                }
+                (!CONSTRAINT_ATTRIBUTES.contains(&name)).then_some(end)
+            })
+        } else if let Some(end) = skip_string_literal_at(source, at, language) {
+            let mut end = end.clamp(at + 1, source.len());
+            while !source.is_char_boundary(end) {
+                end += 1;
+            }
+            let literal = &source[at..end];
+            // A docstring on one line is no value, but `Field(pattern=r"""^a$""")` is.
+            let triple = !rust
+                && (literal.contains("\"\"\"") || literal.contains("'''"))
+                && !out.trim_end().ends_with(['=', '(', ',', '[']);
+            if !triple && !literal.contains('\n') {
+                out.push_str(literal);
+                at = end;
+                continue;
+            }
+            Some(end)
+        } else {
+            None
+        };
+        if let Some(end) = blank {
+            out.extend(
+                source[at..end]
+                    .chars()
+                    .map(|c| if c == '\n' { '\n' } else { ' ' }),
+            );
+            at = end;
+        } else {
+            let end = next_char_boundary(source, at);
+            out.push_str(&source[at..end]);
+            at = end;
+        }
+    }
+    out
+}
+
+/// What is not one of [`CONSTRAINT_ATTRIBUTES`] in the `#[cfg_attr(...)]` from
+/// `start` to `end`, from the last part to the first, so that
+/// `cfg_attr(feature = "x", serde(rename = "f"))` reads as `serde(rename = "f")`.
+/// Empty when nothing in it is.
+fn conditional_parts(source: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    // Behind the `#[`, which stays, and before the `]`.
+    let Some(open) = source[start..end].find('[') else {
+        return Vec::new();
+    };
+    let mut from = start + open + 1;
+    let last = end - usize::from(source[..end].ends_with(']'));
+    let mut at = from;
+    let mut parts = Vec::new();
+    while at < last {
+        if let Some(next) = skip_string_literal_at(source, at, AnchorLanguage::Rust) {
+            at = next.max(next_char_boundary(source, at));
+            continue;
+        }
+        if let Some(next) = line_comment_end(source, at) {
+            at = next;
+            continue;
+        }
+        let length = source[at..last].find(|c| !word(c)).unwrap_or(last - at);
+        if length == 0 {
+            at = next_char_boundary(source, at);
+            continue;
+        }
+        let name = &source[at..at + length];
+        let call = source[at + length..last].trim_start().starts_with('(');
+        if !call || !CONSTRAINT_ATTRIBUTES.contains(&name) {
+            at += length;
+            continue;
+        }
+        if from < at {
+            parts.push((from, at));
+        }
+        at += length;
+        let mut depth = 0_usize;
+        while at < last {
+            if let Some(next) = skip_string_literal_at(source, at, AnchorLanguage::Rust) {
+                at = next.max(next_char_boundary(source, at));
+                continue;
+            }
+            if let Some(next) = line_comment_end(source, at) {
+                at = next;
+                continue;
+            }
+            match source.as_bytes()[at] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let closed = source.as_bytes()[at] == b')' && depth == 0;
+            at = next_char_boundary(source, at);
+            if closed {
+                break;
+            }
+        }
+        from = at;
+    }
+    if parts.is_empty() {
+        return parts;
+    }
+    if from < last {
+        parts.push((from, last));
+    }
+    parts.reverse();
+    parts
+}
+
+/// The end of the line when a `//` comment starts at `at`.
+fn line_comment_end(source: &str, at: usize) -> Option<usize> {
+    let rest = source[at..].strip_prefix("//")?;
+    Some(rest.find('\n').map_or(source.len(), |end| at + 2 + end))
+}
+
+/// The name of the attribute at `at` and where it ends, if it does.
+fn rust_attribute(source: &str, at: usize) -> Option<(&str, Option<usize>)> {
+    let inner = source[at + 1..].strip_prefix('!').is_some();
+    let open = at + 1 + usize::from(inner);
+    let body = source[open..].strip_prefix('[')?.trim_start();
+    let name = &body[..body
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(body.len())];
+    let mut depth = 0_usize;
+    let mut next = open;
+    while next < source.len() {
+        if let Some(end) = skip_string_literal_at(source, next, AnchorLanguage::Rust) {
+            next = end.max(next + 1);
+            continue;
+        }
+        if let Some(end) = line_comment_end(source, next) {
+            next = end;
+            continue;
+        }
+        match source.as_bytes()[next] {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((name, Some(next + 1)));
+                }
+            }
+            _ => {}
+        }
+        next = next_char_boundary(source, next);
+    }
+    Some((name, None))
 }
 
 /// The lines of a whole file under its family's rules. Comments and strings can

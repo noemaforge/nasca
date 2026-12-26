@@ -248,6 +248,8 @@ mod tests {
 
     fn property(schema_type: SchemaType, required: bool) -> PropertyDraft {
         PropertyDraft {
+            constraints: crate::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type,
             format: None,

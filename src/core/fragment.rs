@@ -88,6 +88,13 @@ pub enum FragmentError {
         /// Rejected sibling field (`format`, `nullable`, or `description`).
         field: String,
     },
+    /// An allowed value or a bound does not fit its schema.
+    InvalidConstraint {
+        /// Location of the constraint.
+        pointer: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A fragment kind spelling is not recognised.
     InvalidKind {
         /// The rejected spelling.
@@ -179,6 +186,7 @@ impl fmt::Display for FragmentError {
             Self::InvalidSchemaRefSibling { pointer, field } => {
                 write!(f, "schema_ref cannot be combined with {field} at {pointer}")
             }
+            Self::InvalidConstraint { pointer, reason } => write!(f, "{pointer}: {reason}"),
             Self::InvalidKind { value } => write!(f, "invalid fragment kind {value:?}"),
             Self::InvalidSourceKind { value } => write!(f, "invalid source_kind {value:?}"),
             Self::InvalidDiscoverySource { value } => {
@@ -569,6 +577,292 @@ impl SchemaType {
     }
 }
 
+/// An allowed value of a schema: a string or a number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EnumValue {
+    /// A string.
+    Text(String),
+    /// A number.
+    Number(serde_json::Number),
+}
+
+impl EnumValue {
+    /// Whether a schema of this type can have the value.
+    #[must_use]
+    pub fn fits(&self, schema_type: SchemaType) -> bool {
+        match self {
+            Self::Text(_) => schema_type == SchemaType::String,
+            Self::Number(value) => match schema_type {
+                SchemaType::Integer => is_integer(value),
+                SchemaType::Number => true,
+                _ => false,
+            },
+        }
+    }
+
+    /// The value as JSON.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(value) => serde_json::Value::String(value.clone()),
+            Self::Number(value) => serde_json::Value::Number(value.clone()),
+        }
+    }
+
+    /// Whether two values are equal as JSON Schema compares them: `1` is `1.0`.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(left), Self::Text(right)) => left == right,
+            (Self::Number(left), Self::Number(right)) => {
+                left == right
+                    || (left.is_f64() || right.is_f64()) && left.as_f64() == right.as_f64()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for EnumValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.to_json().fmt(f)
+    }
+}
+
+fn is_integer(value: &serde_json::Number) -> bool {
+    value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|value| value.fract() == 0.0)
+}
+
+/// A value with the citation of the code that shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cited<T> {
+    /// The value.
+    pub value: T,
+    /// Where the code shows it.
+    pub citation: Citation,
+}
+
+/// The bounds of a schema, in the order in which they are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Bound {
+    /// `minimum`
+    Minimum,
+    /// `maximum`
+    Maximum,
+    /// `exclusiveMinimum`
+    ExclusiveMinimum,
+    /// `exclusiveMaximum`
+    ExclusiveMaximum,
+    /// `minLength`
+    MinLength,
+    /// `maxLength`
+    MaxLength,
+    /// `minItems`
+    MinItems,
+    /// `maxItems`
+    MaxItems,
+}
+
+impl Bound {
+    /// Every bound.
+    pub const ALL: [Self; 8] = [
+        Self::Minimum,
+        Self::Maximum,
+        Self::ExclusiveMinimum,
+        Self::ExclusiveMaximum,
+        Self::MinLength,
+        Self::MaxLength,
+        Self::MinItems,
+        Self::MaxItems,
+    ];
+
+    /// The JSON Schema keyword.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Minimum => "minimum",
+            Self::Maximum => "maximum",
+            Self::ExclusiveMinimum => "exclusiveMinimum",
+            Self::ExclusiveMaximum => "exclusiveMaximum",
+            Self::MinLength => "minLength",
+            Self::MaxLength => "maxLength",
+            Self::MinItems => "minItems",
+            Self::MaxItems => "maxItems",
+        }
+    }
+
+    /// Whether a schema of this type can have the bound.
+    #[must_use]
+    pub const fn fits(self, schema_type: SchemaType) -> bool {
+        match self {
+            Self::Minimum | Self::Maximum | Self::ExclusiveMinimum | Self::ExclusiveMaximum => {
+                matches!(schema_type, SchemaType::Integer | SchemaType::Number)
+            }
+            Self::MinLength | Self::MaxLength => matches!(schema_type, SchemaType::String),
+            Self::MinItems | Self::MaxItems => matches!(schema_type, SchemaType::Array),
+        }
+    }
+
+    /// Whether the bound counts characters or items.
+    const fn counts(self) -> bool {
+        !matches!(
+            self,
+            Self::Minimum | Self::Maximum | Self::ExclusiveMinimum | Self::ExclusiveMaximum
+        )
+    }
+}
+
+/// What the citation of one constraint has to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Constraint {
+    /// An allowed value.
+    Value(EnumValue),
+    /// The regular expression.
+    Pattern(String),
+    /// A bound.
+    Bound(Bound, serde_json::Number),
+}
+
+/// The allowed values and the bounds of a schema, each with its own citation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Constraints {
+    /// The allowed values (`enum`). They are kept as a whole or not at all.
+    #[serde(default, rename = "enum", skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<Cited<EnumValue>>,
+    /// `minimum`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<Box<Cited<serde_json::Number>>>,
+    /// `maximum`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<Box<Cited<serde_json::Number>>>,
+    /// `exclusiveMinimum`
+    #[serde(
+        default,
+        alias = "exclusiveMinimum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exclusive_minimum: Option<Box<Cited<serde_json::Number>>>,
+    /// `exclusiveMaximum`
+    #[serde(
+        default,
+        alias = "exclusiveMaximum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exclusive_maximum: Option<Box<Cited<serde_json::Number>>>,
+    /// `minLength`
+    #[serde(default, alias = "minLength", skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<Box<Cited<serde_json::Number>>>,
+    /// `maxLength`
+    #[serde(default, alias = "maxLength", skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<Box<Cited<serde_json::Number>>>,
+    /// `minItems`
+    #[serde(default, alias = "minItems", skip_serializing_if = "Option::is_none")]
+    pub min_items: Option<Box<Cited<serde_json::Number>>>,
+    /// `maxItems`
+    #[serde(default, alias = "maxItems", skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<Box<Cited<serde_json::Number>>>,
+}
+
+impl Constraints {
+    /// Whether nothing is constrained.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.bounds().next().is_none()
+    }
+
+    /// One bound.
+    #[must_use]
+    pub fn bound(&self, bound: Bound) -> Option<&Cited<serde_json::Number>> {
+        match bound {
+            Bound::Minimum => self.minimum.as_deref(),
+            Bound::Maximum => self.maximum.as_deref(),
+            Bound::ExclusiveMinimum => self.exclusive_minimum.as_deref(),
+            Bound::ExclusiveMaximum => self.exclusive_maximum.as_deref(),
+            Bound::MinLength => self.min_length.as_deref(),
+            Bound::MaxLength => self.max_length.as_deref(),
+            Bound::MinItems => self.min_items.as_deref(),
+            Bound::MaxItems => self.max_items.as_deref(),
+        }
+    }
+
+    /// The place of one bound.
+    pub const fn bound_mut(&mut self, bound: Bound) -> &mut Option<Box<Cited<serde_json::Number>>> {
+        match bound {
+            Bound::Minimum => &mut self.minimum,
+            Bound::Maximum => &mut self.maximum,
+            Bound::ExclusiveMinimum => &mut self.exclusive_minimum,
+            Bound::ExclusiveMaximum => &mut self.exclusive_maximum,
+            Bound::MinLength => &mut self.min_length,
+            Bound::MaxLength => &mut self.max_length,
+            Bound::MinItems => &mut self.min_items,
+            Bound::MaxItems => &mut self.max_items,
+        }
+    }
+
+    /// The bounds that are set.
+    pub fn bounds(&self) -> impl Iterator<Item = (Bound, &Cited<serde_json::Number>)> {
+        Bound::ALL
+            .into_iter()
+            .filter_map(|bound| Some((bound, self.bound(bound)?)))
+    }
+
+    /// Validate the constraints of a schema of this type at `pointer`.
+    pub fn validate_at(&self, pointer: &str, schema_type: SchemaType) -> Result<(), FragmentError> {
+        let invalid = |field: &str, reason: String| {
+            Err(FragmentError::InvalidConstraint {
+                pointer: format!("{pointer}.{field}"),
+                reason,
+            })
+        };
+        for (index, value) in self.values.iter().enumerate() {
+            let field = format!("enum[{index}]");
+            value
+                .citation
+                .validate_at(&format!("{pointer}.{field}.citation"))?;
+            if !value.value.fits(schema_type) {
+                return invalid(
+                    &field,
+                    format!("{} is no {}", value.value, schema_type.as_str()),
+                );
+            }
+            if self.values[..index]
+                .iter()
+                .any(|other| other.value.same(&value.value))
+            {
+                return invalid(&field, format!("{} is listed twice", value.value));
+            }
+        }
+        for (bound, value) in self.bounds() {
+            let keyword = bound.keyword();
+            value
+                .citation
+                .validate_at(&format!("{pointer}.{keyword}.citation"))?;
+            if !bound.fits(schema_type) {
+                return invalid(
+                    keyword,
+                    format!("does not apply to type {}", schema_type.as_str()),
+                );
+            }
+            if bound.counts() && !value.value.is_u64() {
+                return invalid(keyword, "must be a whole number of 0 or more".to_owned());
+            }
+        }
+        for (low, high) in [
+            (Bound::Minimum, Bound::Maximum),
+            (Bound::MinLength, Bound::MaxLength),
+            (Bound::MinItems, Bound::MaxItems),
+        ] {
+            if let (Some(low_value), Some(high_value)) = (self.bound(low), self.bound(high))
+                && low_value.value.as_f64() > high_value.value.as_f64()
+            {
+                return invalid(low.keyword(), format!("is above {}", high.keyword()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One schema property, inline object field, or response header.
 ///
 /// `properties` holds inline nested object fields; `items` holds the inline
@@ -599,6 +893,13 @@ pub struct PropertyDraft {
     /// `Optional[...]`, `T | null`). Omitted from JSON when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nullable: bool,
+    /// The allowed values and the bounds.
+    #[serde(flatten)]
+    pub constraints: Constraints,
+    /// The regular expression that the value matches, with its own citation.
+    /// The citation has to show the whole expression as one literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Box<Cited<String>>>,
     /// Citation for this field's declaration.
     pub citation: Citation,
     /// Optional inferred description, permitted only under a verified parent.
@@ -644,9 +945,27 @@ impl PropertyDraft {
                     field: "description".to_owned(),
                 });
             }
+            if !self.constraints.is_empty() || self.pattern.is_some() {
+                return Err(FragmentError::InvalidSchemaRefSibling {
+                    pointer: pointer.to_owned(),
+                    field: "enum, pattern or a bound".to_owned(),
+                });
+            }
             if !self.properties.is_empty() || self.items.is_some() {
                 return Err(FragmentError::InvalidNestedFields {
                     pointer: pointer.to_owned(),
+                });
+            }
+        }
+        self.constraints.validate_at(pointer, self.schema_type)?;
+        if let Some(pattern) = &self.pattern {
+            let field = format!("{pointer}.pattern");
+            require_nonempty(&field, &pattern.value)?;
+            pattern.citation.validate_at(&format!("{field}.citation"))?;
+            if self.schema_type != SchemaType::String {
+                return Err(FragmentError::InvalidConstraint {
+                    pointer: field,
+                    reason: format!("does not apply to type {}", self.schema_type.as_str()),
                 });
             }
         }
@@ -682,8 +1001,24 @@ pub struct SchemaFragment {
     /// Optional inferred description, permitted only under a verified parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Schema properties keyed by JSON property name.
+    /// JSON Schema type; an object unless given.
+    #[serde(default = "object_type", skip_serializing_if = "is_object_type")]
+    pub schema_type: SchemaType,
+    /// The allowed values and the bounds.
+    #[serde(flatten)]
+    pub constraints: Constraints,
+    /// Schema properties keyed by JSON property name (object schemas only).
+    #[serde(default)]
     pub properties: BTreeMap<String, PropertyDraft>,
+}
+
+const fn object_type() -> SchemaType {
+    SchemaType::Object
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_object_type(schema_type: &SchemaType) -> bool {
+    *schema_type == SchemaType::Object
 }
 
 impl SchemaFragment {
@@ -700,6 +1035,12 @@ impl SchemaFragment {
             });
         }
         self.citation.validate_at("citation")?;
+        self.constraints.validate_at("schema", self.schema_type)?;
+        if self.schema_type != SchemaType::Object && !self.properties.is_empty() {
+            return Err(FragmentError::InvalidNestedFields {
+                pointer: "properties".to_owned(),
+            });
+        }
         validate_property_map(&self.properties, "properties")
     }
 
@@ -771,6 +1112,9 @@ pub struct ParameterDraft {
     /// Rendered as `schema.pattern`; must not be blank when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// The allowed values and the bounds.
+    #[serde(flatten)]
+    pub constraints: Constraints,
     /// Citation for the parameter declaration.
     pub citation: Citation,
     /// Optional inferred description, permitted only under a verified parent.
@@ -788,6 +1132,7 @@ impl ParameterDraft {
         if let Some(pattern) = &self.pattern {
             require_nonempty(&format!("{pointer}.pattern"), pattern)?;
         }
+        self.constraints.validate_at(pointer, self.schema_type)?;
         self.citation.validate_at(&format!("{pointer}.citation"))
     }
 }
@@ -1055,6 +1400,10 @@ impl RouteFragment {
 /// A submitted draft fragment: either a shared schema or a route operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a schema draft of 250 bytes is small, and few exist at a time"
+)]
 pub enum DraftFragment {
     /// Phase 1.5 shared `components/schemas` fragment.
     Schema(SchemaFragment),

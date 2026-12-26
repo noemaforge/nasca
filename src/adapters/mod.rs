@@ -39,7 +39,7 @@ use crate::core::citation::SourceKind;
 use crate::core::discovery::{
     Candidate, DiscoveredRoute, DiscoverySource, Method, RouteKey, Transport, merge_discovered,
 };
-use crate::core::fragment::{Citation, SchemaType, is_valid_route_path};
+use crate::core::fragment::{Citation, EnumValue, SchemaType, is_valid_route_path};
 use crate::io::citation_reader::AnchorRules;
 
 pub mod express;
@@ -329,6 +329,17 @@ pub struct AdapterProperty {
     pub type_refs: Vec<String>,
 }
 
+/// One member of an enum that the adapter read in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterEnumValue {
+    /// The name of the member in the code.
+    pub name: String,
+    /// What is sent for it.
+    pub value: EnumValue,
+    /// Its declaration.
+    pub citation: Citation,
+}
+
 impl AdapterProperty {
     /// Construct property metadata with no array item type or named type.
     #[must_use]
@@ -398,6 +409,9 @@ pub struct AdapterSchema {
     pub property_spans: BTreeMap<String, Citation>,
     /// Typed property metadata keyed by effective wire/OpenAPI property name.
     pub property_metadata: BTreeMap<String, AdapterProperty>,
+    /// The members of a schema that is an enum, in the order of the code. Empty
+    /// for any other schema and for an enum that could not be read in full.
+    pub enum_values: Vec<AdapterEnumValue>,
 }
 
 impl AdapterSchema {
@@ -416,6 +430,7 @@ impl AdapterSchema {
             declaration_span,
             property_spans: BTreeMap::new(),
             property_metadata: BTreeMap::new(),
+            enum_values: Vec::new(),
         }
     }
 

@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The security of an `api_key` route may cite the call that reads the key's
   header, whatever the guard is called (issue #192).
 
+- A draft can state the allowed values (`enum`), the bounds (`minimum`,
+  `max_length`, ...) and the pattern of a field, a header, a parameter or a
+  schema, each with its own citation (issue #159). A default or a clamp is no
+  evidence of a bound, and an `enum` is dropped as a whole when one of its values
+  fails. A schema fragment can have another `schema_type` than `object`. The
+  rules are modelled and proved in `formal/NascaProofs/Constraint.lean`.
+
 - A response header may cite the call that sets it, such as Go's
   `w.Header().Set("Retry-After", "1")` or Blood's `with_header` (issue #193).
 
@@ -70,6 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The members of a Python `Enum`, `StrEnum` or `IntEnum`, and the variants of a
+  Rust enum without payloads, are the allowed values of a string or a number
+  (issue #164). They used to become the properties of an object, which is wrong,
+  and `nasca verify --spec` then rejected members such as `FAST = "Extreme Speed"`.
+  Schema tasks list them in `source_spans.enum_values`, and a draft that lists
+  other values is refused with `enum_mismatch`. **Such a schema has to be drafted
+  again: `nasca discover` adds a `requeue` task for it.**
+- A `requeue` task from `nasca refresh` for a schema whose source changed carries
+  the spans of the current source, not those of the old one (issue #164).
 - A parameter is anchored by the key that the code reads, not by the variable
   that holds the value (issue #162). `limit := r.URL.Query().Get("max")` was
   evidence for a parameter `limit`, which the service does not have, and often not

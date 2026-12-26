@@ -64,6 +64,7 @@ fn citation(file: &str, line: u32, snippet: &str) -> Citation {
 
 fn path_parameter(name: &str, required: bool) -> ParameterDraft {
     ParameterDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
         name: name.to_owned(),
         location: ParameterLocation::Path,
         required,
@@ -115,6 +116,8 @@ fn run_summary_schema() -> SchemaFragment {
     properties.insert(
         "id".to_owned(),
         PropertyDraft {
+            constraints: nasca::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type: SchemaType::String,
             format: None,
@@ -129,6 +132,8 @@ fn run_summary_schema() -> SchemaFragment {
     properties.insert(
         "seed".to_owned(),
         PropertyDraft {
+            constraints: nasca::core::fragment::Constraints::default(),
+            pattern: None,
             nullable: false,
             schema_type: SchemaType::Integer,
             format: None,
@@ -141,6 +146,8 @@ fn run_summary_schema() -> SchemaFragment {
         },
     );
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: nasca::core::fragment::SourceKind::DeterministicStatic,

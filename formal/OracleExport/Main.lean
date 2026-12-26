@@ -27,6 +27,7 @@ import OracleExport.LockVectors
 import OracleExport.BundleTrustVectors
 import OracleExport.ContextVectors
 import OracleExport.SchemaInlineVectors
+import OracleExport.ConstraintVectors
 
 open Nasca.Oracle
 
@@ -49,7 +50,8 @@ def allVectors : List Vectors := [
   LockVectors.vectors,
   BundleTrustVectors.vectors,
   ContextVectors.vectors,
-  SchemaInlineVectors.vectors
+  SchemaInlineVectors.vectors,
+  ConstraintVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do

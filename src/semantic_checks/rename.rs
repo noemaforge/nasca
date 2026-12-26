@@ -257,6 +257,8 @@ mod tests {
         (
             name.to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 schema_type: SchemaType::String,
                 format: None,
                 schema_ref: None,
@@ -272,6 +274,8 @@ mod tests {
 
     fn schema_fragment(properties: Vec<(String, PropertyDraft)>) -> SchemaFragment {
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:S".to_owned(),
             name: "S".to_owned(),
             source_kind: crate::core::citation::SourceKind::DeterministicStatic,

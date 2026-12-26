@@ -72,6 +72,8 @@ fn seed_property_citation() -> Citation {
 
 fn summary_fragment() -> SchemaFragment {
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: nasca::core::fragment::SourceKind::DeterministicStatic,
@@ -81,6 +83,8 @@ fn summary_fragment() -> SchemaFragment {
             (
                 "id".to_owned(),
                 PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Object,
                     format: None,
@@ -95,6 +99,8 @@ fn summary_fragment() -> SchemaFragment {
             (
                 "seed".to_owned(),
                 PropertyDraft {
+                    constraints: nasca::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Integer,
                     format: None,
@@ -650,6 +656,8 @@ fn unknown_dependency_sets_are_rederived_on_assemble() {
     // Now RunId becomes verified (declaration + member spans). Assembly's
     // re-verification pass re-derives the previously unknown empty set.
     let run_id = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunId".to_owned(),
         name: "RunId".to_owned(),
         source_kind: nasca::core::fragment::SourceKind::DeterministicStatic,
@@ -658,6 +666,8 @@ fn unknown_dependency_sets_are_rederived_on_assemble() {
         properties: BTreeMap::from([(
             "value".to_owned(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -962,6 +972,8 @@ fn refresh_reverifies_when_only_a_dependency_file_changed() {
     let id_citation = citation("src/server.rs", 6, 6, "    pub id: RunId,");
     let id_pointer = "/components/schemas/RunSummary/properties/id".to_owned();
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: nasca::core::fragment::SourceKind::DeterministicStatic,
@@ -970,6 +982,8 @@ fn refresh_reverifies_when_only_a_dependency_file_changed() {
         properties: BTreeMap::from([(
             "id".to_owned(),
             PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,

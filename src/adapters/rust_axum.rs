@@ -61,15 +61,16 @@
 //! `pin_project`, `pin_project_lite`, `paste`, `bitflags`) is transparent
 //! instead: their brace bodies are scanned for real items.
 //!
-//! Enums are projected into the same property map because the schema
-//! contract has no `enum`/`oneOf` element; this is a documented limitation of
-//! the flat property model:
+//! An externally tagged enum (serde's default) with only unit variants is a
+//! string, and its variants are recorded as the allowed values
+//! ([`AdapterEnumValue`]). Other enums are projected into the property map
+//! because the schema contract has no `oneOf`; this is a documented limitation
+//! of the flat property model:
 //!
-//! - Externally tagged enums (serde's default) keep one property per variant
+//! - Externally tagged enums with a payload keep one property per variant
 //!   keyed by wire name: unit variants as `string`, newtype variants with the
 //!   inner mapping, tuple variants as `array`, struct variants as `object`.
-//!   That is exact for payload variants (`{ "Variant": payload }`) and a value
-//!   inventory for unit variants (`"Variant"`).
+//!   That is exact for payload variants (`{ "Variant": payload }`).
 //! - `#[serde(tag = "...")]` (internally tagged) enums expose the tag as a
 //!   required string. Struct-variant fields and newtype payloads that resolve
 //!   to a discovered struct are inlined as *optional* properties: a field only
@@ -139,13 +140,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::core::discovery::{Method, Transport};
-use crate::core::fragment::{Citation, SchemaType, SourceKind, is_valid_route_path};
+use crate::core::fragment::{Citation, EnumValue, SchemaType, SourceKind, is_valid_route_path};
 use crate::io::citation_reader::{MAX_SPAN_LINE_DIFF, operation_anchor_matches, strip_comments};
 
 use super::{
-    AdapterDiscovery, AdapterError, AdapterExclusion, AdapterProperty, AdapterRoute, AdapterSchema,
-    DiscoverOptions, FrameworkAdapter, GlobPattern, path_template::normalize_path_template,
-    route_key,
+    AdapterDiscovery, AdapterEnumValue, AdapterError, AdapterExclusion, AdapterProperty,
+    AdapterRoute, AdapterSchema, DiscoverOptions, FrameworkAdapter, GlobPattern,
+    path_template::normalize_path_template, route_key,
 };
 
 /// Canonical catch-all path used for `.fallback(...)` / `.fallback_service(...)`
@@ -5012,6 +5013,9 @@ struct SerdeAttrs {
     content: Option<String>,
     untagged: bool,
     transparent: bool,
+    /// The name is not all that decides what is sent or accepted: a conversion,
+    /// a function, `other`, or another name in each direction.
+    opaque: bool,
 }
 
 /// `serde(rename_all = "...")` casing rules.
@@ -5146,7 +5150,10 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
                 } else if bytes.get(after) == Some(&b'(') {
                     find_matching_delim(source, after, b'(', b')').and_then(|close| {
                         i = close + 1;
-                        directional_serde_string(source, after + 1, close)
+                        let (serialize, deserialize) =
+                            directional_serde_strings(source, after + 1, close);
+                        attrs.opaque |= serialize != deserialize;
+                        serialize.or(deserialize)
                     })
                 } else {
                     None
@@ -5208,6 +5215,17 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
                 continue;
             }
             _ => {
+                attrs.opaque |= matches!(
+                    key,
+                    "into"
+                        | "from"
+                        | "try_from"
+                        | "remote"
+                        | "other"
+                        | "with"
+                        | "serialize_with"
+                        | "deserialize_with"
+                );
                 if bytes.get(after) == Some(&b'(') {
                     i = find_matching_delim(source, after, b'(', b')')
                         .map_or(end, |close| close + 1);
@@ -5227,7 +5245,11 @@ fn parse_serde_attr(source: &str, body: (usize, usize), attrs: &mut SerdeAttrs) 
 /// Deterministic choice for the shared schema: the `serialize` spelling wins
 /// (the name the server emits on the wire), falling back to `deserialize`
 /// when only that direction is given.
-fn directional_serde_string(source: &str, start: usize, end: usize) -> Option<String> {
+fn directional_serde_strings(
+    source: &str,
+    start: usize,
+    end: usize,
+) -> (Option<String>, Option<String>) {
     let bytes = source.as_bytes();
     let mut serialize = None;
     let mut deserialize = None;
@@ -5262,7 +5284,7 @@ fn directional_serde_string(source: &str, start: usize, end: usize) -> Option<St
         }
         i = advance_char(source, i);
     }
-    serialize.or(deserialize)
+    (serialize, deserialize)
 }
 
 /// Skip one serde option value (`= "..."` or `= path`) and return its end.
@@ -5608,6 +5630,8 @@ struct SchemaDraft {
     name: String,
     citation: Citation,
     properties: Vec<PropertyInfo>,
+    /// The variants of an enum whose values are strings.
+    enum_values: Vec<AdapterEnumValue>,
     /// Retained for tests and future shape diagnostics.
     #[allow(dead_code)]
     shape: SchemaShape,
@@ -5617,6 +5641,7 @@ impl SchemaDraft {
     fn into_adapter_schema(self) -> AdapterSchema {
         let mut schema =
             AdapterSchema::new(self.name, SourceKind::DeterministicStatic, self.citation);
+        schema.enum_values = self.enum_values;
         for property in self.properties {
             if property.flattened {
                 continue;
@@ -6427,6 +6452,7 @@ fn parse_struct_item(
             name,
             citation: declaration_citation(lines, rel, attrs, name_start, header),
             properties,
+            enum_values: Vec::new(),
             shape,
         }),
         next,
@@ -6448,6 +6474,7 @@ struct VariantInfo {
     wire_name: String,
     citation: Citation,
     payload: VariantPayload,
+    opaque: bool,
 }
 
 fn parse_enum_variants(
@@ -6457,9 +6484,11 @@ fn parse_enum_variants(
     open: usize,
     close: usize,
     container: &SerdeAttrs,
-) -> Vec<VariantInfo> {
+) -> (Vec<VariantInfo>, bool) {
     let bytes = source.as_bytes();
     let mut variants = Vec::new();
+    // Whether all that stands between the braces was read.
+    let mut complete = true;
     let mut attrs: Vec<AttrBlock> = Vec::new();
     let mut attr_start: Option<usize> = None;
     let mut i = open + 1;
@@ -6485,6 +6514,7 @@ fn parse_enum_variants(
         }
         if !is_ident_start(bytes[i]) {
             if !bytes[i].is_ascii_whitespace() {
+                complete &= bytes[i] == b',';
                 attrs.clear();
                 attr_start = None;
             }
@@ -6493,6 +6523,7 @@ fn parse_enum_variants(
         }
         let name_start = i;
         let (name_end, rust_name) = scan_logical_ident(source, i);
+        complete &= bytes.get(name_end).is_none_or(u8::is_ascii);
         let serde = collect_serde_attrs(source, &attrs);
         let after = skip_trivia_until(source, name_end, close);
         let mut payload = VariantPayload::Unit;
@@ -6547,13 +6578,14 @@ fn parse_enum_variants(
                 wire_name,
                 citation: property_citation(lines, rel, start, payload_end, name_start),
                 payload,
+                opaque: serde.opaque,
             });
         }
         attrs.clear();
         attr_start = None;
         i = next.max(name_end);
     }
-    variants
+    (variants, complete)
 }
 
 /// Parse the types of a tuple-variant payload.
@@ -6739,15 +6771,37 @@ fn tagged_enum_properties(
     properties
 }
 
-/// serde's default (externally tagged) representation: the variant name is a
-/// real wire key for payload variants and a value inventory for unit ones.
+/// Whether an enum has only unit variants in serde's default (externally tagged)
+/// representation, where each is sent as its name.
+fn is_unit_enum(container: &SerdeAttrs, variants: &[VariantInfo]) -> bool {
+    container.tag.is_none()
+        && !container.untagged
+        && variants
+            .iter()
+            .all(|variant| matches!(variant.payload, VariantPayload::Unit))
+}
+
+fn unit_enum_values(variants: &[VariantInfo]) -> Vec<AdapterEnumValue> {
+    let mut values: Vec<AdapterEnumValue> = Vec::new();
+    for variant in variants {
+        let value = EnumValue::Text(variant.wire_name.clone());
+        if !values.iter().any(|existing| existing.value == value) {
+            values.push(AdapterEnumValue {
+                name: variant.rust_name.clone(),
+                value,
+                citation: variant.citation.clone(),
+            });
+        }
+    }
+    values
+}
+
+/// serde's default (externally tagged) representation: the variant name is the
+/// wire key of its payload.
 fn externally_tagged_enum_properties(variants: &[VariantInfo]) -> Vec<PropertyInfo> {
-    let all_unit = variants
-        .iter()
-        .all(|variant| matches!(variant.payload, VariantPayload::Unit));
     let mut properties: Vec<PropertyInfo> = Vec::new();
     for variant in variants {
-        let property = variant_property(variant, all_unit);
+        let property = variant_property(variant, false);
         if !properties
             .iter()
             .any(|existing| existing.name == property.name)
@@ -6849,13 +6903,29 @@ fn parse_enum_item(
     };
     let item_attrs = collect_item_attrs(source, attrs);
     let schema = if item_attrs.derive_serde {
-        let variants = parse_enum_variants(source, lines, rel, open, close, &item_attrs.serde);
+        let (variants, complete) =
+            parse_enum_variants(source, lines, rel, open, close, &item_attrs.serde);
         let citation = declaration_citation(lines, rel, attrs, name_start, open);
-        let properties = enum_properties(&item_attrs.serde, &variants, &citation);
+        // An enum of names is never an object, but its values are listed only
+        // when they are certain.
+        let names = is_unit_enum(&item_attrs.serde, &variants);
+        let certain =
+            complete && !item_attrs.serde.opaque && !variants.iter().any(|variant| variant.opaque);
+        let enum_values = if names && certain {
+            unit_enum_values(&variants)
+        } else {
+            Vec::new()
+        };
+        let properties = if names {
+            Vec::new()
+        } else {
+            enum_properties(&item_attrs.serde, &variants, &citation)
+        };
         Some(SchemaDraft {
             name,
             citation,
             properties,
+            enum_values,
             shape: SchemaShape::Object,
         })
     } else {
@@ -8846,11 +8916,16 @@ pub struct ExplicitWins {
 "#;
         let drafts = scan_source(source);
         let names = |schema: &str| -> Vec<String> {
-            find_draft(&drafts, schema)
+            let draft = find_draft(&drafts, schema);
+            let values = draft.enum_values.iter().map(|member| match &member.value {
+                EnumValue::Text(value) => value.clone(),
+                EnumValue::Number(value) => value.to_string(),
+            });
+            let properties = draft
                 .properties
                 .iter()
-                .map(|property| property.name.clone())
-                .collect()
+                .map(|property| property.name.clone());
+            properties.chain(values).collect()
         };
         assert_eq!(names("Camel"), ["runId", "httpStatusCode"]);
         assert_eq!(names("Pascal"), ["RunId"]);
@@ -8953,16 +9028,15 @@ pub enum RunState {
         assert_eq!(optional_note.schema_type, SchemaType::String);
         assert!(!optional_note.required);
 
-        // Enum discriminator inventory mirrors variant wire/rust names.
+        // The variants of an enum are values, not properties.
         let state = find_schema(&discovery, "RunState");
-        let in_progress = &state.property_metadata["in_progress"];
-        assert_eq!(in_progress.rust_name, "InProgress");
-        assert_eq!(in_progress.wire_name, "in_progress");
-        assert_eq!(in_progress.schema_type, SchemaType::String);
-        assert!(!in_progress.required);
-        let done = &state.property_metadata["done"];
-        assert_eq!(done.rust_name, "Finished");
-        assert_eq!(done.wire_name, "done");
+        assert!(state.property_metadata.is_empty() && state.property_spans.is_empty());
+        let member = |name: &str| {
+            let member = state.enum_values.iter().find(|member| member.name == name);
+            member.expect("member").value.to_string()
+        };
+        assert_eq!(member("InProgress"), "\"in_progress\"");
+        assert_eq!(member("Finished"), "\"done\"");
     }
 
     #[test]
@@ -9003,18 +9077,13 @@ pub enum Untagged {
         let drafts = scan_source(source);
 
         let status = find_draft(&drafts, "RunStatus");
-        let names: Vec<&str> = status
-            .properties
+        let values: Vec<String> = status
+            .enum_values
             .iter()
-            .map(|property| property.name.as_str())
+            .map(|member| member.value.to_string())
             .collect();
-        assert_eq!(names, ["pending", "running", "finished"]);
-        assert!(
-            status
-                .properties
-                .iter()
-                .all(|property| property.schema_type == SchemaType::String)
-        );
+        assert_eq!(values, ["\"pending\"", "\"running\"", "\"finished\""]);
+        assert!(status.properties.is_empty());
 
         let turn = find_draft(&drafts, "TurnOpWire");
         let tag = find_property(turn, "type");

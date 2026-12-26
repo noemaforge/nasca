@@ -53,15 +53,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::adapters::AdapterRegistry;
 use crate::core::evidence::{ElementKind, Evidence, is_admissible};
-use crate::core::fragment::ParameterLocation;
+use crate::core::fragment::{Bound, Constraint, EnumValue, ParameterLocation};
 use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, MAX_SPAN_LINE_DIFF, identifier_anchor_matches_in,
     operation_anchor_matches_template, parameter_anchor_matches_in,
 };
 use crate::io::openapi_emit::{EVIDENCE_SCHEMA_URL, EvidenceProvenance};
 use crate::io::pointer::{
-    STATIC_FALLBACK_POINTER, append_token, route_pointer, schema_pointer, security_scheme_pointer,
-    unescape_token,
+    STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, route_pointer, schema_pointer,
+    security_scheme_pointer, unescape_token,
 };
 use crate::io::sha256::sha256_hex;
 use crate::policy::git_head;
@@ -474,7 +474,11 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
                                         text, name, *location, identifier, language,
                                     )
                                 }
-                                Some(target) => rules.matches_in(gate_kind, target, text, language),
+                                Some(target) => {
+                                    let constraint = reader.constraint_text(&source, target);
+                                    let text = constraint.as_deref().unwrap_or(text);
+                                    rules.matches_in(gate_kind, target, text, language)
+                                }
                                 None => true,
                             };
                             reader.verify_citation_without_snippet(&source, Some(&predicate))
@@ -1442,6 +1446,10 @@ fn walk_operation(
                     description_element(),
                 );
             }
+            // The `pattern` of a parameter comes from its path and is uncited.
+            if let Some(schema) = parameter.get("schema") {
+                walk_constraints(walk, &pointer, name, schema, ElementKind::Param);
+            }
         }
     }
 
@@ -1610,6 +1618,15 @@ fn walk_schema_children(
         "header" => "headerField",
         other => other,
     };
+    let name = pointer_anchor_identifier(pointer);
+    walk_constraints(walk, pointer, &name, node, kind);
+    if let Some(pattern) = node.get("pattern") {
+        let pattern = pattern.as_str().unwrap_or_default().to_owned();
+        walk.require(
+            append_token(pointer, "pattern"),
+            constraint_element(kind, &name, Some(Constraint::Pattern(pattern))),
+        );
+    }
     if let Some(properties) = node
         .get("properties")
         .and_then(serde_yaml_ng::Value::as_mapping)
@@ -1626,6 +1643,70 @@ fn walk_schema_children(
     if let Some(items) = node.get("items") {
         let items_pointer = append_token(pointer, "items");
         walk_schema_node(walk, &items_pointer, items, child_label, kind);
+    }
+}
+
+/// Require the evidence of every allowed value and every bound of the element
+/// called `name` at `pointer`. The `null` that goes with a nullable type is not
+/// evidence of its own.
+fn walk_constraints(
+    walk: &mut SpecWalk,
+    pointer: &str,
+    name: &str,
+    node: &serde_yaml_ng::Value,
+    kind: ElementKind,
+) {
+    let nullable = node
+        .get("type")
+        .and_then(serde_yaml_ng::Value::as_sequence)
+        .is_some_and(|types| types.iter().any(|kind| kind.as_str() == Some("null")));
+    let values = node.get("enum").and_then(serde_yaml_ng::Value::as_sequence);
+    for (index, value) in values.into_iter().flatten().enumerate() {
+        if value.is_null() && nullable {
+            continue;
+        }
+        let value = serde_json::to_value(value)
+            .ok()
+            .and_then(|value| serde_json::from_value::<EnumValue>(value).ok());
+        walk.require(
+            enum_value_pointer(pointer, index),
+            constraint_element(kind, name, value.map(Constraint::Value)),
+        );
+    }
+    for bound in Bound::ALL {
+        let Some(value) = node.get(bound.keyword()) else {
+            continue;
+        };
+        let value = serde_json::to_value(value)
+            .ok()
+            .and_then(|value| value.as_number().cloned());
+        walk.require(
+            append_token(pointer, bound.keyword()),
+            constraint_element(
+                kind,
+                name,
+                value.map(|value| Constraint::Bound(bound, value)),
+            ),
+        );
+    }
+}
+
+/// `constraint` is `None` for a value that no citation can show.
+fn constraint_element(
+    gate_kind: ElementKind,
+    name: &str,
+    constraint: Option<Constraint>,
+) -> SpecElement {
+    SpecElement {
+        label: "constraint",
+        gate_kind,
+        target: Some(match constraint {
+            Some(constraint) => AnchorTarget::Constraint {
+                constraint,
+                names: vec![name.to_owned()],
+            },
+            None => AnchorTarget::StatusCode(0),
+        }),
     }
 }
 

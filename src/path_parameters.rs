@@ -174,6 +174,7 @@ mod tests {
 
     fn parameter(name: &str) -> ParameterDraft {
         ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name: name.to_owned(),
             location: ParameterLocation::Path,
             required: true,

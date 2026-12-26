@@ -87,6 +87,9 @@ Common rules:
   structurally valid citation; an undeclared property (including an external
   `#[serde(flatten)]` shape) is gated as `llm_draft`. Route fragments have no
   `source_kind` field and are always gated as `llm_draft`.
+- When the task payload has `source_spans.enum_values`, the adapter read every
+  member of an enum. A schema fragment has to list exactly those values in
+  `enum`, or it is rejected with `enum_mismatch` before verification.
 - Inline object fields are always verified as `llm_draft` (`cited`), never
   trusted as adapter-derived `static`.
 - `handler_citation` on a route fragment is supporting context: the contract
@@ -132,7 +135,42 @@ optional `items` (array schemas only). Nested fields use the same shape. A
 property may instead set `schema_ref` to reference a shared component schema;
 `schema_type` remains required in the draft but is ignored for that property,
 and combining `schema_ref` with `format`, `nullable`, `description`, inline
-`properties`, or `items` is rejected rather than silently dropped.
+`properties`, `items`, or a constraint is rejected rather than silently dropped.
+
+A schema fragment that is not an object sets its own `schema_type` (default
+`object`) and has no `properties`.
+
+### Allowed values, bounds and patterns
+
+A property, a header, a parameter and a schema fragment can also say which
+values they allow. Each value and each bound has its own citation:
+
+```json
+{
+  "schema_type": "integer",
+  "citation": { "file": "app.py", "start_line": 8, "end_line": 8, "snippet": "..." },
+  "enum": [{ "value": 10, "citation": { "...": "..." } }],
+  "minimum": { "value": 1, "citation": { "...": "..." } },
+  "maximum": { "value": 100, "citation": { "...": "..." } }
+}
+```
+
+| Draft field | OpenAPI keyword | Types |
+|---|---|---|
+| `enum` | `enum` | `string`, `integer`, `number` |
+| `minimum`, `maximum`, `exclusive_minimum`, `exclusive_maximum` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | `integer`, `number` |
+| `min_length`, `max_length` | `minLength`, `maxLength` | `string` |
+| `min_items`, `max_items` | `minItems`, `maxItems` | `array` |
+| `pattern` | `pattern` | `string` |
+
+On a parameter, `pattern` is a plain string without a citation, as before. A
+value that does not fit the type, a value that is listed twice and a minimum
+above its maximum are rejected at submit. A nullable `enum` is emitted with
+`null`, because JSON Schema applies `enum` to `null` as well.
+
+The evidence pointers are `<element>/enum/<index>`, `<element>/<keyword>` and
+`<element>/pattern`. For the rules, see
+[Allowed values, bounds and patterns](#allowed-values-bounds-and-patterns-1).
 
 ### Variant B: `route`
 
@@ -604,6 +642,35 @@ Nasca does not see whether `headers` or `parts` was taken from a response.
 
 This shows that the code reads the header, not that the route refuses a request
 without it. Check the guard when you review the contract.
+
+#### Allowed values, bounds and patterns
+
+An allowed value is shown by a whole string literal or a number that spells it,
+or by the enum member that is sent as that value. The member counts by its wire
+name: `InTransit` under `rename_all = "snake_case"` shows `in_transit`, and
+`FAST = "Extreme Speed"` shows `Extreme Speed` and not `FAST`.
+
+A bound is shown by its number, unless the word next to the number is known to
+mean something else. `gt=0` shows `exclusive_minimum` and not `minimum`. A
+default (`= 10`, `default=10`, `unwrap_or(10)`, `|| 10`) and a clamp
+(`limit.min(100)`, `Math.min(100, limit)`, `[limit, 100].min`) show no bound: the service accepts
+other values and changes them. Examples and numbers in a calculation
+(`1024 * 1024`) show none either. A pattern is shown by a string literal or regular
+expression with exactly that text, unless a flag such as `i` in the same call
+changes what it matches. The citation has to include the flags.
+
+In Rust, the attributes `serde`, `validate`, `garde`, `schemars`, `schema` and
+`param` are read, also inside `cfg_attr`. Other attributes, comments, docstrings
+and strings of more than one line show nothing.
+
+If one value of an `enum` fails, the other values are dropped too, with the
+`drop_reason` of the value that failed: without one of its values the contract
+would refuse what the service accepts. A bound or a pattern is dropped by itself.
+The same holds in `verify` and `refresh`. The rules are modelled and proved in
+`formal/NascaProofs/Constraint.lean`.
+
+The gate cannot see a value that the draft leaves out. Only for enums that an
+adapter has read does Nasca compare the whole list.
 
 #### `Description` parent gating
 

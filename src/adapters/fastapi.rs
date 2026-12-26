@@ -75,9 +75,9 @@
 //! `Field(alias=...)` alias when present, `schema_type` comes from the
 //! annotation, `required` is false for an `Optional` annotation or any default,
 //! `nullable` is true for `Optional[T]` / `T | None`, `item_type` for arrays,
-//! and `type_name`/`type_refs` for nested models. `str` `Enum` classes are
-//! projected as object schemas with one property per member
-//! (`rust_name` = member, `wire_name` = its string value).
+//! and `type_name`/`type_refs` for nested models. The members of an `Enum`,
+//! `StrEnum` or `IntEnum` class are recorded as its allowed values
+//! ([`AdapterEnumValue`]), provided that every one of them can be read.
 //!
 //! Not interpreted: `Config`/`model_config` `alias_generator`, validators,
 //! computed fields, discriminated unions and Pydantic generic specialization.
@@ -124,12 +124,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::core::discovery::{Method, RouteKey, Transport};
-use crate::core::fragment::{Citation, SchemaType, SourceKind, is_valid_route_path};
+use crate::core::fragment::{Citation, EnumValue, SchemaType, SourceKind, is_valid_route_path};
+use crate::core::value_source::python_text;
 use crate::io::citation_reader::{AnchorLanguage, MAX_SPAN_LINE_DIFF, operation_anchor_matches_in};
 
 use super::{
-    AdapterDiscovery, AdapterError, AdapterExclusion, AdapterProperty, AdapterRoute, AdapterSchema,
-    DiscoverOptions, FrameworkAdapter, GlobPattern, SecurityHint,
+    AdapterDiscovery, AdapterEnumValue, AdapterError, AdapterExclusion, AdapterProperty,
+    AdapterRoute, AdapterSchema, DiscoverOptions, FrameworkAdapter, GlobPattern, SecurityHint,
     path_template::normalize_path_template, route_key,
 };
 
@@ -4790,19 +4791,22 @@ struct SchemaClassDecl {
     /// Resolved by [`scan_schema_classes`] from the base chain: `None` when the
     /// class is not a Pydantic model or enum.
     origin: Option<SchemaOrigin>,
-    /// Directly inherits `Enum`.
+    /// Directly inherits `Enum`, `StrEnum` or `IntEnum`.
     is_enum: bool,
     /// Directly inherits `BaseModel`/`SQLModel`.
     direct_pydantic: bool,
     bases: Vec<String>,
     citation: Citation,
     properties: Vec<SchemaProperty>,
+    /// The members of an enum, empty unless all of them could be read.
+    enum_values: Vec<AdapterEnumValue>,
 }
 
 impl SchemaClassDecl {
     fn into_adapter_schema(self) -> AdapterSchema {
         let mut schema =
             AdapterSchema::new(self.name, SourceKind::DeterministicStatic, self.citation);
+        schema.enum_values = self.enum_values;
         for property in self.properties {
             let metadata = AdapterProperty {
                 rust_name: property.rust_name,
@@ -5024,18 +5028,24 @@ fn scan_schemas_in_file(file: &ParsedFile) -> Vec<SchemaClassDecl> {
             .find(|line| line.statement && line.indent > class_indent)
             .map(|line| line.indent);
         let base_names: Vec<String> = bases.iter().map(|base| base_last_component(base)).collect();
-        let is_enum = base_names.iter().any(|base| base == "Enum");
+        let is_enum = base_names
+            .iter()
+            .any(|base| matches!(base.as_str(), "Enum" | "StrEnum" | "IntEnum"));
         let direct_pydantic = base_names
             .iter()
             .any(|base| base == "BaseModel" || base == "SQLModel");
         let citation = clamped_citation(&file.lines, &file.rel, i, header_end, i);
-        let properties = body_indent.map_or_else(Vec::new, |body_indent| {
+        let mut properties = Vec::new();
+        let mut enum_values = Vec::new();
+        if let Some(body_indent) = body_indent {
             if is_enum {
-                parse_enum_members(file, body_start, body_end, body_indent)
+                enum_values =
+                    parse_enum_members(file, body_start, body_end, body_indent, &base_names)
+                        .unwrap_or_default();
             } else {
-                parse_pydantic_fields(file, body_start, body_end, body_indent)
+                properties = parse_pydantic_fields(file, body_start, body_end, body_indent);
             }
-        });
+        }
         out.push(SchemaClassDecl {
             name,
             origin: None,
@@ -5044,6 +5054,7 @@ fn scan_schemas_in_file(file: &ParsedFile) -> Vec<SchemaClassDecl> {
             bases: base_names,
             citation,
             properties,
+            enum_values,
         });
         i = header_end + 1;
     }
@@ -5265,13 +5276,33 @@ fn pydantic_default_facts(default: Option<&str>) -> (bool, Option<String>) {
     (true, None)
 }
 
+/// [`element_static_value`] with the escapes resolved.
+fn resolved_text(element: &str) -> Option<String> {
+    element_static_value(element)?;
+    let mut value = String::new();
+    for literal in scan_py_literals(element) {
+        let own = &element[literal.start..literal.end];
+        let quote = own.find(['"', '\''])?;
+        let (prefix, own) = own.split_at(quote);
+        let triple = own.starts_with("\"\"\"") || own.starts_with("'''");
+        let delimiter = if triple { 3 } else { 1 };
+        let content = own.get(delimiter..own.len().checked_sub(delimiter)?)?;
+        value.push_str(&python_text(prefix, content)?);
+    }
+    Some(value)
+}
+
+/// The members of an enum with what is sent for them, or `None` if one of them
+/// cannot be read: a list with a gap would look like a complete one.
 fn parse_enum_members(
     file: &ParsedFile,
     body_start: usize,
     body_end: usize,
     body_indent: usize,
-) -> Vec<SchemaProperty> {
-    let mut out = Vec::new();
+    bases: &[String],
+) -> Option<Vec<AdapterEnumValue>> {
+    let has = |name: &str| bases.iter().any(|base| base == name);
+    let mut out: Vec<AdapterEnumValue> = Vec::new();
     let mut line_idx = body_start;
     while line_idx < body_end {
         let line = &file.masked[line_idx];
@@ -5281,53 +5312,83 @@ fn parse_enum_members(
         }
         let trimmed = line.text.trim_start();
         let leading = line.text.len() - trimmed.len();
+        let end = logical_statement_end(&file.masked, line_idx).min(body_end.saturating_sub(1));
         let name = leading_ident(trimmed);
-        if name.is_empty() || name.starts_with('_') {
+        let after = trimmed[name.len()..].trim_start();
+        // `_ignore_` names members that are none, and `__new__` makes values.
+        if name == "_ignore_" || (name == "def" && after.starts_with("__new__")) {
+            return None;
+        }
+        if matches!(name, "def" | "async" | "class") {
             line_idx += 1;
             continue;
         }
-        let end = logical_statement_end(&file.masked, line_idx).min(body_end.saturating_sub(1));
-        let joined_orig = file.lines[line_idx..=end].join("\n");
-        let clean_orig = strip_py_comments_preserve_len(&joined_orig);
-        let Some(eq) = find_assignment_eq(&file.masked[line_idx].text, leading + name.len()) else {
+        let special = name.len() > 2 && name.starts_with('_') && name.ends_with('_');
+        if special
+            || name.starts_with("__")
+            || name == "pass"
+            || trimmed.is_empty()
+            || trimmed.starts_with(['@', '"', '\'', ')', ']', '}', '.'])
+        {
             line_idx = end + 1;
             continue;
-        };
+        }
+        let joined_orig = file.lines[line_idx..=end].join("\n");
+        let clean_orig = strip_py_comments_preserve_len(&joined_orig);
+        // `label: str` declares no member.
+        let eq = find_assignment_eq(&file.masked[line_idx].text, leading + name.len());
+        if eq.is_none() && !name.is_empty() && after.starts_with(':') {
+            line_idx = end + 1;
+            continue;
+        }
+        let eq = eq.filter(|_| !name.is_empty() && after.starts_with(['=', ':']))?;
         let value_text = clean_orig[eq + 1..].trim();
-        let citation = clamped_citation(&file.lines, &file.rel, line_idx, end, line_idx);
-        match element_static_value(value_text) {
-            Some((value, _)) => out.push(SchemaProperty {
-                name: value.clone(),
-                rust_name: name.to_owned(),
-                schema_type: SchemaType::String,
-                required: false,
-                nullable: false,
-                citation,
-                item_type: None,
-                type_name: None,
-                type_refs: Vec::new(),
-            }),
-            None => {
-                if let Some((callee, _args)) = parse_python_call(value_text)
-                    && last_dotted_component(callee) == "auto"
-                {
-                    out.push(SchemaProperty {
-                        name: name.to_owned(),
-                        rust_name: name.to_owned(),
-                        schema_type: SchemaType::String,
-                        required: false,
-                        nullable: false,
-                        citation,
-                        item_type: None,
-                        type_name: None,
-                        type_refs: Vec::new(),
-                    });
-                }
+        let mut start = line_idx;
+        let value = if let Some(value) = resolved_text(value_text) {
+            EnumValue::Text(value)
+        } else if let Ok(number) = value_text.replace('_', "").parse::<serde_json::Number>()
+            // A larger integer would lose digits.
+            && (!number.is_f64() || value_text.contains(['.', 'e', 'E']))
+            && !has("str")
+            && !has("StrEnum")
+        {
+            EnumValue::Number(number)
+        } else if has("StrEnum")
+            && !file.masked[body_start..body_end]
+                .iter()
+                .any(|line| line.text.contains("_generate_next_value_"))
+            && parse_python_call(value_text)
+                .is_some_and(|(callee, _)| last_dotted_component(callee) == "auto")
+        {
+            // Only the class says what `auto()` makes, so it is cited too.
+            while start > 0
+                && (file.masked[start].indent >= body_indent
+                    || keyword_rest(file.masked[start].text.trim_start(), "class").is_none())
+            {
+                start -= 1;
             }
+            if end - start > MAX_SPAN_LINE_DIFF as usize {
+                return None;
+            }
+            EnumValue::Text(name.to_lowercase())
+        } else {
+            return None;
+        };
+        // A second name for the same value is an alias.
+        if !out.iter().any(|member| member.value.same(&value)) {
+            out.push(AdapterEnumValue {
+                name: name.to_owned(),
+                value,
+                citation: clamped_citation(&file.lines, &file.rel, start, end, line_idx),
+            });
         }
         line_idx = end + 1;
     }
-    out
+    let texts = out
+        .iter()
+        .filter(|member| matches!(member.value, EnumValue::Text(_)))
+        .count();
+    (texts == 0 || texts == out.len()).then_some(out)
 }
 
 #[cfg(test)]
@@ -5905,8 +5966,14 @@ class User(BaseModel):
             .iter()
             .find(|schema| schema.name == "Color")
             .expect("Color enum");
-        assert_eq!(color.property_metadata["red"].rust_name, "RED");
-        assert_eq!(color.property_metadata["green"].rust_name, "GREEN");
+        assert!(color.property_metadata.is_empty() && color.property_spans.is_empty());
+        let members: Vec<(&str, String)> = color
+            .enum_values
+            .iter()
+            .map(|member| (member.name.as_str(), member.value.to_string()))
+            .collect();
+        assert_eq!(members[0], ("RED", "\"red\"".to_owned()));
+        assert_eq!(members[1], ("GREEN", "\"green\"".to_owned()));
     }
 
     #[test]

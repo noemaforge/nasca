@@ -14,6 +14,9 @@
 //! - **Schema elements** live under `/components/schemas/{name}`:
 //!   - `/components/schemas/{name}` — the schema declaration itself;
 //!   - `/components/schemas/{name}/description` — its optional description;
+//!   - `/enum/{index}`, `/pattern` and the bounds (`/minimum`, `/maxLength`,
+//!     ...) — the constraints of a schema, property, header or parameter,
+//!     directly under its pointer;
 //!   - `/components/schemas/{name}/properties/{property}` — one property;
 //!   - nested object fields append `/properties/{property}`;
 //!   - array item schemas append `/items`.
@@ -71,7 +74,8 @@ use std::fmt;
 use crate::core::discovery::Transport;
 use crate::core::evidence::ElementKind;
 use crate::core::fragment::{
-    Citation, DraftFragment, PropertyDraft, RouteFragment, SchemaFragment,
+    Bound, Citation, Cited, Constraint, Constraints, DraftFragment, PropertyDraft, RouteFragment,
+    SchemaFragment,
 };
 
 /// Failure of a pointer spelling or pointer identity operation.
@@ -343,6 +347,17 @@ pub struct FragmentElement {
     /// (`/components/schemas/{name}`), when the element references a shared
     /// schema (route `request_body` / response `schema_ref`).
     pub ref_target: Option<String>,
+    /// The allowed value, the bound or the pattern that this element is.
+    pub constraint: Option<ElementConstraint>,
+}
+
+/// A constraint and the element that it is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementConstraint {
+    /// The pointer of the constrained element.
+    pub parent: String,
+    /// What the citation has to show.
+    pub constraint: Constraint,
 }
 
 /// Flatten a [`DraftFragment`] into its canonical pointer entries.
@@ -388,6 +403,7 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
         kind: Some(ElementKind::Operation),
         citation: Some(route.operation_citation.clone()),
         ref_target: None,
+        constraint: None,
     });
     if route.summary.is_some() {
         out.push(annotation_element(&base, "summary"));
@@ -404,10 +420,18 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
                 kind: Some(ElementKind::Param),
                 citation: Some(parameter.citation.clone()),
                 ref_target: None,
+                constraint: None,
             });
             if parameter.description.is_some() {
                 out.push(description_element(&pointer));
             }
+            flatten_constraints(
+                &pointer,
+                Some(ElementKind::Param),
+                &parameter.constraints,
+                None,
+                &mut out,
+            );
         }
     }
     if let Some(body) = &route.request_body {
@@ -417,6 +441,7 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
             kind: Some(ElementKind::RequestField),
             citation: Some(body.citation.clone()),
             ref_target: body.schema_ref.as_deref().map(schema_pointer),
+            constraint: None,
         });
         if body.description.is_some() {
             out.push(description_element(&pointer));
@@ -441,6 +466,7 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
             kind: Some(ElementKind::StatusCode),
             citation: Some(response.citation.clone()),
             ref_target: response.schema_ref.as_deref().map(schema_pointer),
+            constraint: None,
         });
         if response.description.is_some() {
             out.push(description_element(&pointer));
@@ -474,6 +500,7 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
             kind: Some(ElementKind::Security),
             citation: Some(security.citation.clone()),
             ref_target: None,
+            constraint: None,
         });
     }
     out
@@ -490,10 +517,12 @@ pub fn flatten_schema_fragment(schema: &SchemaFragment) -> Vec<FragmentElement> 
         kind: None,
         citation: Some(schema.citation.clone()),
         ref_target: None,
+        constraint: None,
     });
     if schema.description.is_some() {
         out.push(description_element(&base));
     }
+    flatten_constraints(&base, None, &schema.constraints, None, &mut out);
     if !schema.properties.is_empty() {
         let properties = append_token(&base, "properties");
         for (name, property) in &schema.properties {
@@ -527,10 +556,18 @@ fn flatten_property_with_kind(
         kind,
         citation: Some(property.citation.clone()),
         ref_target: property.schema_ref.as_deref().map(schema_pointer),
+        constraint: None,
     });
     if property.description.is_some() {
         out.push(description_element(&pointer));
     }
+    flatten_constraints(
+        &pointer,
+        kind,
+        &property.constraints,
+        property.pattern.as_deref(),
+        out,
+    );
     if !property.properties.is_empty() {
         let properties = append_token(&pointer, "properties");
         for (name, nested) in &property.properties {
@@ -542,12 +579,86 @@ fn flatten_property_with_kind(
     }
 }
 
+/// The pointer of an allowed value: `{element}/enum/{index}`.
+#[must_use]
+pub fn enum_value_pointer(element: &str, index: usize) -> String {
+    append_token(&append_token(element, "enum"), &index.to_string())
+}
+
+/// Whether `pointer` is the evidence pointer of an allowed value, a bound or a
+/// pattern, and not of an element that happens to have such a name.
+#[must_use]
+pub fn is_constraint_pointer(pointer: &str) -> bool {
+    let mut tokens = pointer.split('/').skip(1);
+    // `/components/schemas/X`, or `/paths/X`
+    match tokens.next() {
+        Some("components") => drop(tokens.nth(1)),
+        _ => drop(tokens.next()),
+    }
+    while let Some(token) = tokens.next() {
+        match token {
+            "requestBody" | "items" => {}
+            "properties" | "headers" | "responses" | "parameters" => drop(tokens.next()),
+            "enum" => return tokens.next().is_some() && tokens.next().is_none(),
+            _ => {
+                let known = token == "pattern" || Bound::ALL.iter().any(|b| b.keyword() == token);
+                return known && tokens.next().is_none();
+            }
+        }
+    }
+    false
+}
+
+/// `{element}/enum/{index}`, `{element}/{bound}` and `{element}/pattern`.
+pub(crate) fn flatten_constraints(
+    parent: &str,
+    kind: Option<ElementKind>,
+    constraints: &Constraints,
+    pattern: Option<&Cited<String>>,
+    out: &mut Vec<FragmentElement>,
+) {
+    let mut push = |pointer: String, citation: &Citation, constraint: Constraint| {
+        out.push(FragmentElement {
+            pointer,
+            kind,
+            citation: Some(citation.clone()),
+            ref_target: None,
+            constraint: Some(ElementConstraint {
+                parent: parent.to_owned(),
+                constraint,
+            }),
+        });
+    };
+    for (index, value) in constraints.values.iter().enumerate() {
+        push(
+            enum_value_pointer(parent, index),
+            &value.citation,
+            Constraint::Value(value.value.clone()),
+        );
+    }
+    if let Some(pattern) = pattern {
+        push(
+            append_token(parent, "pattern"),
+            &pattern.citation,
+            Constraint::Pattern(pattern.value.clone()),
+        );
+    }
+    for (bound, value) in constraints.bounds() {
+        push(
+            append_token(parent, bound.keyword()),
+            &value.citation,
+            Constraint::Bound(bound, value.value.clone()),
+        );
+    }
+}
+
 fn description_element(pointer: &str) -> FragmentElement {
     FragmentElement {
         pointer: append_token(pointer, "description"),
         kind: Some(ElementKind::Description),
         citation: None,
         ref_target: None,
+        constraint: None,
     }
 }
 
@@ -559,6 +670,7 @@ fn annotation_element(base: &str, token: &str) -> FragmentElement {
         kind: Some(ElementKind::Description),
         citation: None,
         ref_target: None,
+        constraint: None,
     }
 }
 
@@ -793,6 +905,8 @@ mod tests {
         nested_properties.insert(
             "label".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -808,6 +922,8 @@ mod tests {
         properties.insert(
             "nested".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -822,6 +938,8 @@ mod tests {
         properties.insert(
             "tags".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Array,
                 format: None,
@@ -831,6 +949,8 @@ mod tests {
                 description: None,
                 properties: BTreeMap::new(),
                 items: Some(Box::new(PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -844,6 +964,8 @@ mod tests {
             },
         );
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -906,6 +1028,8 @@ mod tests {
     #[test]
     fn flatten_schema_fragment_omits_absent_descriptions_and_properties() {
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Empty".to_owned(),
             name: "Empty".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -930,6 +1054,8 @@ mod tests {
         response_properties.insert(
             "error".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -944,6 +1070,8 @@ mod tests {
         response_properties.insert(
             "tags".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Array,
                 format: None,
@@ -953,6 +1081,8 @@ mod tests {
                 description: None,
                 properties: BTreeMap::new(),
                 items: Some(Box::new(PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -969,6 +1099,8 @@ mod tests {
         nested_header.insert(
             "value".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -984,6 +1116,8 @@ mod tests {
         headers.insert(
             "X-Rate-Limit".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -999,6 +1133,8 @@ mod tests {
         request_properties.insert(
             "seed".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -1061,6 +1197,7 @@ mod tests {
                 citation: citation("sim/src/server.rs", 70),
             }),
             parameters: vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "limit".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -1222,5 +1359,31 @@ mod tests {
         );
         assert_eq!(minimal_elements[0].ref_target, None);
         assert_eq!(minimal_elements[2].ref_target, None);
+    }
+
+    #[test]
+    fn constraint_pointers_are_told_from_elements_of_that_name() {
+        for yes in [
+            "/components/schemas/X/enum/0",
+            "/components/schemas/X/properties/properties/minimum",
+            "/components/schemas/X/properties/a/items/pattern",
+            "/paths/GET ~1x/parameters/0/enum/1",
+            "/paths/GET ~1x/responses/200/headers/X/maxLength",
+            "/paths/GET ~1x/requestBody/properties/enum/enum/0",
+        ] {
+            assert!(is_constraint_pointer(yes), "{yes}");
+        }
+        for no in [
+            "/components/schemas/minimum",
+            "/components/schemas/X/properties/minimum",
+            "/components/schemas/X/properties/enum",
+            "/components/schemas/X/description",
+            "/paths/GET ~1x",
+            "/paths/GET ~1x/parameters/0",
+            "/paths/GET ~1x/responses/200",
+            "/x-static-fallback",
+        ] {
+            assert!(!is_constraint_pointer(no), "{no}");
+        }
     }
 }

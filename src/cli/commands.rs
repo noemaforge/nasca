@@ -1373,6 +1373,7 @@ impl From<AppError> for CliError {
             AppError::TaskNotClaimed { .. } => "task_not_claimed",
             AppError::ClaimNotActive { .. } => "claim_not_active",
             AppError::SourceKindMismatch { .. } => "source_kind_mismatch",
+            AppError::EnumMismatch { .. } => "enum_mismatch",
             AppError::InvalidStoredFragment { .. } => "invalid_stored_fragment",
             AppError::TaskRetired { .. } => "task_retired",
             AppError::RegisterRoute(_) => "register_route_error",

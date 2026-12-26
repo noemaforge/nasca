@@ -495,8 +495,13 @@ Additional rules:
   cycles cut. External shapes such as `serde_json::Value`, maps, or types from
   other crates contribute no named fields; this is a documented static
   discovery limitation.
-- Enums are projected into the same flat property map because the schema
-  contract has no `enum`/`oneOf` element. Externally tagged enums keep one
+- An externally tagged enum with only unit variants is a string. Its variants
+  are listed in `enum_values` with their wire names. None is listed when the names
+  do not decide what is sent and accepted: with serde's `into`, `from`, `try_from`,
+  `remote` or `other`, with another name in each direction, or with a variant that
+  the adapter cannot read. Other enums are projected
+  into the same flat property map because the schema contract has no `oneOf`
+  element. Externally tagged enums with a payload keep one
   property per variant key (unit variants `string`, newtype variants with the
   inner mapping, tuple variants `array`, struct variants `object`);
   `#[serde(tag = "...")]` exposes the tag as a required `string` and inlines
@@ -814,8 +819,8 @@ Phase 1.5 schema discovery scans TypeScript `interface X { ... }` and
   `item_type`, and named `type_name`/`type_refs`;
 - string and numeric literal-union type aliases map to `string`/`number`;
   alias-to-alias references resolve to a fixed point, cycles clear dangling
-  `type_name`/`type_refs`, and the literal values are not enumerated because
-  the schema contract has no enum field;
+  `type_name`/`type_refs`, and the literal values are not enumerated; a draft
+  can list them in `enum`;
 - `extends` chains are merged (base properties inherited, own properties win),
   with exact declaration and per-property spans within the 16-line cap;
 - schemas are deduplicated by name in sorted file order and sorted by name;
@@ -1003,8 +1008,11 @@ exposes `AdapterProperty` metadata keyed by wire name:
   nested model references.
 
 Inherited fields are merged from discovered base models (own fields win).
-`str` `Enum` classes are projected as object schemas with one property per
-member (`rust_name` = member, `wire_name` = its string value). Schemas are
+The members of an `Enum`, `StrEnum` or `IntEnum` class are listed in
+`enum_values` with the value that is sent, and the schema has no properties.
+`auto()` is read only in a `StrEnum`, in the first lines of the class: its citation
+starts at the class. If one member cannot be read, or strings and numbers are
+mixed, or the class defines `__new__` or `_ignore_`, none is listed. Schemas are
 deduplicated by name and sorted by name.
 
 Not interpreted: `Config`/`model_config` `alias_generator`, validators,

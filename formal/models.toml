@@ -208,3 +208,13 @@ read_digest = "v1:sha256:a9e1a82fa1b44a32ca7a103bf63062005eb7cb2b6f1825240ab9135
 rust = [
   "src/core/schema_inline.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Constraint.lean"
+read_against = "d9fe22d38f05"
+read_digest = "v1:sha256:84a9ef6ffa3b46c9c3727aa61778dec11783656e95295065cb31971f38cec986"
+# Turning source into tokens (`src/core/value_source.rs`) is outside the model.
+# The model's comment states what it owes it.
+rust = [
+  "src/core/constraint.rs",
+]

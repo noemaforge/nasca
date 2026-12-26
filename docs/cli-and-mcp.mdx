@@ -56,6 +56,7 @@ With `--json`, usage errors use the code `usage_error` alongside exit code
 `store_error`, `io_error`, `json_error`, `payload_error`, `adapter_error`,
 `invalid_glob_pattern`, `workspace_not_open`, `emit_error`, `citation_error`,
 `task_not_found`, `task_not_claimed`, `claim_not_active`, `source_kind_mismatch`,
+`enum_mismatch`,
 `invalid_stored_fragment`, `register_route_error`, `probe_error`,
 `probe_run_error`, `check_error`, `stale_citations`, `concurrent_modification`,
 `foreign_output`, `output_exists`, `invalid_server_url`, `refresh_base_missing`,
@@ -267,7 +268,8 @@ control-character, or over-expanded glob pattern fails with
 `invalid_glob_pattern` (exit `1`). Discovery is idempotent: existing task rows
 keep their status and lease when re-discovered (except parking pending
 unreachable schemas and re-enabling previously parked `unreachable_schema`
-rows under `all`). Excluded routes are stored as `requeue` tasks with status
+rows under `all`). When the members of an enum have changed since its schema was
+drafted, a `requeue` task with the current members is added. Excluded routes are stored as `requeue` tasks with status
 `excluded` and id `exclude:METHOD /path`.
 
 **Human output:**

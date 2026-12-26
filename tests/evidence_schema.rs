@@ -87,6 +87,8 @@ fn citation(file: &str, start: u32, end: u32) -> Citation {
 
 fn property(schema_type: SchemaType, required: bool, line: u32) -> PropertyDraft {
     PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         nullable: false,
         schema_type,
         format: None,
@@ -109,6 +111,8 @@ fn run_summary_schema() -> SchemaFragment {
         tags
     });
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:RunSummary".to_owned(),
         name: "RunSummary".to_owned(),
         source_kind: SourceKind::DeterministicStatic,
@@ -122,6 +126,8 @@ fn create_request_schema() -> SchemaFragment {
     let mut properties = BTreeMap::new();
     properties.insert("seed".to_owned(), property(SchemaType::Integer, true, 12));
     SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: "schema:CreateRunRequest".to_owned(),
         name: "CreateRunRequest".to_owned(),
         source_kind: SourceKind::LlmDraft,
@@ -217,6 +223,7 @@ fn get_route() -> RouteFragment {
         description: None,
         security: None,
         parameters: vec![ParameterDraft {
+            constraints: nasca::core::fragment::Constraints::default(),
             name: "id".to_owned(),
             location: ParameterLocation::Path,
             required: false,

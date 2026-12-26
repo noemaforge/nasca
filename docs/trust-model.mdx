@@ -387,6 +387,7 @@ proof about finite decision logic, not about the whole binary.
 | [`BundleTrust.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/BundleTrust.lean) | A signed bundle is accepted only when a trusted key signed its manifest and the directory holds exactly the listed files. ed25519 and SHA-256 are assumed, not proved. | [`accepted_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/BundleTrust.lean), [`tampered_directory_is_refused`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/BundleTrust.lean) |
 | [`Context.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Context.lean) | A budgeted contract view never exceeds its budget, and states exactly how many lines it leaves out. | [`plan_within_budget`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Context.lean), [`no_silent_omission`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Context.lean) |
 | [`SchemaInline.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean) | A port may write out a schema that the original refers to. The gate finds no schema difference only when both say the same at every place an operation uses one. | [`pass_means_same_shape`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean), [`unexplained_schema_is_reported`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/SchemaInline.lean) |
+| [`Constraint.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean) | An allowed value is shown by a literal or by an enum member that has no other value, and a bound by its number where the label can mean that bound. If the citation of one value fails, the whole `enum` is dropped, so the contract never refuses what the draft allows. | [`text_anchors_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean), [`bound_anchors_iff`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean), [`dropping_widens`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Constraint.lean) |
 
 The Rust mirrors are covered by matching unit tests - for example
 [`merge_is_order_independent_for_parallel_assembly`](https://github.com/noemaforge/nasca/blob/main/src/core/evidence.rs#L304),
@@ -395,12 +396,12 @@ The Rust mirrors are covered by matching unit tests - for example
 [`resolved_refs_closed_no_dangling_pointers`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L898),
 and
 [`trust_isolation_gate_always_pending_and_evidence_never_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/discovery.rs#L889)
-- and by the committed differential oracle: 19 models, 100 function entries and
-43,121 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
+- and by the committed differential oracle: 20 models, 105 function entries and
+53,093 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
 formal_oracle`
-([`oracle_files_contain_all_100_function_entries_and_43121_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L3747)).
+([`oracle_files_contain_all_105_function_entries_and_53093_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L3850)).
 `check-model-drift.py` additionally fingerprints the modelled Rust, and the
-axiom audit covers all 466 public theorems with only Lean's standard axioms.
+axiom audit covers all 488 public theorems with only Lean's standard axioms.
 
 **What Lean does not prove** is everything outside those finite rules: HTTP
 execution, URL joining, framework and source parsing, citation mechanics

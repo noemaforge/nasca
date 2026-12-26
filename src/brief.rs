@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::app::{App, AppError, NASCA_VERSION, VerifiedContract};
 use crate::core::brief::{acceptance_checklist, reference_closure};
-use crate::core::fragment::{Citation, SchemaFragment};
+use crate::core::fragment::{Bound, Citation, SchemaFragment};
 use crate::core::schema_places::{mentioned_name, shape_references};
 use crate::fingerprint::{
     FINGERPRINT_VERSION, OperationFingerprint, PROSE_FIELDS, RequestBodyFingerprint,
@@ -24,7 +24,9 @@ use crate::fingerprint::{
 };
 use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::openapi_emit::PointerEvidence;
-use crate::io::pointer::{append_token, route_pointer, schema_pointer, unescape_token};
+use crate::io::pointer::{
+    append_token, enum_value_pointer, route_pointer, schema_pointer, unescape_token,
+};
 use crate::io::probe_plan::{GeneratedProbeStep, generate_probe_plan};
 use crate::io::probe_runner::ProbeError;
 use crate::io::sha256::sha256_hex;
@@ -1509,12 +1511,12 @@ fn collect_operation_elements(
     }
     if let Some(parameters) = operation.get("parameters").and_then(Value::as_array) {
         for (index, parameter) in parameters.iter().enumerate() {
-            element(
-                &append_token(&append_token(pointer, "parameters"), &index.to_string()),
-                parameter,
-                evidence,
-                out,
-            )?;
+            let parameter_pointer =
+                append_token(&append_token(pointer, "parameters"), &index.to_string());
+            element(&parameter_pointer, parameter, evidence, out)?;
+            if let Some(schema) = parameter.get("schema") {
+                collect_constraints(schema, &parameter_pointer, evidence, out)?;
+            }
         }
     }
     if let Some(body) = operation.get("requestBody") {
@@ -1531,6 +1533,13 @@ fn collect_operation_elements(
                     let header_pointer =
                         append_token(&append_token(&response_pointer, "headers"), name);
                     element(&header_pointer, header, evidence, out)?;
+                    if let Some(schema) = header.get("schema") {
+                        collect_constraints(schema, &header_pointer, evidence, out)?;
+                        if let Some(pattern) = schema.get("pattern") {
+                            let pointer = append_token(&header_pointer, "pattern");
+                            element(&pointer, pattern, evidence, out)?;
+                        }
+                    }
                     collect_property_children(header, &header_pointer, evidence, out)?;
                 }
             }
@@ -1566,7 +1575,40 @@ fn collect_schema_elements(
     out: &mut Vec<BriefElement>,
 ) -> Result<(), BriefError> {
     element(pointer, schema, evidence, out)?;
+    collect_constraints(schema, pointer, evidence, out)?;
+    if schema.get("$ref").is_none()
+        && let Some(pattern) = schema.get("pattern")
+    {
+        element(&append_token(pointer, "pattern"), pattern, evidence, out)?;
+    }
     collect_property_children(schema, pointer, evidence, out)
+}
+
+/// The allowed values and the bounds of `schema`, whose evidence pointers start
+/// with `pointer`. The `null` of a nullable type has no evidence of its own.
+fn collect_constraints(
+    schema: &Value,
+    pointer: &str,
+    evidence: &BTreeMap<String, &PointerEvidence>,
+    out: &mut Vec<BriefElement>,
+) -> Result<(), BriefError> {
+    let values = schema.get("enum").and_then(Value::as_array);
+    for (index, value) in values.into_iter().flatten().enumerate() {
+        if !value.is_null() {
+            element(&enum_value_pointer(pointer, index), value, evidence, out)?;
+        }
+    }
+    for bound in Bound::ALL {
+        if let Some(value) = schema.get(bound.keyword()) {
+            element(
+                &append_token(pointer, bound.keyword()),
+                value,
+                evidence,
+                out,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn collect_property_children(

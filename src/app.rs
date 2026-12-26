@@ -28,9 +28,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::adapters::fallback::{self, RegisterRouteError, RegisterRouteRequest};
 use crate::adapters::glob::MAX_BRACE_EXPANSIONS;
 use crate::adapters::{
-    AdapterError, AdapterProperty, AdapterRegistry, AdapterSchema, CombinedAnchorRules,
-    GlobPattern, REASON_TEST_CODE, REASON_UNREACHABLE_SCHEMA, RegistryDiscovery, SecurityHint,
-    route_key,
+    AdapterEnumValue, AdapterError, AdapterProperty, AdapterRegistry, AdapterSchema,
+    CombinedAnchorRules, GlobPattern, REASON_TEST_CODE, REASON_UNREACHABLE_SCHEMA,
+    RegistryDiscovery, SecurityHint, route_key,
 };
 pub use crate::adapters::{DiscoverOptions, SchemaSelection};
 pub use crate::completeness::{
@@ -38,14 +38,16 @@ pub use crate::completeness::{
 };
 use crate::completeness::{derive_completeness, task_route_key};
 use crate::core::citation::{CitationFacts, DropReason};
+use crate::core::constraint::{kept_bounds, kept_values};
 use crate::core::dependency::{Dependency, DependencyKind, DependencyStatus};
 use crate::core::discovery::{
     Candidate, DiscoverySource, Method, RouteKey, Transport, merge_discovered,
 };
 use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{
-    Citation, DraftFragment, FragmentError, FragmentKind, ParameterLocation, PropertyDraft,
-    RouteFragment, SchemaFragment, SourceKind, is_valid_route_path,
+    Bound, Citation, Cited, Constraint, Constraints, DraftFragment, EnumValue, FragmentError,
+    FragmentKind, ParameterLocation, PropertyDraft, RouteFragment, SchemaFragment, SourceKind,
+    is_valid_route_path,
 };
 use crate::core::path_template::{
     ConstraintKind, PathTemplate, is_plausible_regex, normalize_path_template,
@@ -63,8 +65,9 @@ use crate::io::openapi_emit::{
     validate_server_url,
 };
 use crate::io::pointer::{
-    FragmentElement, append_token, flatten_fragment, is_static_fallback_route,
-    route_fragment_pointer, route_pointer, schema_pointer, unescape_token,
+    ElementConstraint, FragmentElement, append_token, enum_value_pointer, flatten_fragment,
+    is_constraint_pointer, is_static_fallback_route, route_fragment_pointer, route_pointer,
+    schema_pointer, unescape_token,
 };
 use crate::io::probe_plan::{
     DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, generate_probe_plan_with_base_url,
@@ -341,6 +344,8 @@ pub struct SchemaTaskInput {
     /// Typed property metadata keyed by effective wire/OpenAPI property name.
     /// Defaults to an empty map; older payloads without it still parse.
     pub property_metadata: BTreeMap<String, AdapterProperty>,
+    /// The members of a schema that is an enum.
+    pub enum_values: Vec<AdapterEnumValue>,
 }
 
 impl SchemaTaskInput {
@@ -358,6 +363,7 @@ impl SchemaTaskInput {
             declaration_span,
             property_spans: BTreeMap::new(),
             property_metadata: BTreeMap::new(),
+            enum_values: Vec::new(),
         }
     }
 
@@ -490,6 +496,10 @@ pub struct TaskSourceSpans {
     /// (schema tasks). Optional for backward compatibility with older rows.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub property_metadata: BTreeMap<String, AdapterProperty>,
+    /// The members of a schema that is an enum, in the order of the code. A
+    /// draft that has an `enum` has to list them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_values: Vec<AdapterEnumValue>,
     /// Nearby struct/schema declaration spans keyed by schema name (route
     /// tasks).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -509,6 +519,7 @@ impl TaskSourceSpans {
             declaration_span: Some(declaration_span),
             property_spans,
             property_metadata: BTreeMap::new(),
+            enum_values: Vec::new(),
             nearby_schema_spans: BTreeMap::new(),
         }
     }
@@ -517,6 +528,13 @@ impl TaskSourceSpans {
     #[must_use]
     pub fn with_property_metadata(mut self, metadata: BTreeMap<String, AdapterProperty>) -> Self {
         self.property_metadata = metadata;
+        self
+    }
+
+    /// Attach the members of a schema that is an enum.
+    #[must_use]
+    pub fn with_enum_values(mut self, values: Vec<AdapterEnumValue>) -> Self {
+        self.enum_values = values;
         self
     }
 
@@ -534,6 +552,7 @@ impl TaskSourceSpans {
             declaration_span: None,
             property_spans: BTreeMap::new(),
             property_metadata: BTreeMap::new(),
+            enum_values: Vec::new(),
             nearby_schema_spans,
         }
     }
@@ -546,6 +565,7 @@ impl TaskSourceSpans {
             && self.declaration_span.is_none()
             && self.property_spans.is_empty()
             && self.property_metadata.is_empty()
+            && self.enum_values.is_empty()
             && self.nearby_schema_spans.is_empty()
     }
 }
@@ -994,6 +1014,11 @@ fn build_schema_task_with_exclusion(
         span.validate_at(&format!("property_spans.{name}"))?;
     }
     validate_property_metadata(&input.property_metadata)?;
+    for value in &input.enum_values {
+        value
+            .citation
+            .validate_at(&format!("enum_values.{}", value.name))?;
+    }
     validate_schema_index(schema_index)?;
     let task_id = format!("schema:{}", input.name);
     let payload = TaskPayload::Schema(SchemaTaskPayload {
@@ -1005,7 +1030,8 @@ fn build_schema_task_with_exclusion(
             input.declaration_span.clone(),
             input.property_spans.clone(),
         )
-        .with_property_metadata(input.property_metadata.clone()),
+        .with_property_metadata(input.property_metadata.clone())
+        .with_enum_values(input.enum_values.clone()),
         schema_index: schema_index.to_vec(),
         excluded_reason: excluded_reason.map(str::to_owned),
     });
@@ -1484,6 +1510,13 @@ pub enum AppError {
         /// Source kind claimed by the submitted fragment.
         submitted: SourceKind,
     },
+    /// A draft of an enum does not list the members that the adapter read.
+    EnumMismatch {
+        /// Canonical schema task id.
+        task_id: String,
+        /// What differs.
+        reason: String,
+    },
     /// A stored verified fragment or its `evidence_json` could not be parsed.
     InvalidStoredFragment {
         /// Task id of the offending stored row.
@@ -1652,6 +1685,9 @@ impl fmt::Display for AppError {
                 expected.as_str(),
                 submitted.as_str()
             ),
+            Self::EnumMismatch { task_id, reason } => {
+                write!(f, "schema task {task_id:?} is an enum: {reason}")
+            }
             Self::InvalidStoredFragment { task_id, reason } => {
                 write!(f, "invalid stored fragment for task {task_id:?}: {reason}")
             }
@@ -1728,6 +1764,7 @@ impl std::error::Error for AppError {
             | Self::TaskNotClaimed { .. }
             | Self::ClaimNotActive { .. }
             | Self::SourceKindMismatch { .. }
+            | Self::EnumMismatch { .. }
             | Self::InvalidStoredFragment { .. }
             | Self::TaskRetired { .. }
             | Self::StaleCitations { .. }
@@ -2850,8 +2887,26 @@ impl App {
             tasks_total: 0,
         };
 
+        // A draft that was verified against other enum members, or against none,
+        // has to be written again (issue #164).
+        let mut redrafts = Vec::new();
+        for task in &schema_tasks {
+            let Some(existing) = self.require_store()?.get_task(&task.id)? else {
+                continue;
+            };
+            if existing.status == TaskStatus::Done && enum_members(&existing) != enum_members(task)
+            {
+                let current = cleared_parked_payloads.get(&task.id).unwrap_or(task);
+                let redraft = build_refresh_requeue_task(current, REASON_SOURCE_CHANGED, None)?;
+                redrafts.push(redraft);
+            }
+        }
+
         let store = self.require_store_mut()?;
         store.with_transaction(|tx| {
+            for task in &redrafts {
+                tx.enqueue_requeue_task(task)?;
+            }
             Self::persist_discovery_metadata_tx(
                 tx,
                 discovery.title.as_deref(),
@@ -3338,6 +3393,9 @@ impl App {
                         expected: claimed,
                         submitted: schema.source_kind,
                     });
+                }
+                if let Some(reason) = enum_mismatch(schema, &spans.enum_values) {
+                    return Err(AppError::EnumMismatch { task_id, reason });
                 }
                 (Some(claimed), spans)
             }
@@ -5749,6 +5807,17 @@ fn build_proposed_elements(
     let task_id = fragment.task_id().to_owned();
     let elements = flatten_fragment(fragment);
     let mut proposed = Vec::with_capacity(elements.len());
+    let (constraints, elements): (Vec<_>, Vec<_>) = elements
+        .into_iter()
+        .partition(|element| element.constraint.is_some());
+    for element in constraints {
+        proposed.push(constraint_proposal(
+            fragment,
+            schema_source_kind,
+            schema_source_spans,
+            element,
+        ));
+    }
     match fragment {
         DraftFragment::Schema(schema) => {
             let schema_kind = schema_source_kind
@@ -5955,6 +6024,150 @@ fn build_proposed_elements(
     proposed
 }
 
+/// Compare the draft of an enum with the members that the adapter read. The
+/// citation gate cannot see a value that is not in the draft.
+fn enum_mismatch(schema: &SchemaFragment, members: &[AdapterEnumValue]) -> Option<String> {
+    let first = members.first()?;
+    if !first.value.fits(schema.schema_type) {
+        let spelled = match first.value {
+            EnumValue::Text(_) => "\"string\"",
+            EnumValue::Number(_) => "\"integer\" or \"number\"",
+        };
+        return Some(format!(
+            "its schema_type is {spelled}, not {:?}, and its members are values of `enum`, \
+             not properties",
+            schema.schema_type.as_str()
+        ));
+    }
+    let values = &schema.constraints.values;
+    let extra: Vec<String> = values
+        .iter()
+        .filter(|value| !members.iter().any(|member| member.value.same(&value.value)))
+        .map(|value| value.value.to_string())
+        .collect();
+    if !extra.is_empty() {
+        return Some(format!(
+            "the draft lists {}, which is no member of the enum",
+            extra.join(", ")
+        ));
+    }
+    let missing: Vec<String> = members
+        .iter()
+        .filter(|member| !values.iter().any(|value| value.value.same(&member.value)))
+        .map(|member| member.value.to_string())
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the draft leaves out {}, which the code allows",
+            missing.join(", ")
+        )
+    })
+}
+
+/// The proposal for an allowed value, a bound or a pattern.
+fn constraint_proposal(
+    fragment: &DraftFragment,
+    schema_source_kind: Option<SourceKind>,
+    spans: &TaskSourceSpans,
+    element: FragmentElement,
+) -> ProposedElement {
+    let ElementConstraint { parent, constraint } =
+        element.constraint.expect("the element is a constraint");
+    let mut names = Vec::new();
+    let mut source_kind = SourceKind::LlmDraft;
+    match fragment {
+        DraftFragment::Schema(schema) => {
+            names.extend(schema_property_anchor_identifier(
+                &parent,
+                &schema.name,
+                &spans.property_metadata,
+            ));
+            // A member that the adapter read needs no anchor (issue #131), as
+            // its wire name can follow from a rule on the enum.
+            if schema_source_kind == Some(SourceKind::DeterministicStatic)
+                && parent == schema_pointer(&schema.name)
+                && let Constraint::Value(value) = &constraint
+                && spans.enum_values.iter().any(|member| {
+                    member.value.same(value) && element.citation.as_ref() == Some(&member.citation)
+                })
+            {
+                source_kind = SourceKind::DeterministicStatic;
+            }
+            names.push(anchor_identifier_from_pointer(&parent));
+        }
+        DraftFragment::Route(route) => {
+            let parameter = (element.kind == Some(ElementKind::Param))
+                .then(|| last_pointer_token(&parent).parse::<usize>().ok())
+                .flatten()
+                .and_then(|index| route.parameters.get(index));
+            names.push(parameter.map_or_else(
+                || anchor_identifier_from_pointer(&parent),
+                |parameter| parameter.name.clone(),
+            ));
+        }
+    }
+    ProposedElement::Gated(ElementRequest::new(
+        fragment.task_id().to_owned(),
+        element.kind.unwrap_or(ElementKind::RequestField),
+        element.pointer,
+        source_kind,
+        element.citation.expect("a constraint is cited"),
+        AnchorTarget::Constraint { constraint, names },
+    ))
+}
+
+/// The `{element}/enum` of an allowed value.
+fn enum_of(proposal: &ProposedElement) -> Option<&str> {
+    match proposal {
+        ProposedElement::Gated(ElementRequest {
+            pointer,
+            target:
+                AnchorTarget::Constraint {
+                    constraint: Constraint::Value(_),
+                    ..
+                },
+            ..
+        }) => parent_pointer(pointer),
+        _ => None,
+    }
+}
+
+/// Drop the other values of an `enum` that lost one, with the reason of the
+/// lost one: a shorter `enum` would refuse what the service accepts
+/// ([`crate::core::constraint::kept_values`]).
+fn drop_broken_enums(
+    proposed: &[ProposedElement],
+    kept: &mut Vec<VerifiedElement>,
+    dropped: &mut Vec<DroppedElement>,
+) {
+    let enums: BTreeSet<&str> = proposed.iter().filter_map(enum_of).collect();
+    let broken: BTreeMap<String, DropReason> = dropped
+        .iter()
+        .filter_map(|element| {
+            let parent = parent_pointer(&element.pointer)?;
+            enums
+                .contains(parent)
+                .then(|| (parent.to_owned(), element.drop_reason))
+        })
+        .collect();
+    if broken.is_empty() {
+        return;
+    }
+    for element in std::mem::take(kept) {
+        match parent_pointer(&element.pointer).and_then(|parent| broken.get(parent)) {
+            Some(reason) => dropped.push(DroppedElement {
+                task_id: element.task_id,
+                element_kind: element.element_kind,
+                pointer: element.pointer,
+                drop_reason: *reason,
+                citation: element.citation,
+                check: element.check,
+            }),
+            None => kept.push(element),
+        }
+    }
+}
+
 fn description_proposal(element: &FragmentElement) -> ProposedElement {
     let parent = parent_pointer(&element.pointer)
         .map(str::to_owned)
@@ -6043,6 +6256,7 @@ fn verify_proposed_elements(
             }
         }
     }
+    drop_broken_enums(proposed, &mut kept, &mut dropped);
     let kept_pointers: BTreeSet<String> =
         kept.iter().map(|element| element.pointer.clone()).collect();
     for (pointer, parent) in descriptions {
@@ -6278,6 +6492,17 @@ fn derive_dependencies(
     let mut derived = BTreeMap::new();
     for element in flatten_fragment(fragment) {
         if element.kind == Some(ElementKind::Description) {
+            derived.insert(
+                element.pointer,
+                DerivedDependencies {
+                    status: DependencyStatus::Known,
+                    depends_on: Vec::new(),
+                },
+            );
+            continue;
+        }
+        // The cited span is all that a constraint rests on.
+        if element.constraint.is_some() {
             derived.insert(
                 element.pointer,
                 DerivedDependencies {
@@ -7293,6 +7518,18 @@ fn fallback_proposal(
     pointer: &str,
     citation: Citation,
 ) -> ProposedElement {
+    // Without the draft nobody knows which value the citation has to show, so
+    // the target is one that no citation can match.
+    if is_constraint_pointer(pointer) {
+        return ProposedElement::Gated(ElementRequest::new(
+            fragment.task_id().to_owned(),
+            kind,
+            pointer.to_owned(),
+            SourceKind::LlmDraft,
+            citation,
+            AnchorTarget::StatusCode(0),
+        ));
+    }
     match fragment {
         DraftFragment::Schema(schema) => {
             let identifier = schema_property_anchor_identifier(pointer, &schema.name, metadata)
@@ -7766,9 +8003,11 @@ fn reverify_rows(
                 _ => None,
             })
             .unwrap_or_default();
+        let mut enums: BTreeSet<String> = BTreeSet::new();
         let mut by_pointer: BTreeMap<String, ProposedElement> =
             build_proposed_elements(&fragment, source_kind, &metadata)
                 .into_iter()
+                .inspect(|proposal| enums.extend(enum_of(proposal).map(str::to_owned)))
                 .map(|proposal| (proposed_pointer(&proposal).to_owned(), proposal))
                 .collect();
         // A dependency set that was unknown and empty at submit time (metadata
@@ -7942,6 +8181,36 @@ fn reverify_rows(
                     new_snippet: reader
                         .source_span_text(&citation)
                         .map(|text| sanitize_excerpt(&text)),
+                    dependency: None,
+                    dependency_reason: None,
+                });
+            }
+        }
+        // An `enum` that lost a value goes as a whole.
+        let broken: BTreeMap<&str, String> = original_kept
+            .iter()
+            .zip(&stale_slots)
+            .filter_map(|(record, stale)| {
+                let parent = parent_pointer(&record.pointer).filter(|own| enums.contains(*own))?;
+                Some((parent, stale.as_ref()?.drop_reason.clone()))
+            })
+            .collect();
+        for (index, record) in original_kept.iter().enumerate() {
+            let reason =
+                parent_pointer(&record.pointer).and_then(|parent| broken.get(parent).cloned());
+            if let Some(drop_reason) = reason
+                && kept_slots[index].take().is_some()
+            {
+                structural_surviving.remove(&record.pointer);
+                stale_slots[index] = Some(StaleCitation {
+                    task_id: row.task_id.clone(),
+                    target_key: row.target_key.clone(),
+                    pointer: record.pointer.clone(),
+                    element_kind: record.element_kind.clone(),
+                    drop_reason,
+                    citation: record.citation.clone(),
+                    old_snippet: None,
+                    new_snippet: None,
                     dependency: None,
                     dependency_reason: None,
                 });
@@ -9455,6 +9724,7 @@ fn prune_fragment_to_kept(
             let mut pruned = schema.clone();
             pruned.description = description;
             pruned.properties = properties;
+            prune_constraints(&base, &mut pruned.constraints, None, kept);
             Some(DraftFragment::Schema(pruned))
         }
         DraftFragment::Route(route) => {
@@ -9488,6 +9758,7 @@ fn prune_fragment_to_kept(
                     &append_token(&pointer, "description"),
                     kept,
                 );
+                prune_constraints(&pointer, &mut parameter.constraints, None, kept);
                 parameters.push(parameter);
             }
             let request_body = route.request_body.as_ref().and_then(|body| {
@@ -9576,6 +9847,41 @@ fn keep_description(
     description.filter(|_| kept.contains(pointer)).cloned()
 }
 
+/// Keep the allowed values if all of them passed, and every bound that did.
+fn prune_constraints(
+    pointer: &str,
+    constraints: &mut Constraints,
+    pattern: Option<&mut Option<Box<Cited<String>>>>,
+    kept: &BTreeSet<String>,
+) {
+    let values: Vec<_> = std::mem::take(&mut constraints.values)
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| (value, kept.contains(&enum_value_pointer(pointer, index))))
+        .collect();
+    constraints.values = kept_values(&values);
+    let bounds: Vec<_> = constraints
+        .bounds()
+        .map(|(bound, _)| {
+            (
+                bound,
+                kept.contains(&append_token(pointer, bound.keyword())),
+            )
+        })
+        .collect();
+    let bounds = kept_bounds(&bounds);
+    for bound in Bound::ALL {
+        if !bounds.contains(&bound) {
+            *constraints.bound_mut(bound) = None;
+        }
+    }
+    if let Some(pattern) = pattern
+        && !kept.contains(&append_token(pointer, "pattern"))
+    {
+        *pattern = None;
+    }
+}
+
 fn prune_property_map(
     base: &str,
     properties: &BTreeMap<String, PropertyDraft>,
@@ -9603,6 +9909,12 @@ fn prune_property(
     pruned.description = keep_description(
         pruned.description.as_ref(),
         &append_token(&pointer, "description"),
+        kept,
+    );
+    prune_constraints(
+        &pointer,
+        &mut pruned.constraints,
+        Some(&mut pruned.pattern),
         kept,
     );
     if !pruned.properties.is_empty() {
@@ -10192,6 +10504,7 @@ fn schema_input_from_adapter(schema: &AdapterSchema) -> SchemaTaskInput {
         declaration_span: schema.declaration_span.clone(),
         property_spans: schema.property_spans.clone(),
         property_metadata: schema.property_metadata.clone(),
+        enum_values: schema.enum_values.clone(),
     }
 }
 
@@ -10755,6 +11068,9 @@ fn payload_source_files(payload: &TaskPayload) -> BTreeSet<String> {
     for span in spans.property_spans.values() {
         files.insert(span.file.clone());
     }
+    for value in &spans.enum_values {
+        files.insert(value.citation.file.clone());
+    }
     for span in spans.nearby_schema_spans.values() {
         files.insert(span.file.clone());
     }
@@ -10792,6 +11108,18 @@ fn row_citation_files(
     Ok(files)
 }
 
+/// The enum members of a schema task, by name and value.
+fn enum_members(task: &Task) -> Vec<(String, String)> {
+    let payload = task.payload_json.as_deref().map(TaskPayload::from_json);
+    let Some(Ok(TaskPayload::Schema(schema))) = payload else {
+        return Vec::new();
+    };
+    let members = schema.source_spans.enum_values.into_iter();
+    members
+        .map(|member| (member.name, member.value.to_string()))
+        .collect()
+}
+
 /// Shape-relevant description of a task payload.
 ///
 /// Line numbers are deliberately excluded: a declaration that only moved is
@@ -10820,6 +11148,14 @@ fn payload_shape(payload: &TaskPayload) -> Vec<String> {
                 shape.push(format!(
                     "metadata:{name}:{}",
                     serde_json::to_string(meta).unwrap_or_default()
+                ));
+            }
+            for value in &schema.source_spans.enum_values {
+                shape.push(format!(
+                    "enum:{}:{}:{}",
+                    value.name,
+                    value.value,
+                    span_shape(&value.citation)
                 ));
             }
             shape
@@ -11221,7 +11557,10 @@ fn plan_refresh(
             skipped_claimed.insert(requeue_id);
             continue;
         }
-        let task = build_refresh_requeue_task(canonical, REASON_SOURCE_CHANGED, None)?;
+        // The new draft has to follow the source as it is now.
+        let mut current = canonical.clone();
+        current.payload_json = Some(fresh.to_json()?);
+        let task = build_refresh_requeue_task(&current, REASON_SOURCE_CHANGED, None)?;
         requeued_ids.insert(requeue_id);
         extra_requeues.push(task);
     }
@@ -12694,6 +13033,8 @@ async def internal() -> dict:
     #[test]
     fn schema_index_from_verified_fragments_extracts_names_and_spans() {
         let schema_fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -12769,6 +13110,8 @@ async def internal() -> dict:
         // LlmDraft schema whose declaration citation failed: only the
         // property pointer was kept, so the schema must not be advertised.
         let dropped_declaration = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:LlmDraft".to_owned(),
             name: "LlmDraft".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -12777,6 +13120,8 @@ async def internal() -> dict:
             properties: BTreeMap::new(),
         });
         let kept_schema = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Kept".to_owned(),
             name: "Kept".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -12885,6 +13230,8 @@ async def internal() -> dict:
     #[test]
     fn verified_fragment_from_draft_sets_kind_target_and_count() {
         let schema_fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -13543,6 +13890,8 @@ async def internal() -> dict:
 
         let schema_claim = &batch.tasks[0];
         let schema_fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -13983,6 +14332,8 @@ async def internal() -> dict:
             panic!("expected schema payload");
         };
         let fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -14434,6 +14785,8 @@ class ApiStatusView(HomeAssistantView):
 
     fn t43_schema_fragment() -> SchemaFragment {
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -14443,6 +14796,8 @@ class ApiStatusView(HomeAssistantView):
                 (
                     "id".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::String,
                         format: None,
@@ -14457,6 +14812,8 @@ class ApiStatusView(HomeAssistantView):
                 (
                     "seed".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Integer,
                         format: None,
@@ -14512,6 +14869,8 @@ class ApiStatusView(HomeAssistantView):
         headers.insert(
             "X-Request-Id".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::String,
                 format: None,
@@ -14552,6 +14911,7 @@ class ApiStatusView(HomeAssistantView):
                 citation: cite_t43("src/server.rs", "fn require_write_gate()"),
             }),
             parameters: vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "limit".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -15070,6 +15430,8 @@ async fn get_runs() -> Json<RunSummary> {
             "    pub run_id: String,",
         );
         let fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -15078,6 +15440,8 @@ async fn get_runs() -> Json<RunSummary> {
             properties: BTreeMap::from([(
                 "runId".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -15134,6 +15498,8 @@ async fn get_runs() -> Json<RunSummary> {
             "    pub seed: u64,",
         );
         let fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -15142,6 +15508,8 @@ async fn get_runs() -> Json<RunSummary> {
             properties: BTreeMap::from([(
                 "runId".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -15191,6 +15559,8 @@ async fn get_runs() -> Json<RunSummary> {
             .cloned()
             .expect("id property span");
         let schema_fragment = DraftFragment::Schema(SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: schema_claim
@@ -15201,6 +15571,8 @@ async fn get_runs() -> Json<RunSummary> {
             properties: BTreeMap::from([(
                 "id".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -15312,6 +15684,8 @@ async fn get_runs() -> Json<RunSummary> {
         response_properties.insert(
             "ok".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Boolean,
                 format: None,
@@ -15326,6 +15700,8 @@ async fn get_runs() -> Json<RunSummary> {
         response_properties.insert(
             "tags".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Array,
                 format: None,
@@ -15335,6 +15711,8 @@ async fn get_runs() -> Json<RunSummary> {
                 description: None,
                 properties: BTreeMap::new(),
                 items: Some(Box::new(PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -15351,6 +15729,8 @@ async fn get_runs() -> Json<RunSummary> {
         nested.insert(
             "value".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -15365,6 +15745,8 @@ async fn get_runs() -> Json<RunSummary> {
         response_properties.insert(
             "summary".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -15381,6 +15763,8 @@ async fn get_runs() -> Json<RunSummary> {
         headers.insert(
             "X-Request-Id".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Object,
                 format: None,
@@ -15391,6 +15775,8 @@ async fn get_runs() -> Json<RunSummary> {
                 properties: BTreeMap::from([(
                     "value".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Integer,
                         format: None,
@@ -15409,6 +15795,8 @@ async fn get_runs() -> Json<RunSummary> {
         request_properties.insert(
             "seed".to_owned(),
             PropertyDraft {
+                constraints: crate::core::fragment::Constraints::default(),
+                pattern: None,
                 nullable: false,
                 schema_type: SchemaType::Integer,
                 format: None,
@@ -15894,6 +16282,8 @@ async fn get_runs() -> Json<RunSummary> {
             .expect("enqueue schema task");
         let schema_batch = app.next(Some(TaskKind::Schema), 10).expect("claim schema");
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -15902,6 +16292,8 @@ async fn get_runs() -> Json<RunSummary> {
             properties: BTreeMap::from([(
                 "seed".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Integer,
                     format: None,
@@ -16520,6 +16912,7 @@ async fn get_runs() -> Json<RunSummary> {
         );
         route.parameters = vec![
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "limit".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -16530,6 +16923,7 @@ async fn get_runs() -> Json<RunSummary> {
                 description: None,
             },
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "value".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -16540,6 +16934,7 @@ async fn get_runs() -> Json<RunSummary> {
                 description: Some("Surviving first parameter.".to_owned()),
             },
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "tags".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -16812,6 +17207,8 @@ async fn get_runs() -> Json<RunSummary> {
         let mut bad_seed = cite_t43("src/server.rs", "    pub seed: u64,");
         bad_seed.snippet = "not the real field line".to_owned();
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -16821,6 +17218,8 @@ async fn get_runs() -> Json<RunSummary> {
                 (
                     "id".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::String,
                         format: None,
@@ -16835,6 +17234,8 @@ async fn get_runs() -> Json<RunSummary> {
                 (
                     "seed".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Integer,
                         format: None,
@@ -17124,6 +17525,8 @@ fn require_write_gate() -> bool {
             properties: BTreeMap::from([(
                 "seed".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::Integer,
                     format: None,
@@ -17145,6 +17548,8 @@ fn require_write_gate() -> bool {
                 (
                     "ok".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Boolean,
                         format: None,
@@ -17159,6 +17564,8 @@ fn require_write_gate() -> bool {
                 (
                     "tags".to_owned(),
                     PropertyDraft {
+                        constraints: crate::core::fragment::Constraints::default(),
+                        pattern: None,
                         nullable: false,
                         schema_type: SchemaType::Array,
                         format: None,
@@ -17168,6 +17575,8 @@ fn require_write_gate() -> bool {
                         description: None,
                         properties: BTreeMap::new(),
                         items: Some(Box::new(PropertyDraft {
+                            constraints: crate::core::fragment::Constraints::default(),
+                            pattern: None,
                             nullable: false,
                             schema_type: SchemaType::String,
                             format: None,
@@ -17357,6 +17766,8 @@ fn require_write_gate() -> bool {
         // Seed one verified schema fragment so the route payload's schema
         // index is populated from verified fragments.
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:Note".to_owned(),
             name: "Note".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -17695,6 +18106,8 @@ async fn get_runs() -> Json<RunSummary> {
         let schema_batch = app.next(Some(TaskKind::Schema), 1).expect("claim schema");
         assert_eq!(schema_batch.tasks.len(), 1);
         let schema = SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::DeterministicStatic,
@@ -17703,6 +18116,8 @@ async fn get_runs() -> Json<RunSummary> {
             properties: BTreeMap::from([(
                 "id".to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: SchemaType::String,
                     format: None,
@@ -17776,6 +18191,7 @@ async fn get_runs() -> Json<RunSummary> {
             description: None,
             security: None,
             parameters: vec![ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "limit".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -18756,6 +19172,8 @@ mod probe_tests {
             map.insert(
                 (*name).to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: *schema_type,
                     format: None,
@@ -18769,6 +19187,8 @@ mod probe_tests {
             );
         }
         SchemaFragment {
+            constraints: crate::core::fragment::Constraints::default(),
+            schema_type: crate::core::fragment::SchemaType::Object,
             task_id: "schema:RunSummary".to_owned(),
             name: "RunSummary".to_owned(),
             source_kind: SourceKind::LlmDraft,
@@ -18796,6 +19216,8 @@ mod probe_tests {
             map.insert(
                 (*name).to_owned(),
                 PropertyDraft {
+                    constraints: crate::core::fragment::Constraints::default(),
+                    pattern: None,
                     nullable: false,
                     schema_type: *schema_type,
                     format: None,
@@ -19861,6 +20283,7 @@ mod probe_tests {
         let mut route = route_fragment(None, &[]);
         route.parameters = vec![
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "dropped".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -19871,6 +20294,7 @@ mod probe_tests {
                 description: None,
             },
             ParameterDraft {
+                constraints: crate::core::fragment::Constraints::default(),
                 name: "kept".to_owned(),
                 location: ParameterLocation::Query,
                 required: false,
@@ -20408,6 +20832,7 @@ mod path_template_tests {
 
     fn path_parameter(name: &str) -> ParameterDraft {
         ParameterDraft {
+            constraints: crate::core::fragment::Constraints::default(),
             name: name.to_owned(),
             location: ParameterLocation::Path,
             required: false,

@@ -149,6 +149,8 @@ fn copy_tree(from: &Path, to: &Path) {
 
 fn property_from_metadata(meta: &AdapterProperty, citation: Citation) -> PropertyDraft {
     PropertyDraft {
+        constraints: nasca::core::fragment::Constraints::default(),
+        pattern: None,
         schema_type: meta.schema_type,
         format: None,
         schema_ref: None,
@@ -159,6 +161,8 @@ fn property_from_metadata(meta: &AdapterProperty, citation: Citation) -> Propert
         properties: Default::default(),
         items: meta.item_type.map(|item_type| {
             Box::new(PropertyDraft {
+                constraints: nasca::core::fragment::Constraints::default(),
+                pattern: None,
                 schema_type: item_type,
                 format: None,
                 schema_ref: None,
@@ -198,6 +202,8 @@ fn assert_portable_verify_clean(
     let batch = app.next(Some(TaskKind::Schema), 10).expect("claim");
     let claim_id = batch.claim_id.clone();
     let fragment = SchemaFragment {
+        constraints: nasca::core::fragment::Constraints::default(),
+        schema_type: nasca::core::fragment::SchemaType::Object,
         task_id: format!("schema:{schema_name}"),
         name: schema_name.to_owned(),
         source_kind: SourceKind::DeterministicStatic,
