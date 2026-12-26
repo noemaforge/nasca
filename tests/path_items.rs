@@ -128,6 +128,9 @@ fn a_reference_that_leads_nowhere_or_back_keeps_what_is_beside_it() {
             .map(|operation| operation.method.as_str())
             .collect();
         assert_eq!(methods, ["GET"], "{reference}");
+        // A loop is not a chain that is too long.
+        let missing = json!(POINTERS[..2]);
+        assert_eq!(unproven("a", &spec).0["missing_evidence"], missing);
     }
 }
 

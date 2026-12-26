@@ -147,6 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one that answered. It now confirms none and is listed in `ambiguous_steps`, and `nasca report` and
   `nasca explain` do not count it.
 
+- `nasca explain` lists the probe runs whose step has a `{{variable}}` or a query in
+  its path. It only listed steps with a fixed path.
+
 - A colon after a path parameter is literal: `/v1/{name}:cancel` stays as it is in the
   contract and is no longer written as `/v1/{name}{cancel}`.
 
