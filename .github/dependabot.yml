@@ -13,7 +13,7 @@ updates:
           - minor
           - patch
 
-  # Documentation site dependencies (Astro, Starlight, Mermaid)
+  # Documentation site dependencies (Astro, Starlight)
   - package-ecosystem: npm
     directory: "/site"
     schedule:
