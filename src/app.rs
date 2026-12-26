@@ -4599,6 +4599,10 @@ impl App {
             // `nasca port compare-probes` reads these; requeue tasks keep only
             // one mismatch per target.
             summary_value["observations"] = serde_json::json!(reconciliation.observations);
+            if !ambiguous.is_empty() {
+                // `nasca report` and `nasca explain` must not count these.
+                summary_value["ambiguous_steps"] = serde_json::json!(ambiguous);
+            }
             let summary_json = summary_value.to_string();
             let probe_run = ProbeRun {
                 id: None,
@@ -20211,6 +20215,15 @@ mod probe_tests {
             .filter(|row| row.evidence_json.contains("observed:"))
             .map(|row| row.task_id)
             .collect();
+        // What `nasca explain` says must agree.
+        let runs = app.store().expect("store").list_probe_runs().expect("runs");
+        for path in stored {
+            let identity = [("GET".to_owned(), (*path).to_owned())];
+            for run in crate::explain::matching_probe_runs(&runs, &identity) {
+                let named = |name| run.steps.contains(name);
+                assert!(!result.ambiguous_steps.iter().any(named), "{path}");
+            }
+        }
         (confirmed, result)
     }
 
@@ -20220,6 +20233,25 @@ mod probe_tests {
         let (confirmed, result) = probed(&["/x/{id:[0-9]+}", "/x/me"], step);
         assert_eq!(confirmed, ["route:GET /x/{id:[0-9]+}"]);
         assert_eq!((result.skipped, result.ambiguous_steps.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_trailing_slash_counts_only_between_routes() {
+        let step = |path: &str| {
+            format!("[[steps]]\nname = \"one\"\nmethod = \"GET\"\npath = \"{path}\"\n")
+        };
+        let both = ["/x/{id}", "/x/{id}/"];
+        for (stored, path, expected) in [
+            (&both[..], "/x/{{id}}", "route:GET /x/{id}"),
+            (&both[..], "/x/{{id}}?a=/", "route:GET /x/{id}"),
+            (&both[..], "/x/{{id}}/", "route:GET /x/{id}/"),
+            (&both[..1], "/x/{{id}}/", "route:GET /x/{id}"),
+            (&both[1..], "/x/{{id}}", "route:GET /x/{id}/"),
+        ] {
+            let (confirmed, result) = probed(stored, &step(path));
+            assert_eq!(confirmed, [expected], "{path}");
+            assert!(result.ambiguous_steps.is_empty(), "{path}");
+        }
     }
 
     #[test]

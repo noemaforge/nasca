@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::adapters::canonical_route_path;
+use crate::core::fingerprint::check_path_items;
 use crate::core::probe_replay::{
     Agreement, Operation, Problem, Segment, Step, compare, plan_problems, select_operation,
 };
 use crate::fingerprint::{FingerprintDocument, fingerprint};
 use crate::io::probe_runner::{
     BaseUrlPolicy, ElementObservation, ProbeError, ProbePlan, ProbeRunSummary, StepSummary,
-    canonical_step_path,
+    canonical_step_path, canonical_stored_path,
 };
 use crate::io::store::{Store, StoreError, backup_workspace_read_only, unix_now};
 
@@ -189,6 +189,7 @@ pub fn check_plan(plan: &Path, spec: &Path) -> Result<PlanCheck, PortProbeError>
     if !contract.get("paths").is_some_and(Value::is_object) {
         return Err(invalid("the document has no paths object".to_owned()));
     }
+    check_path_items(&contract).map_err(invalid)?;
     Ok(check_plan_against(&plan, &contract))
 }
 
@@ -303,7 +304,7 @@ fn declared_operations(
         .map(|operation| {
             let mut declared = Operation {
                 method: operation.method.clone(),
-                path: segments(&canonical_route_path(&operation.path)),
+                path: segments(&canonical_stored_path(&operation.path)),
                 params: api_keys.to_vec(),
                 statuses: Vec::new(),
                 classes: Vec::new(),
@@ -641,7 +642,7 @@ impl Side {
             .iter()
             .map(|(method, path)| Operation {
                 method: method.clone(),
-                path: segments(&canonical_route_path(path)),
+                path: segments(&canonical_stored_path(path)),
                 params: Vec::new(),
                 statuses: Vec::new(),
                 classes: Vec::new(),

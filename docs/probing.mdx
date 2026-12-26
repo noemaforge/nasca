@@ -358,7 +358,8 @@ template only** (`ProbeTarget::matches_route`), never by step name:
 - Every placeholder counts as `{}`, whatever its name or spelling: `{{var}}` in
   the step, and `{name}`, `:name` or `<int:name>` in the route. A constraint does
   not count either, so `/items/{{id}}` is the stored route `/items/{id:[0-9]+}`.
-  A wildcard such as `{*rest}` matches no placeholder.
+  A wildcard such as `{*rest}` matches no placeholder, but `{rest:path}` does. A
+  trailing slash counts only when it tells two stored routes apart.
 - A trailing `?query` on the step template is stripped before matching, so
   `/api/items?limit=1` matches `/api/items`, and
   `/api/runs/{{run_id}}/config` matches `/api/runs/{id}/config`.

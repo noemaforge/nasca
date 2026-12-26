@@ -2061,6 +2061,36 @@ struct RawStep {
     negative: Option<NegativeSpec>,
 }
 
+/// Whether a path segment is one of a contract's, such as `{name}:cancel`, with
+/// some text for each placeholder.
+fn segment_fits(expected: &str, sent: &str) -> bool {
+    let mut literals =
+        expected
+            .split('{')
+            .enumerate()
+            .map(|(index, part)| match part.split_once('}') {
+                Some((_, literal)) if index > 0 => literal,
+                _ => part,
+            });
+    let Some(mut rest) = literals.next().and_then(|first| sent.strip_prefix(first)) else {
+        return false;
+    };
+    let mut literals = literals.peekable();
+    if literals.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(literal) = literals.next() {
+        if literals.peek().is_none() {
+            return rest.ends_with(literal);
+        }
+        match rest.find(literal) {
+            Some(at) => rest = &rest[at + literal.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
 /// Check a negative step: it calls the operation it names, saves nothing, and
 /// expects only refusals.
 fn validate_negative(raw: &RawStep, negative: &NegativeSpec) -> Result<(), String> {
@@ -2075,9 +2105,7 @@ fn validate_negative(raw: &RawStep, negative: &NegativeSpec) -> Result<(), Strin
     let present = |segment: &&str| !segment.is_empty();
     let operation_segments: Vec<&str> = operation.split('/').filter(present).collect();
     let segments: Vec<&str> = path.split('/').filter(present).collect();
-    let fits = |(expected, sent): (&&str, &&str)| {
-        expected == sent || (expected.starts_with('{') && expected.ends_with('}'))
-    };
+    let fits = |(expected, sent): (&&str, &&str)| segment_fits(expected, sent);
     if operation_segments.len() != segments.len()
         || !operation_segments.iter().zip(&segments).all(fits)
     {
@@ -2488,8 +2516,9 @@ fn has_template(route: &RouteFragment, method: &str, path_template: &str) -> boo
         && canonical_step_path(path_template) == canonical_stored_path(&route.path)
 }
 
-/// The path of a stored route in the spelling of [`canonical_step_path`].
-fn canonical_stored_path(path: &str) -> String {
+/// The path of a stored route or of a contract with every placeholder as `{}`,
+/// without constraints, empty segments and a trailing slash.
+pub(crate) fn canonical_stored_path(path: &str) -> String {
     let template = normalize_path_template(path);
     let mut path = template.path;
     for name in &template.parameters {
@@ -2518,7 +2547,18 @@ pub(crate) fn step_route(routes: &[(String, RouteFragment)], step: &Step) -> Ste
     let fits = |fits: &dyn Fn(&RouteFragment) -> bool| -> Vec<bool> {
         routes.iter().map(|(_, route)| fits(route)).collect()
     };
-    let calls = fits(&|route| has_template(route, step.method.as_str(), step.operation_path()));
+    let path = step.operation_path();
+    let mut calls = fits(&|route| has_template(route, step.method.as_str(), path));
+    // A trailing slash counts only where it tells routes apart.
+    let slash = path.split('?').next().unwrap_or(path).ends_with('/');
+    let same_slash: Vec<bool> = routes
+        .iter()
+        .zip(&calls)
+        .map(|((_, route), fits)| *fits && route.path.ends_with('/') == slash)
+        .collect();
+    if same_slash.contains(&true) {
+        calls = same_slash;
+    }
     let named = step.negative.as_ref().map(|negative| {
         let operation = normalize_path_template(&negative.operation).path;
         fits(&|route| {
@@ -2537,14 +2577,13 @@ pub(crate) fn step_route(routes: &[(String, RouteFragment)], step: &Step) -> Ste
 ///
 /// Any query component after `?` is stripped first (route fragments carry
 /// path templates only), then `{{var}}` placeholders collapse to `{}` (they
-/// are not simple route placeholders), then the shared adapter
-/// canonicalization collapses `{name}`/`:name`/`<name>` placeholders.
+/// are not simple route placeholders), then the path is spelled as
+/// [`canonical_stored_path`] does.
 pub(crate) fn canonical_step_path(template: &str) -> String {
     let path = template
         .split_once('?')
         .map_or(template, |(path, _query)| path);
-    let collapsed = collapse_placeholders(path);
-    crate::adapters::canonical_route_path(&collapsed)
+    canonical_stored_path(&collapse_placeholders(path))
 }
 
 /// Replace every `{{name}}` occurrence with `{}`.

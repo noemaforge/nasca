@@ -219,3 +219,181 @@ fn the_port_gate_sees_a_change_beside_and_behind_a_reference() {
         assert!(text.contains("changed"), "{pointer}: {text}");
     }
 }
+
+/// The strict report and the export of a contract without any evidence.
+fn unproven(name: &str, spec: &Value) -> (Value, String) {
+    let dir = tempdir().expect("tempdir");
+    let (spec, evidence) = write_pair(dir.path(), name, spec, &[]);
+    let pair = ["--spec", &spec, "--evidence", &evidence];
+    let verify = nasca(
+        dir.path(),
+        &[&["verify", "--strict", "--json"], &pair[..]].concat(),
+    );
+    let export = nasca(
+        dir.path(),
+        &[&["export", "--out", "out"], &pair[..]].concat(),
+    );
+    let report = serde_json::from_slice(&verify.stdout).unwrap_or(Value::Null);
+    let errors = [verify.stderr, export.stderr].concat();
+    (report, String::from_utf8(errors).expect("UTF-8"))
+}
+
+#[test]
+fn a_method_in_capitals_hides_no_real_operation() {
+    let real = operation("real");
+    let missing = json!(["/paths/GET ~1a", "/paths/GET ~1a/responses/200"]);
+    for item in [
+        json!({"GET": {}, "get": real}),
+        json!({"get": real, "Get": {}}),
+        json!({"$ref": "#/components/pathItems/A", "GET": {}}),
+        json!({"GET": real}),
+    ] {
+        let spec = json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+            "paths": {"/a": item}, "components": {"pathItems": {"A": {"get": real}}},
+        });
+        assert_eq!(
+            unproven("a", &spec).0["missing_evidence"],
+            missing,
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_member_hides_nothing_behind_the_reference() {
+    let mut spec = contract();
+    let whole = fingerprint(&spec);
+    spec["paths"]["/a"]["put"] = Value::Null;
+    spec["paths"]["/a"]["post"] = json!([]);
+    assert_eq!(fingerprint(&spec), whole);
+    assert_eq!(unproven("a", &spec).0["missing_evidence"], json!(POINTERS));
+    spec["paths"]["/a"]["parameters"] = Value::Null;
+    let far = fingerprint(&spec);
+    assert_eq!(far.operations[0].parameters[0].name, "far");
+}
+
+#[test]
+fn references_are_read_the_same_way_by_strict_verification() {
+    // JSON is YAML, so the keys that are not text are written by hand.
+    for (reference, items) in [
+        ("#/components/pathItems/1", r#"{1: {"get": OP}}"#),
+        ("#/components/pathItems/true", r#"{true: {"get": OP}}"#),
+        (
+            "#/components/pathItems/a~1b~0c",
+            r#"{"a/b~c": {"get": OP}}"#,
+        ),
+        (
+            "#/components/pathItems/list/1",
+            r#"{"list": [{}, {"get": OP}]}"#,
+        ),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let (spec, evidence) = write_pair(dir.path(), "a", &contract(), &[]);
+        let items = items.replace("OP", &operation("x").to_string());
+        let text = format!(
+            r#"{{"openapi": "3.1.0", "info": {{"title": "T", "version": "1"}},
+            "paths": {{"/a": {{"$ref": "{reference}"}}}}, "components": {{"pathItems": {items}}}}}"#
+        );
+        fs::write(dir.path().join(&spec), text).expect("spec");
+        let pair = [
+            "--spec",
+            &spec,
+            "--evidence",
+            &evidence,
+            "--strict",
+            "--json",
+        ];
+        let output = nasca(dir.path(), &[&["verify"], &pair[..]].concat());
+        let report: Value = serde_json::from_slice(&output.stdout).expect("report");
+        assert_eq!(
+            report["missing_evidence"],
+            json!(POINTERS[..2]),
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn a_chain_of_references_is_read_to_its_end_or_refused() {
+    let chain = |length: usize| {
+        let mut items = serde_json::Map::new();
+        for index in 1..length {
+            let next = format!("#/components/pathItems/I{}", index + 1);
+            items.insert(format!("I{index}"), json!({"$ref": next}));
+        }
+        items.insert(format!("I{length}"), json!({"get": operation("end")}));
+        json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+            "paths": {"/a": {"$ref": "#/components/pathItems/I1"}},
+            "components": {"pathItems": items},
+        })
+    };
+    assert_eq!(
+        unproven("a", &chain(64)).0["missing_evidence"],
+        json!(POINTERS[..2])
+    );
+    let (report, errors) = unproven("a", &chain(65));
+    assert_eq!(report, Value::Null);
+    let refused = "the path item of /a leads through more than 64 references";
+    assert_eq!(errors.matches(refused).count(), 2, "{errors}");
+
+    let dir = tempdir().expect("tempdir");
+    let (spec, _) = write_pair(dir.path(), "a", &chain(65), &[]);
+    let args = [
+        "changes",
+        "--profile",
+        "port",
+        "--spec-a",
+        &spec,
+        "--spec-b",
+        &spec,
+    ];
+    let output = nasca(dir.path(), &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains(refused));
+}
+
+#[test]
+fn a_probe_plan_is_checked_with_the_paths_that_probe_uses() {
+    let dir = tempdir().expect("tempdir");
+    let mut spec = contract();
+    spec["paths"] = json!({
+        "/v1/{name}:cancel": {"get": operation("a")},
+        "/f/{a}.{b}": {"get": operation("b")},
+        "/r/{run-id}": {"get": operation("c")},
+    });
+    write_pair(dir.path(), "a", &spec, &[]);
+    let step = |name: &str, path: &str| {
+        format!("[[steps]]\nname = \"{name}\"\nmethod = \"GET\"\npath = \"{path}\"\n")
+    };
+    let plan = |last: &str| {
+        let plan = [
+            "version = 2\nbase_url = \"http://127.0.0.1:9\"\n",
+            "[[steps]]\nname = \"s\"\nmethod = \"GET\"\npath = \"/r/1\"\nsave = { v = \"$.v\" }\n",
+            &step("one", "/v1/{{v}}:cancel"),
+            &step("two", "/f/{{v}}.{{v}}"),
+            &step("three", "/r/{{v}}"),
+            &step("four", last),
+            "expect_status = [422]\nnegative = { operation = \"/v1/{name}:cancel\", in = \"path\", field = \"name\", rule = \"type\" }\n",
+        ];
+        fs::write(dir.path().join("plan.toml"), plan.concat()).expect("plan");
+        let args = [
+            "port",
+            "check-plan",
+            "--spec",
+            "a/openapi.yaml",
+            "--config",
+            "plan.toml",
+        ];
+        let output = nasca(dir.path(), &args);
+        String::from_utf8([output.stdout, output.stderr].concat()).expect("UTF-8")
+    };
+    let text = plan("/v1/bad:cancel");
+    assert!(text.contains("1 problem(s) in 5 step(s)"), "{text}");
+    assert!(text.contains("declares no 422 response"), "{text}");
+    for other in ["/v1/bad:archive", "/v1/bad", "/v2/bad:cancel"] {
+        let text = plan(other);
+        assert!(text.contains("does not call"), "{other}: {text}");
+    }
+}

@@ -24,7 +24,9 @@ use crate::core::bundle::{
     Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
     operation_pointers, orphans, source_map,
 };
-use crate::core::fingerprint::{path_item_layers, path_item_member, resolve_local_ref};
+use crate::core::fingerprint::{
+    check_path_items, path_item_layers, path_item_member, resolve_local_ref,
+};
 use crate::fingerprint::fingerprint;
 use crate::io::bundle_dir::{BundleDirError, write_new_dir};
 use crate::io::pointer::{STATIC_FALLBACK_POINTER, route_pointer};
@@ -347,6 +349,7 @@ pub(crate) fn from_documents(
     if !contract.get("paths").is_some_and(Value::is_object) {
         return Err(invalid_spec("the document has no paths object".to_owned()));
     }
+    check_path_items(&contract).map_err(invalid_spec)?;
     let sidecar = load_sidecar(evidence.as_bytes(), evidence_path)
         .map_err(ExportError::Input)?
         .map_err(ExportError::InvalidEvidence)?;

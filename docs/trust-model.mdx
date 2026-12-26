@@ -135,7 +135,7 @@ Details that matter:
   `schema.pattern` only if `is_plausible_regex` accepts them. That check
   rejects obvious non-ECMA forms but is not a full ECMA-262 parser, so a
   pattern that passes can still be invalid or semantically wrong
-  ([`plausible_regex_rejects_obvious_non_ecma_forms`](https://github.com/noemaforge/nasca/blob/main/src/core/path_template.rs#L802)).
+  ([`plausible_regex_rejects_obvious_non_ecma_forms`](https://github.com/noemaforge/nasca/blob/main/src/core/path_template.rs#L808)).
 
 ## Runtime confirmation: what `observed:N` means
 
@@ -174,9 +174,9 @@ cover requeue-on-mismatch,
 covers citation preservation, and
 [`confirmed_no_requeue`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Probe.lean#L214)
 covers clean runs. Rust-level tests include
-[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5865),
-[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6144),
-[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6656),
+[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5904),
+[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6183),
+[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6695),
 [`mismatch_emits_task_and_never_upgrades_evidence`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1058), and
 [`confirmed_preserves_citation_and_yields_positive_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1072).
 
@@ -211,8 +211,8 @@ workspace store instead:
 
 Probing is locked to localhost by default; a remote host needs both
 `--allow-remote` and `--confirm-remote` (and, over MCP, a server started with
-`--allow-remote-probes`) ([`remote_hosts_are_refused_by_default_and_need_both_flags`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L3942),
-[`manually_built_remote_plan_without_remote_policy_is_refused`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5626)).
+`--allow-remote-probes`) ([`remote_hosts_are_refused_by_default_and_need_both_flags`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L3981),
+[`manually_built_remote_plan_without_remote_policy_is_refused`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5665)).
 Confirmations only ever strengthen existing elements, so a probe run is a
 positive check of what the plan exercised - not a proof that the route
 behaves correctly in general.
@@ -440,7 +440,7 @@ rather than guessed - for example `route_service`, `method_router_variable`,
 `unsupported_path_template`. An unsupported repository also gets no guessed
 anchor vocabulary: status symbols and implicit-OK markers are empty and fail
 closed
-([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16952)).
+([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16956)).
 
 Test code is excluded by default (#86) and each skipped source is recorded as
 a `test_code` exclusion; `--include-tests` opts back in. The classification is

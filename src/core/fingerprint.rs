@@ -889,7 +889,7 @@ pub(crate) fn seen_parts(contract: &Value, wanted: impl Fn(&str, &str) -> bool) 
             }
         }
         if any {
-            // The last layer refers to nothing else in this document.
+            // The reference of the last layer is not followed.
             let (_, holders) = item.split_last().unwrap_or((&raw_item, &[]));
             seen.holders.extend(holders);
             seen.read.extend(&item);
@@ -1156,19 +1156,44 @@ pub(crate) fn resolve_local_ref<'a>(
     }
 }
 
+/// How many `$ref`s of path items are followed one after the other. A contract
+/// with more is refused, since what is behind them would go unread.
+const MAX_PATH_ITEM_REFS: usize = 64;
+
 /// `item` and what `next` leads to from it, one after the other. A loop ends
-/// where it would begin again.
+/// where it would begin again. Ends early when [`too_many_layers`].
 pub(crate) fn layers<'a, T>(item: &'a T, next: impl Fn(&'a T) -> Option<&'a T>) -> Vec<&'a T> {
     let mut found = vec![item];
-    let mut seen = BTreeSet::from([std::ptr::from_ref(item)]);
     let mut last = item;
-    while let Some(layer) = next(last)
-        && seen.insert(std::ptr::from_ref(layer))
+    while found.len() <= MAX_PATH_ITEM_REFS + 1
+        && let Some(layer) = next(last)
+        && !found.iter().any(|seen| std::ptr::eq(*seen, layer))
     {
         found.push(layer);
         last = layer;
     }
     found
+}
+
+/// Whether [`layers`] ended before the last reference.
+pub(crate) fn too_many_layers<T>(layers: &[T]) -> bool {
+    layers.len() > MAX_PATH_ITEM_REFS + 1
+}
+
+/// Why a path whose item has [`too_many_layers`] is refused.
+pub(crate) fn long_path_item(path: &str) -> String {
+    format!("the path item of {path} leads through more than {MAX_PATH_ITEM_REFS} references")
+}
+
+/// Refuses a contract with a path item that cannot be read to its end.
+pub(crate) fn check_path_items(contract: &Value) -> Result<(), String> {
+    let paths = contract.get("paths").and_then(Value::as_object);
+    for (path, item) in paths.into_iter().flatten() {
+        if too_many_layers(&path_item_layers(contract, item)) {
+            return Err(long_path_item(path));
+        }
+    }
+    Ok(())
 }
 
 /// A path item and the items that its `$ref` leads to in this document, in that
@@ -1177,9 +1202,15 @@ pub(crate) fn path_item_layers<'a>(contract: &'a Value, item: &'a Value) -> Vec<
     layers(item, |layer| local_ref_target(contract, layer))
 }
 
-/// What a path item says under `key`, given its [`path_item_layers`].
+/// What a path item says under `key`, given its [`path_item_layers`]. A value of
+/// the wrong shape, such as an empty `get:`, hides no later one.
 pub(crate) fn path_item_member<'a>(layers: &[&'a Value], key: &str) -> Option<&'a Value> {
-    member(layers, |layer| layer.get(key))
+    let shaped = |value: &&Value| match key {
+        "parameters" => value.is_array(),
+        _ => value.is_object(),
+    };
+    member(layers, |layer| layer.get(key).filter(shaped))
+        .or_else(|| member(layers, |layer| layer.get(key)))
 }
 
 /// What the `$ref` of `value` leads to in this document.
@@ -2959,6 +2990,43 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn what_a_fingerprint_reads_of_a_path_item_covers_every_layer() {
+        let schema = |name: &str| json!({"title": name});
+        let parameter = |name: &str| json!([{"name": name, "in": "query", "schema": schema(name)}]);
+        let contract = json!({
+            "paths": {
+                "/a": {"$ref": "#/components/pathItems/A", "get": {"parameters": parameter("get")}},
+                "/b": {"put": {}},
+            },
+            "components": {"pathItems": {"A": {
+                "get": {"parameters": parameter("hidden")},
+                "post": {},
+                "parameters": parameter("shared"),
+                "x-more": {},
+            }}},
+        });
+        let seen = seen_parts(&contract, |method, path| (method, path) == ("GET", "/a"));
+        let raw = &contract["paths"]["/a"];
+        let target = &contract["components"]["pathItems"]["A"];
+        let same = |found: &[&Value], expected: &[&Value]| {
+            found.len() == expected.len()
+                && found
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| std::ptr::eq(*a, *b))
+        };
+        assert!(same(&seen.read, &[raw, target]));
+        assert!(same(&seen.holders, &[raw]));
+        assert!(same(&seen.operations, &[&raw["get"]]));
+        assert!(same(
+            &seen.others,
+            &[&target["post"], &contract["paths"]["/b"]["put"]]
+        ));
+        let titles: Vec<&Value> = seen.schemas.iter().map(|schema| &schema["title"]).collect();
+        assert_eq!(titles, ["get", "shared"]);
     }
 
     #[test]

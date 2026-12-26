@@ -1604,7 +1604,11 @@ impl ProbeIndex {
                 continue;
             };
             index.has_summary = true;
+            let ambiguous = value.get("ambiguous_steps");
             for step in steps {
+                if is_ambiguous(ambiguous, step.get("name")) {
+                    continue;
+                }
                 // A refusal of invalid input does not confirm the operation.
                 if step.get("negative").is_some_and(|value| !value.is_null()) {
                     continue;
@@ -1652,6 +1656,18 @@ impl ProbeIndex {
             ProbeCoverage::Failed
         }
     }
+}
+
+/// Whether a recorded step fitted several stored routes, given the run's
+/// `ambiguous_steps`. It does not say which of them answered.
+pub(crate) fn is_ambiguous(
+    ambiguous: Option<&serde_json::Value>,
+    step: Option<&serde_json::Value>,
+) -> bool {
+    ambiguous
+        .and_then(serde_json::Value::as_array)
+        .zip(step)
+        .is_some_and(|(names, step)| names.contains(step))
 }
 
 /// Name-independent path skeleton for probe/route matching.
@@ -2587,6 +2603,21 @@ mod tests {
         );
         let live = row(&report, &task.id, CAPABILITY_LIVE_VERIFICATION);
         assert_eq!(live.status, CompletenessStatus::Known, "{live:?}");
+
+        // Not when the step fitted several routes.
+        let mut ambiguous = probe.clone();
+        ambiguous.summary_json = Some(
+            r#"{"ambiguous_steps":["one"],"steps":[{"name":"one","method":"GET","path_template":"/api/runs/{{run_id}}","status":200,"status_matched":true}]}"#
+                .to_owned(),
+        );
+        let report = derive_completeness(
+            std::slice::from_ref(&task),
+            std::slice::from_ref(&verified),
+            &[ambiguous],
+            None,
+        );
+        let live = row(&report, &task.id, CAPABILITY_LIVE_VERIFICATION);
+        assert_eq!(live.status, CompletenessStatus::Unknown, "{live:?}");
 
         // The raw colon spelling of the same route matches too.
         let colon = route_fragment(Method::Get, "/api/runs/:id");

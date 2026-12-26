@@ -1345,11 +1345,19 @@ pub(crate) fn matching_probe_runs(
         let Some(raw) = run.summary_json.as_deref() else {
             continue;
         };
-        let Ok(summary) = serde_json::from_str::<ProbeRunSummary>(raw) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let ambiguous = value.get("ambiguous_steps").cloned();
+        let Ok(summary) = serde_json::from_value::<ProbeRunSummary>(value) else {
             continue;
         };
         let mut steps = Vec::new();
         for step in &summary.steps {
+            let name = serde_json::Value::from(step.name.as_str());
+            if crate::completeness::is_ambiguous(ambiguous.as_ref(), Some(&name)) {
+                continue;
+            }
             // A refusal of invalid input does not show that the route works.
             if !step.status_matched || step.negative.is_some() {
                 continue;

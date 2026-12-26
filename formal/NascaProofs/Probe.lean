@@ -367,7 +367,7 @@ def onlyOne (fits : List Bool) : Option Nat :=
 /-- The stored route that a step confirms. `calls` has the routes of the step's method
 whose path, without constraints, is the step's operation path once every placeholder is
 `{}`; literal text must be equal, so `/users/{{id}}` is not `/users/me`. A `?query` and
-empty segments do not count. A negative step
+empty segments do not count, and a trailing slash only when it tells routes apart. A negative step
 also names its operation as the contract spells it, parameter names included: `named` has
 the routes of its method with that spelling, and it decides when it has any.
 

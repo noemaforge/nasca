@@ -1941,6 +1941,21 @@ mod tests {
     }
 
     #[test]
+    fn a_path_item_is_read_beside_and_behind_its_reference() {
+        let contract = json!({
+            "paths": {"/a": {"$ref": "#/components/pathItems/A", "get": {"operationId": "near"}}},
+            "components": {"pathItems": {"A": {
+                "get": {"operationId": "hidden"},
+                "post": {"operationId": "behind"},
+            }}},
+        });
+        let id = |method| raw_operation(&contract, method, "/a").map(|raw| &raw["operationId"]);
+        assert_eq!(id("GET"), Some(&json!("near")));
+        assert_eq!(id("POST"), Some(&json!("behind")));
+        assert_eq!(id("PUT"), None);
+    }
+
+    #[test]
     fn brief_elements_cover_composition_additional_properties_and_path_item_parameters() {
         let contract = json!({
             "openapi": "3.1.0",

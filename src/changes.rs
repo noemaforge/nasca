@@ -58,7 +58,7 @@ use serde_json::{Value, json};
 use crate::app::{App, AppError, AssembleOptions};
 use crate::brief::{BriefManifest, operation_schema_closure};
 use crate::core::brief::manifest_contains;
-use crate::core::fingerprint::{path_item_layers, path_item_member};
+use crate::core::fingerprint::{check_path_items, path_item_layers, path_item_member};
 pub use crate::core::port_gate::{
     FingerprintSkew, PORT_EXIT_DRIFT, PORT_EXIT_EVIDENCE_MISSING, PORT_EXIT_SKEW, PortFailureClass,
     PortGrade, exit_code_class,
@@ -2625,10 +2625,13 @@ fn parse_spec(bytes: &[u8], source: &str) -> Result<Value, ChangesError> {
         source: source.to_owned(),
         message: format!("not UTF-8: {err}"),
     })?;
-    serde_yaml_ng::from_str(text).map_err(|err| ChangesError::Yaml {
+    let invalid = |message: String| ChangesError::Yaml {
         source: source.to_owned(),
-        message: err.to_string(),
-    })
+        message,
+    };
+    let spec = serde_yaml_ng::from_str(text).map_err(|err| invalid(err.to_string()))?;
+    check_path_items(&spec).map_err(invalid)?;
+    Ok(spec)
 }
 
 fn empty_spec() -> Value {
