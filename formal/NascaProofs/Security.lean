@@ -23,9 +23,9 @@ compares them.
 Outside the model: reading the contract, following `$ref`, and the text of a
 report. Rust owes the model these things:
 
-* `owners` holds the words of everything that the element is a member of: the
-  property around it, its component schema, and each property that refers to that
-  schema, directly or as its items. All of them are tried.
+* `owners` holds the words of everything that the element is directly a member of:
+  the property around it, or its component schema and each property that refers to
+  that schema, directly or as its items. All of them are tried.
 * `kind` is `flag` for a boolean and `number` for an integer or a number, with
   or without null. A reference is followed first, also for `format`.
 * An array item has no name. Whoever hides values has to hide everything inside a

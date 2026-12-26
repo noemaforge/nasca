@@ -89,7 +89,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(560 in total), including all supporting lemmas, and
+(594 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 

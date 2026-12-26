@@ -37,6 +37,7 @@ pub mod policy;
 pub mod port_probe;
 pub mod query;
 pub mod sarif;
+pub mod security_review;
 pub mod semantic_checks;
 pub mod signing;
 pub mod standalone;

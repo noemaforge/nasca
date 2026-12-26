@@ -74,6 +74,10 @@ mod tests {
     };
     use crate::core::route_anchor::{Label, Token, anchor_matches};
     use crate::core::schema_inline;
+    use crate::core::security::{
+        self, Category, Confidence, Decision, Dictionary, Element as SecurityElement, Kind,
+        Override, Selector,
+    };
     use serde_json::{Value, json};
 
     const EVIDENCE_JSON: &str = include_str!("../../formal/oracle/Evidence.json");
@@ -89,6 +93,7 @@ mod tests {
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
     const GAP_SUMMARY_JSON: &str = include_str!("../../formal/oracle/GapSummary.json");
+    const SECURITY_JSON: &str = include_str!("../../formal/oracle/Security.json");
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
     const SCHEMA_INLINE_JSON: &str = include_str!("../../formal/oracle/SchemaInline.json");
     const CONSTRAINT_JSON: &str = include_str!("../../formal/oracle/Constraint.json");
@@ -548,6 +553,144 @@ mod tests {
 
     fn parse_vec<T>(value: &Value, what: &str, mut parse: impl FnMut(&Value) -> T) -> Vec<T> {
         expect_array(value, what).iter().map(&mut parse).collect()
+    }
+
+    fn parse_strings(value: &Value) -> Vec<String> {
+        parse_vec(value, "Security strings", |text| {
+            expect_str(text, "Security string").to_owned()
+        })
+    }
+
+    fn parse_category(value: &Value) -> Category {
+        match expect_str(value, "Category") {
+            "secret" => Category::Secret,
+            "financial" => Category::Financial,
+            "health" => Category::Health,
+            "pii" => Category::Pii,
+            other => panic!("unknown Category {other}"),
+        }
+    }
+
+    fn parse_confidence(value: &Value) -> Confidence {
+        match expect_str(value, "Confidence") {
+            "low" => Confidence::Low,
+            "medium" => Confidence::Medium,
+            "high" => Confidence::High,
+            other => panic!("unknown Confidence {other}"),
+        }
+    }
+
+    fn parse_dictionary(value: &Value) -> Dictionary {
+        let context = "Dictionary";
+        let object = expect_object(value, context);
+        Dictionary {
+            version: expect_str(get(object, "version", context), context).to_owned(),
+            benign_heads: parse_strings(get(object, "benignHeads", context)),
+            carriers: parse_strings(get(object, "carriers", context)),
+            rules: parse_vec(get(object, "rules", context), context, |rule| {
+                let rule = expect_object(rule, "Rule");
+                let strings = |key| parse_strings(get(rule, key, "Rule"));
+                security::Rule {
+                    id: expect_str(get(rule, "id", "Rule"), "Rule").to_owned(),
+                    category: parse_category(get(rule, "category", "Rule")),
+                    confidence: parse_confidence(get(rule, "confidence", "Rule")),
+                    names: strings("names"),
+                    stems: strings("stems"),
+                    except: strings("except"),
+                    formats: strings("formats"),
+                    always: expect_bool(get(rule, "always", "Rule"), "Rule"),
+                }
+            }),
+        }
+    }
+
+    /// The dictionary that the program uses, or the one of the test vectors.
+    fn security_dictionary(name: &str) -> Dictionary {
+        if name == "built-in" {
+            return crate::security_review::built_in_dictionary().expect("built-in dictionary");
+        }
+        let root: Value = serde_json::from_str(SECURITY_JSON).expect("Security oracle");
+        let case = root["functions"]
+            .as_array()
+            .expect("functions")
+            .iter()
+            .find(|function| function["lean"] == "dictionary")
+            .and_then(|function| function["cases"].as_array())
+            .and_then(|cases| cases.iter().find(|case| case["input"] == name))
+            .expect("dictionary case");
+        parse_dictionary(&case["output"])
+    }
+
+    fn parse_security_element(value: &Value) -> SecurityElement<u64> {
+        let context = "Security element";
+        let object = expect_object(value, context);
+        let format = get(object, "format", context);
+        SecurityElement {
+            pointer: expect_str(get(object, "pointer", context), context).to_owned(),
+            owners: parse_vec(get(object, "owners", context), context, parse_strings),
+            name: parse_strings(get(object, "name", context)),
+            kind: match expect_str(get(object, "kind", context), context) {
+                "text" => Kind::Text,
+                "number" => Kind::Number,
+                "flag" => Kind::Flag,
+                other => panic!("unknown Kind {other}"),
+            },
+            format: format.as_str().map(str::to_owned),
+            citation: parse_nullable_u64(get(object, "citation", context), context),
+        }
+    }
+
+    fn parse_override(value: &Value) -> Override {
+        let context = "Override";
+        let object = expect_object(value, context);
+        let selector = parse_strings(get(object, "selector", context));
+        let [kind, text] = selector.as_slice() else {
+            panic!("selector {selector:?}");
+        };
+        let decision = get(object, "decision", context);
+        Override {
+            selector: match kind.as_str() {
+                "pointer" => Selector::Pointer(text.clone()),
+                "name" => Selector::Name(text.clone()),
+                other => panic!("unknown Selector {other}"),
+            },
+            decision: if decision == "notSensitive" {
+                Decision::NotSensitive
+            } else {
+                assert_eq!(decision[0], "sensitive");
+                Decision::Sensitive {
+                    category: parse_category(&decision[1]),
+                    confidence: parse_confidence(&decision[2]),
+                }
+            },
+        }
+    }
+
+    fn encode_override(entry: &Override) -> Value {
+        json!({
+            "selector": match &entry.selector {
+                Selector::Pointer(pointer) => json!(["pointer", pointer]),
+                Selector::Name(name) => json!(["name", name]),
+            },
+            "decision": match entry.decision {
+                Decision::NotSensitive => json!("notSensitive"),
+                Decision::Sensitive { category, confidence } => {
+                    json!(["sensitive", category, confidence])
+                }
+            },
+        })
+    }
+
+    fn encode_security_verdict(verdict: &security::Verdict) -> Value {
+        json!({
+            "outcome": verdict.outcome,
+            "dictionary": verdict.dictionary,
+            "override": verdict.applied.as_ref().map(encode_override),
+        })
+    }
+
+    fn encode_security_entry(entry: &security::Entry) -> Value {
+        json!({"pointer": entry.pointer, "verdict": encode_security_verdict(&entry.verdict)})
     }
 
     fn parse_element_kind(value: &Value) -> ElementKind {
@@ -3908,6 +4051,169 @@ mod tests {
                     |value| json!(value),
                 ),
 
+                // Security
+                ("Security", "dictionary") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_str(value, "dictionary input").to_owned(),
+                    |name| security_dictionary(&name),
+                    parse_dictionary,
+                    |dictionary| {
+                        let rules: Vec<Value> = dictionary
+                            .rules
+                            .iter()
+                            .map(|rule| {
+                                json!({
+                                    "id": rule.id, "category": rule.category,
+                                    "confidence": rule.confidence, "names": rule.names,
+                                    "stems": rule.stems, "except": rule.except,
+                                    "formats": rule.formats, "always": rule.always,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "version": dictionary.version,
+                            "benignHeads": dictionary.benign_heads,
+                            "carriers": dictionary.carriers,
+                            "rules": rules,
+                        })
+                    },
+                ),
+                ("Security", "words") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_str(value, "words input").to_owned(),
+                    |name| security::words(&name),
+                    parse_strings,
+                    |words| json!(words),
+                ),
+                ("Security", "runs") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "runs input");
+                        (
+                            expect_str(get(object, "target", "runs input"), "target").to_owned(),
+                            parse_strings(get(object, "owner", "runs input")),
+                            parse_strings(get(object, "name", "runs input")),
+                        )
+                    },
+                    |(target, owner, name)| security::oracle::runs(&target, &owner, &name),
+                    |value| parse_vec(value, "runs output", parse_strings),
+                    |rests| json!(rests),
+                ),
+                ("Security", "singular") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| expect_str(value, "singular input").to_owned(),
+                    |word| security::oracle::singular(&word),
+                    |value| expect_str(value, "singular output").to_owned(),
+                    |word| json!(word),
+                ),
+                ("Security", "classify") => {
+                    let dictionaries =
+                        ["built-in", "custom"].map(|name| (name, security_dictionary(name)));
+                    replay(
+                        model,
+                        rust_name,
+                        cases,
+                        |value| {
+                            let object = expect_object(value, "classify input");
+                            let name = get(object, "dictionary", "classify input");
+                            (
+                                &dictionaries
+                                    .iter()
+                                    .find(|(known, _)| name == known)
+                                    .expect("dictionary")
+                                    .1,
+                                parse_security_element(get(object, "element", "classify input")),
+                            )
+                        },
+                        |(dictionary, element)| json!(security::classify(dictionary, &element)),
+                        Value::clone,
+                        Value::clone,
+                    )
+                }
+                ("Security", "judge") => {
+                    let dictionary = security_dictionary("built-in");
+                    replay(
+                        model,
+                        rust_name,
+                        cases,
+                        |value| {
+                            let object = expect_object(value, "judge input");
+                            (
+                                parse_vec(
+                                    get(object, "overrides", "judge input"),
+                                    "overrides",
+                                    parse_override,
+                                ),
+                                parse_security_element(get(object, "element", "judge input")),
+                            )
+                        },
+                        |(overrides, element)| {
+                            encode_security_verdict(&security::judge(
+                                &dictionary,
+                                &overrides,
+                                &element,
+                            ))
+                        },
+                        Value::clone,
+                        Value::clone,
+                    )
+                }
+                ("Security", "review") => {
+                    let dictionary = security_dictionary("built-in");
+                    replay(
+                        model,
+                        rust_name,
+                        cases,
+                        |value| {
+                            let object = expect_object(value, "review input");
+                            (
+                                parse_vec(
+                                    get(object, "overrides", "review input"),
+                                    "overrides",
+                                    parse_override,
+                                ),
+                                parse_vec(
+                                    get(object, "elements", "review input"),
+                                    "elements",
+                                    parse_security_element,
+                                ),
+                            )
+                        },
+                        |(overrides, elements)| {
+                            let review = security::review(&dictionary, &overrides, elements);
+                            let list = |entries: &[security::Entry]| -> Vec<Value> {
+                                entries.iter().map(encode_security_entry).collect()
+                            };
+                            let findings: Vec<Value> = review
+                                .findings
+                                .iter()
+                                .map(|finding| {
+                                    json!({
+                                        "entry": encode_security_entry(&finding.entry),
+                                        "citation": finding.citation,
+                                    })
+                                })
+                                .collect();
+                            let unused: Vec<Value> =
+                                review.unused.iter().map(encode_override).collect();
+                            json!({
+                                "findings": findings, "uncited": list(&review.uncited),
+                                "dismissed": list(&review.dismissed), "unused": unused,
+                            })
+                        },
+                        Value::clone,
+                        Value::clone,
+                    )
+                }
+
                 // Bundle
                 ("Bundle", "gaps") => replay(
                     model,
@@ -4295,6 +4601,12 @@ mod tests {
         assert_eq!((functions, cases), (2, 2626));
     }
 
+    #[test]
+    fn replays_security_oracle_vectors() {
+        let (functions, cases) = replay_model("Security", SECURITY_JSON);
+        assert_eq!((functions, cases), (7, 8128));
+    }
+
     /// Tokens such as `1` and `12` where one starts another, to show that only
     /// whole tokens match.
     fn pointer_text(value: &Value) -> String {
@@ -4324,7 +4636,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_115_function_entries_and_62967_cases() {
+    fn oracle_files_contain_all_122_function_entries_and_71095_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -4347,6 +4659,7 @@ mod tests {
             ("SchemaInline", SCHEMA_INLINE_JSON, 3, 4850),
             ("Constraint", CONSTRAINT_JSON, 5, 9972),
             ("GapSummary", GAP_SUMMARY_JSON, 2, 2626),
+            ("Security", SECURITY_JSON, 7, 8128),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -4360,7 +4673,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 115);
-        assert_eq!(total_cases, 62967);
+        assert_eq!(total_functions, 122);
+        assert_eq!(total_cases, 71095);
     }
 }

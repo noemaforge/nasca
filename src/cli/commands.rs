@@ -33,6 +33,8 @@
 //! - `nasca policy check|show|baseline` (`check`/`baseline` take
 //!   `[--policy PATH] [--baseline PATH]`; `check` also takes `[--sarif [PATH]]`;
 //!   `show` takes `[--policy PATH]`)
+//! - `nasca review-security [--spec PATH [--evidence PATH]] [--overrides PATH] [--out PATH] [--sarif [PATH]]`
+//!   (advisory: names the elements that look sensitive)
 //! - `nasca explain <TARGET> [--kind KIND]`
 //! - `nasca demo [--keep]`
 //! - `nasca doctor [--vimanam PATH]`
@@ -193,6 +195,9 @@ pub enum Command {
     /// Write a self-contained contract bundle: spec, evidence, source map and
     /// operation index.
     Export(ExportArgs),
+    /// Name the parameters, headers and fields that look sensitive. Advisory:
+    /// findings are guesses from names and formats and never fail the command.
+    ReviewSecurity(ReviewSecurityArgs),
     /// Generate per-operation artifacts for a cross-language port.
     Port(PortArgs),
     /// Execute a live probe plan, upgrade cited→observed, and enqueue mismatches.
@@ -489,6 +494,39 @@ pub struct ExportArgs {
     /// Sign the manifest with this secret key file (see `nasca keygen`).
     #[arg(long = "sign-key", value_name = "PATH")]
     pub sign_key: Option<PathBuf>,
+}
+
+/// Arguments for `nasca review-security`.
+#[derive(Debug, Args)]
+pub struct ReviewSecurityArgs {
+    /// Review this OpenAPI document instead of the workspace. Citations are not
+    /// re-verified.
+    #[arg(long = "spec", value_name = "PATH")]
+    pub spec: Option<PathBuf>,
+
+    /// Evidence sidecar of --spec (default: sibling `evidence.json`).
+    #[arg(long = "evidence", value_name = "PATH", requires = "spec")]
+    pub evidence: Option<PathBuf>,
+
+    /// Overrides and rules of your own (default: `security-overrides.toml` in
+    /// the repository root, if it exists).
+    #[arg(long = "overrides", value_name = "PATH")]
+    pub overrides: Option<PathBuf>,
+
+    /// Also write the JSON report to this file.
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+
+    /// Write the findings as SARIF 2.1.0 to PATH (`-` = stdout, which
+    /// suppresses the ordinary report). They are warnings or notes, never
+    /// errors.
+    #[arg(
+        long = "sarif",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "-"
+    )]
+    pub sarif: Option<PathBuf>,
 }
 
 /// What `nasca export` writes.
@@ -1963,7 +2001,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         format!("failed to render HTML report: {err}"),
                     )
                 })?;
-                write_html(&rendered, &repo, html)?;
+                write_output(&rendered, &repo, html)?;
             }
             if args.write_baseline {
                 let (policy, _) = PolicyConfig::load_optional(&repo, args.policy.as_deref())
@@ -2072,21 +2110,46 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 return Ok(1);
             }
         }
+        Command::ReviewSecurity(args) => {
+            use crate::security_review::{Rules, SecurityReviewError};
+            validate_sarif_stdout(args.sarif.as_deref(), json)?;
+            if args.out.as_deref() == Some(Path::new("-")) {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--out takes a file; --json prints the report",
+                    2,
+                ));
+            }
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let failed = |err: SecurityReviewError| match err {
+                SecurityReviewError::Export(crate::export::ExportError::App(err)) => {
+                    CliError::from(err)
+                }
+                other => CliError::new(other.code(), other.to_string()),
+            };
+            let rules = Rules::load(&repo, args.overrides.as_deref()).map_err(failed)?;
+            let source = export_source(args.spec, args.evidence, &repo);
+            let report = crate::security_review::run(&source, &rules).map_err(failed)?;
+            if let Some(out) = &args.out {
+                let rendered = serde_json::to_string_pretty(&report)? + "\n";
+                write_output(&rendered, &repo, out)?;
+            }
+            if let Some(path) = &args.sarif {
+                write_sarif(&report.sarif(), &repo, path, json)?;
+            }
+            if json {
+                print_json(&report)?;
+            } else if !sarif_writes_stdout(args.sarif.as_deref()) {
+                write_stdout(&report.human())?;
+            }
+        }
         Command::Export(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
             let out = args.out.map(|out| match args.spec {
                 Some(_) => out,
                 None => repo.join(out),
             });
-            let source = match args.spec {
-                Some(spec) => {
-                    let evidence = args
-                        .evidence
-                        .unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
-                    crate::export::ExportSource::Files { spec, evidence }
-                }
-                None => crate::export::ExportSource::Workspace(repo),
-            };
+            let source = export_source(args.spec, args.evidence, &repo);
             let usage = |message: &str| CliError::with_exit_code("usage_error", message, 2);
             if args.format == ExportFormat::Agent {
                 if out.is_some() || args.sign_key.is_some() {
@@ -2499,6 +2562,22 @@ fn run_completions(shell: Shell) -> Result<(), CliError> {
     }
 }
 
+/// The contract that `--spec` and `--evidence` name, or that of the workspace.
+fn export_source(
+    spec: Option<PathBuf>,
+    evidence: Option<PathBuf>,
+    repo: &Path,
+) -> crate::export::ExportSource {
+    match spec {
+        Some(spec) => {
+            let evidence =
+                evidence.unwrap_or_else(|| spec.with_file_name(crate::app::EVIDENCE_FILENAME));
+            crate::export::ExportSource::Files { spec, evidence }
+        }
+        None => crate::export::ExportSource::Workspace(repo.to_path_buf()),
+    }
+}
+
 /// Whether `--sarif` writes to stdout (`--sarif` or `--sarif -`).
 fn sarif_writes_stdout(path: Option<&Path>) -> bool {
     path == Some(Path::new("-"))
@@ -2574,10 +2653,10 @@ fn write_sarif(
     })
 }
 
-/// Write the rendered explorer to `path` (`-` = stdout).
+/// Write rendered text to `path` (`-` = stdout).
 ///
 /// Relative paths resolve against the repository root, matching `--sarif`.
-fn write_html(rendered: &str, repo: &Path, path: &Path) -> Result<(), CliError> {
+fn write_output(rendered: &str, repo: &Path, path: &Path) -> Result<(), CliError> {
     if html_writes_stdout(Some(path)) {
         return write_stdout(rendered);
     }

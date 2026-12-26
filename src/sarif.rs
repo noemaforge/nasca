@@ -1317,6 +1317,8 @@ fn rule_for(id: &str) -> SarifRule {
         port_rule(kind)
     } else if let Some(kind) = id.strip_prefix("nasca/standalone/") {
         standalone_rule(kind)
+    } else if let Some(category) = id.strip_prefix("nasca/security/") {
+        security_rule(category)
     } else if id == "nasca/type-mismatch" {
         SarifRule::new(
             id,
@@ -1593,6 +1595,23 @@ fn port_rule(kind: &str) -> SarifRule {
         full,
         level,
         HELP_PORTING,
+    )
+}
+
+fn security_rule(category: &str) -> SarifRule {
+    let short = match category {
+        "secret" => "Contract element looks like a secret",
+        "financial" => "Contract element looks like financial data",
+        "health" => "Contract element looks like health data",
+        "pii" => "Contract element looks like personal data",
+        _ => "Contract element looks sensitive",
+    };
+    SarifRule::new(
+        format!("nasca/security/{category}"),
+        short,
+        "The name or the format of a contract element matches the security dictionary or an override (issue #145). Advisory: this is a guess about a cited element, not a fact of the contract, and it gates nothing.",
+        SarifLevel::Warning,
+        HELP_CLI,
     )
 }
 
