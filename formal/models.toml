@@ -231,8 +231,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Security.lean"
-read_against = "000000000000"
-read_digest = "v1:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+read_against = "417f50835ea2"
+read_digest = "v1:sha256:95b425a591452e69b643a0cd2d2769bf11dfeb670f509e44b2f538b09f76e71c"
 # Finding the elements, their owners, types and formats in a contract, and reading
 # the overrides file (`src/security_review.rs`), are outside the model. The model's
 # comment states what it owes it.
