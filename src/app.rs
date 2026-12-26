@@ -4274,13 +4274,13 @@ impl App {
             });
             match tx_result {
                 Ok(Some((tasks, fragments, probe_runs, excerpts))) => {
+                    // The assembly is done, so a store that is in use elsewhere
+                    // is only reported.
+                    let uncleared = metadata.examples == Some(ExamplesMode::Drop)
+                        && writer.clear_deleted().is_err();
                     if let Some(report) = &mut prepared.examples {
                         report.excerpts = excerpts;
-                    }
-                    if metadata.examples == Some(ExamplesMode::Drop) {
-                        // The assembly is done, so a store that is in use elsewhere
-                        // is no failure.
-                        let _ = writer.clear_deleted();
+                        report.uncleared = uncleared;
                     }
                     let completeness =
                         derive_completeness(&tasks, &fragments, &probe_runs, Some(&updated_meta));

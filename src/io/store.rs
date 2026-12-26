@@ -1242,13 +1242,21 @@ impl Store {
 
     /// Clear what was deleted from the files as well. The free space of a store
     /// that Nasca 0.7.0 or earlier wrote to can hold it, so the store is built
-    /// anew, and then the write-ahead log is emptied. Another connection can
-    /// prevent both; the log then goes when the last one closes.
+    /// anew, and then the write-ahead log is emptied. Fails when another
+    /// connection prevents either. The log goes when the last connection closes,
+    /// but nothing makes up for a store that was not built anew.
     pub fn clear_deleted(&self) -> StoreResult<()> {
         let rebuilt = self.conn.execute_batch("VACUUM");
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(rebuilt?)
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        rebuilt?;
+        if busy {
+            return Err(StoreError::InvalidValue(
+                "another connection uses the write-ahead log".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Run `f` inside an `IMMEDIATE` SQLite transaction.
@@ -2136,6 +2144,23 @@ mod tests {
             let task = Task::pending(format!("{prefix}:{i}"), kind, format!("/{prefix}/{i}"));
             store.enqueue_task(&task).expect("enqueue task");
         }
+    }
+
+    #[test]
+    fn a_store_in_use_is_not_said_to_be_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let store = Store::open(&path).expect("store");
+        store.clear_deleted().expect("cleared");
+        store
+            .conn
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("timeout");
+        let other = Connection::open(&path).expect("other");
+        other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+        assert!(store.clear_deleted().is_err());
+        other.execute_batch("ROLLBACK").expect("unlock");
+        store.clear_deleted().expect("cleared");
     }
 
     #[test]

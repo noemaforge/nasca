@@ -569,7 +569,8 @@ sensitive values. Nasca keeps the choice, and later assemblies follow it:
 | `drop` | | no response is shown, and all captured bodies and the [excerpts in requeue tasks](#sanitization-and-requeue-payloads) are deleted |
 
 If another Nasca process has the workspace open during `drop`, deleted bodies can
-stay in the files of `.nasca/` until it closes.
+stay in the files of `.nasca/`. A warning says so, see
+[below](#sanitization-and-requeue-payloads).
 
 Every assembly filters the captured bodies again, so a change of the contract or of
 the rules counts for them too. The rules are those of
@@ -608,8 +609,10 @@ their status, pointer and reason. A pointer can name a field that only the respo
 has. The next probe that finds a mismatch keeps an excerpt again.
 
 `drop` also rebuilds `.nasca/state.db`, because Nasca 0.7.0 and earlier left deleted
-text in its free space. Run it while no other command uses the workspace, which
-can prevent that.
+text in its free space. Another command that is using the workspace can prevent the
+rebuild, and the old text then stays. `nasca assemble` warns about it
+(`examples.uncleared` in the result); run `drop` again when nothing else uses the
+workspace.
 
 Probe summaries are sanitized: `ProbeRunResult` serializes and debugs
 only its `ProbeRunSummary`, which contains `base_url`, `auth_configured`,

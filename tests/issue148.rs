@@ -446,6 +446,7 @@ fn drop_deletes_the_excerpts_in_requeue_tasks() {
     let dropped = ok(repo, &["assemble", "--examples", "drop"]);
     assert_eq!(dropped["examples"]["captured"], 0, "{dropped}");
     assert_eq!(dropped["examples"]["excerpts"], kept(&before), "{dropped}");
+    assert!(dropped["examples"].get("uncleared").is_none(), "{dropped}");
     assert!(!holds("Mallory Q"));
     assert!(!holds("Trent Q"));
     // Everything else about the tasks stays.
@@ -467,10 +468,20 @@ fn drop_deletes_the_excerpts_in_requeue_tasks() {
             [],
         )
         .expect("task");
+    // Someone who still reads the workspace keeps the old text there.
+    store.execute_batch("BEGIN").expect("begin");
+    store
+        .query_row("SELECT count(*) FROM tasks", [], |_| Ok(()))
+        .expect("read");
+    let output = nasca(repo, &["assemble", "--examples", "drop"], None);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("utf8");
+    assert!(said.contains("deleted text may remain"), "{said}");
     drop(store);
     let output = nasca(repo, &["assemble", "--examples", "drop"], None);
     assert!(output.status.success(), "{output:?}");
     let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("utf8");
+    assert!(!said.contains("may remain"), "{said}");
     assert!(said.contains("requeue tasks: 0 deleted"), "{said}");
 }
 

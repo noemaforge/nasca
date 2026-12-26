@@ -188,7 +188,7 @@ independent runs, two endpoints, or two dates. Attribution lives in the
 workspace store instead:
 
 - each `probe_runs` row records `base_url`, `started_at`, `finished_at`, and a
-  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3862));
+  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3887));
 - `nasca report` exposes those entries as probe counts and per-run
   `base_url` and summary in the human report, plus `started_at`/`finished_at`
   in `--json`;

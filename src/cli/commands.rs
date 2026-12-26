@@ -3436,11 +3436,18 @@ fn example_lines(report: &crate::examples::ExamplesReport) -> String {
             );
         }
         Some(ExamplesMode::Drop) => {
-            return format!(
+            let mut out = format!(
                 "captured examples: {} deleted; response excerpts in requeue tasks: {} deleted\n",
                 report.captured,
                 report.excerpts.unwrap_or_default()
             );
+            if report.uncleared {
+                out.push_str(
+                    "warning: deleted text may remain in .nasca/, which could not be cleaned; \
+                     run this again when nothing else uses the workspace\n",
+                );
+            }
+            return out;
         }
         Some(ExamplesMode::Redact | ExamplesMode::Skip) => {}
     }
