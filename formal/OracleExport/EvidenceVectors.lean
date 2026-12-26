@@ -9,8 +9,9 @@
 * `applyProbe` on both `confirmed` values x every representative evidence
   value (covering the `observed n -> observed (n + 1)` increment and the
   mismatch identity).
-* `Mark.of` on every outcome of a verdict.
+* `Mark.of` on every outcome of a verdict, named or not.
 * `decideExample` on every small body, some nested ones, and both policies.
+* `withExamples` on several bodies, over a sidecar that has examples already.
 -/
 import NascaProofs.Evidence
 import OracleExport.Gen
@@ -30,7 +31,8 @@ open Nasca.Oracle.SecurityVectors (categoryJson)
 
 def markJson : Mark → Json
   | .clear => "clear"
-  | .undocumented => "undocumented"
+  | .undocumented none => "undocumented"
+  | .undocumented (some category) => arr ["undocumented", categoryJson category]
   | .sensitive category => arr ["sensitive", categoryJson category]
 
 def groupKey (array : Bool) : String := if array then "array" else "object"
@@ -71,7 +73,7 @@ def decisionJson (d : Nasca.Evidence.Decision) : Json :=
   Json.mkObj [("origin", originJson d.origin), ("outcome", outcomeJson d.outcome),
     ("hidden", arr (d.hidden.map fun (path, mark) => arr [toJson path, markJson mark]))]
 
-def marks : List Mark := [.clear, .undocumented, .sensitive .pii]
+def marks : List Mark := [.clear, .undocumented none, .sensitive .pii]
 
 /-- A group of these members, named by their place. -/
 def group (array : Bool) (members : List (Mark × Body)) : Body :=
@@ -91,14 +93,28 @@ def groupsOf (values : List Body) : List Body :=
 
 def nested : List Body :=
   let secret := group false [(.clear, .scalar "1"), (.sensitive .secret, .scalar "2")]
-  let extra := group true [(.undocumented, .scalar "3"), (.clear, .scalar "4")]
+  let extra := group true [(.undocumented none, .scalar "3"), (.clear, .scalar "4")]
   [group false [(.clear, secret), (.clear, extra), (.sensitive .health, extra)],
-    group true [(.clear, secret), (.clear, secret), (.undocumented, secret)],
+    group true [(.clear, secret), (.clear, secret), (.undocumented none, secret)],
+    group false [(.undocumented (some .pii), .scalar "6"), (.clear, .scalar "7")],
+    -- Sensitive only inside something undocumented.
+    group false [(.clear, .scalar "8"),
+      (.undocumented none, group false [(.clear, group true [(.sensitive .pii, .scalar "9")])])],
     group false [(.clear, group true [(.clear, group false [(.sensitive .financial, secret)])]),
       (.clear, .scalar "5")]]
 
 def bodies : List Body :=
   [.scalar "1", .scalar "\"x\""] ++ groupsOf [.scalar "1", group true []] ++ nested
+
+/-- Every nested body, each from a step of its own, and one that does not fit. -/
+def several : List Captured :=
+  (nested.zipIdx.map fun (body, index) =>
+    ⟨⟨index, s!"step {index}", s!"t{index}", s!"/p{index}"⟩, true, .clear, body⟩) ++
+  [⟨⟨9, "unfit", "t9", "/p9"⟩, false, .clear, .scalar "1"⟩]
+
+def capturedJson (c : Captured) : Json :=
+  Json.mkObj [("origin", originJson c.origin), ("fits", toJson c.fits),
+    ("mark", markJson c.mark), ("body", bodyJson c.body)]
 
 def outcomes : List (Option (Option (Category × Confidence))) :=
   none :: some none :: ([.secret, .financial, .health, .pii].flatMap fun category =>
@@ -115,8 +131,9 @@ def vectors : Vectors := {
     "isAdmissible input: {\"kind\": ElementKind, \"evidence\": Evidence}.",
     "mergeEvidence and Evidence.le input: {\"a\": Evidence, \"b\": Evidence}; Evidence.le output is a Bool, decide (mergeEvidence a b = b), which is the definition of Evidence.le.",
     "applyProbe input: {\"confirmed\": Bool, \"evidence\": Evidence}.",
-    "A mark is \"clear\", \"undocumented\" or [\"sensitive\", category]. A body is {\"scalar\": JSON text}, {\"object\": members} or {\"array\": members}, where a member is [name, mark, body]. A shown value has members [name, value] and can also be {\"redacted\": category}.",
-    "Mark.of input: the outcome of a verdict, [category, confidence] or null, in {\"outcome\": ...}, or null when there is no element."
+    "A mark is \"clear\", \"undocumented\", [\"undocumented\", category] or [\"sensitive\", category]. A body is {\"scalar\": JSON text}, {\"object\": members} or {\"array\": members}, where a member is [name, mark, body]. A shown value has members [name, value] and can also be {\"redacted\": category}.",
+    "Mark.of input: the outcome of a verdict, [category, confidence] or null, in {\"outcome\": ...}, or null when there is no element, and whether the contract names the value.",
+    "withExamples output: the examples only."
   ]
   fns := [
     { lean := "ElementKind.isStructural", rust := "ElementKind::is_structural",
@@ -137,11 +154,13 @@ def vectors : Vectors := {
         case (Json.mkObj [("confirmed", toJson confirmed), ("evidence", evidenceJson e)])
           (evidenceJson (applyProbe confirmed e)) },
     { lean := "Nasca.Evidence.Mark.of", rust := "Mark::of",
-      cases := outcomes.map fun outcome =>
-        case (SecurityVectors.optJson (fun o => Json.mkObj [("outcome",
-            SecurityVectors.optJson (fun (category, confidence) =>
-              arr [SecurityVectors.categoryJson category, SecurityVectors.confidenceJson confidence]) o)]) outcome)
-          (markJson (Nasca.Evidence.Mark.of (outcome.map fun o => ⟨o, none, none⟩))) },
+      cases := [true, false].flatMap fun named => outcomes.map fun outcome =>
+        case (Json.mkObj [("named", toJson named), ("verdict",
+            SecurityVectors.optJson (fun o => Json.mkObj [("outcome",
+              SecurityVectors.optJson (fun (category, confidence) =>
+                arr [SecurityVectors.categoryJson category,
+                  SecurityVectors.confidenceJson confidence]) o)]) outcome)])
+          (markJson (Nasca.Evidence.Mark.of named (outcome.map fun o => ⟨o, none, none⟩))) },
     { lean := "Nasca.Evidence.decideExample", rust := "decide_example",
       cases := bodies.flatMap fun body => marks.flatMap fun mark =>
         [Nasca.Evidence.Policy.redact, .skip].flatMap fun policy =>
@@ -152,7 +171,15 @@ def vectors : Vectors := {
                 ("policy", if policy = .redact then "redact" else "skip"),
                 ("origin", originJson captured.origin), ("fits", toJson fits),
                 ("mark", markJson mark), ("body", bodyJson body)])
-              (decisionJson (Nasca.Evidence.decideExample policy captured)) }
+              (decisionJson (Nasca.Evidence.decideExample policy captured)) },
+    { lean := "Nasca.Evidence.withExamples", rust := "with_examples",
+      cases := [Nasca.Evidence.Policy.redact, .skip].flatMap fun policy =>
+        [[], several, several.reverse].map fun captured =>
+          let old : Nasca.Evidence.Sidecar := ⟨[], [⟨⟨1, "old", "t", "/p"⟩, .scalar "0"⟩]⟩
+          case (Json.mkObj [("policy", if policy = .redact then "redact" else "skip"),
+              ("captured", arr (captured.map capturedJson))])
+            (arr ((Nasca.Evidence.withExamples old policy captured).examples.map fun e =>
+              Json.mkObj [("origin", originJson e.origin), ("value", shownJson e.value)])) }
   ]
 }
 

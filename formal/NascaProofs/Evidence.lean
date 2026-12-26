@@ -201,23 +201,33 @@ theorem probe_mismatch_never_upgrades (e : Evidence) :
 A probe can keep the bodies of the responses it got. `nasca assemble` can show them
 as examples in the contract, but only through the filter below. A captured body is
 real data, so this is about two things: it never counts as evidence from source, and
-nothing sensitive in it is shown.
+nothing that the review flags is shown. The review goes by names and formats: it can
+miss a field, and a harmless one can have a personal text in it.
 
 Every value of a body has a `Mark`, which comes from the contract as it is now and
 from the security review (`Security.judge`), not from when the body was captured.
 
 Rust owes the model these things:
 
-* A value is `undocumented` when no schema that applies to it names it. The key of a
-  map is data and not a name from the contract, so its value is undocumented too.
-* When several schemas apply to a value, it is sensitive if it is so for any of them.
-* `fits` says that the response is still in the contract and that every documented
-  value has a type that its schema allows. A number is judged as a number only
-  because of that.
+* A value is named by the contract when `properties` of a schema that applies to it
+  has its key, or when it is an item that `items` or `prefixItems` is about. The key of
+  a map (`additionalProperties`, `patternProperties`) is data, so its value is not
+  named, whatever its schema says.
+* The schemas that apply to a value are all that references and combinations lead to,
+  also the alternatives that the value does not match. It is sensitive if it is so for
+  any of them.
+* Values inside one that is not named have marks too, as far as schemas apply to them.
+* `fits` says that the response is still in the contract and that every named value has
+  a type that some schema which applies to it allows. A number is judged as a number
+  only because of that.
 * The name of an array item is its index. The other names in a list of members are
   the keys of the object, each once.
 * The kinds of provenance are apart in `evidence.json` too: the examples are not among
   the elements, and have no grade and no citation.
+* `step` is the name from the probe plan, never a resolved path.
+
+A placeholder, or an array without some of its items, can make an example break its
+own schema. That is the price of saying what was taken away.
 -/
 
 namespace Nasca.Evidence
@@ -227,18 +237,30 @@ open Nasca.Security (Category Verdict)
 /-- What the contract and the security review say about one value. -/
 inductive Mark
   | clear
-  | undocumented
+  /-- Not named by the contract. The category is what its schema says of it. -/
+  | undocumented (category : Option Category)
   | sensitive (category : Category)
   deriving DecidableEq, Repr
 
-/-- The mark of a value, from the verdict on its element; `none` when the contract
-has no element for it. -/
-def Mark.of : Option Verdict → Mark
-  | none => .undocumented
-  | some verdict =>
-    match verdict.outcome with
+/-- The mark of a value, from the verdict on its element. A value that the contract
+does not name, or has no element for, is undocumented even when it is sensitive. -/
+def Mark.of (named : Bool) (verdict : Option Verdict) : Mark :=
+  match named, verdict with
+  | true, some v =>
+    match v.outcome with
     | none => .clear
     | some (category, _) => .sensitive category
+  | _, _ => .undocumented (verdict.bind fun v => v.outcome.map (·.1))
+
+/-- The category of a value that the review flags. -/
+def Mark.category : Mark → Option Category
+  | .clear => none
+  | .undocumented category => category
+  | .sensitive category => some category
+
+def Mark.isUndocumented : Mark → Bool
+  | .undocumented _ => true
+  | _ => false
 
 mutual
 /-- A captured JSON value. A scalar is its JSON text. -/
@@ -268,7 +290,7 @@ mutual
 /-- A value without what may not be shown: a sensitive one is replaced as a whole
 and an undocumented one is left out. -/
 def filter : Mark → Body → Option Shown
-  | .undocumented, _ => none
+  | .undocumented _, _ => none
   | .sensitive category, _ => some (.redacted category)
   | .clear, .scalar text => some (.scalar text)
   | .clear, .group array members => some (.group array (filterMembers members))
@@ -285,9 +307,10 @@ abbrev Path := List String
 
 mutual
 /-- What the filter took away, for the report: the outermost values that are not
-clear. -/
+clear. The key of an undocumented value can be data, so it is reported at the object
+or array that it was in. -/
 def hidden (path : Path) : Mark → Body → List (Path × Mark)
-  | .undocumented, _ => [(path, .undocumented)]
+  | .undocumented category, _ => [(path, .undocumented category)]
   | .sensitive category, _ => [(path, .sensitive category)]
   | .clear, .scalar _ => []
   | .clear, .group _ members => hiddenMembers path members
@@ -295,7 +318,19 @@ def hidden (path : Path) : Mark → Body → List (Path × Mark)
 def hiddenMembers (path : Path) : Members → List (Path × Mark)
   | .nil => []
   | .cons name mark value rest =>
-    hidden (path ++ [name]) mark value ++ hiddenMembers path rest
+    hidden (if mark.isUndocumented then path else path ++ [name]) mark value ++
+      hiddenMembers path rest
+end
+
+mutual
+/-- Whether the review flags anything in a body, also inside what is not shown. -/
+def holdsSensitive : Mark → Body → Bool
+  | mark, .scalar _ => mark.category.isSome
+  | mark, .group _ members => mark.category.isSome || membersHoldSensitive members
+
+def membersHoldSensitive : Members → Bool
+  | .nil => false
+  | .cons _ mark value rest => holdsSensitive mark value || membersHoldSensitive rest
 end
 
 /-- What to do with an example that has something sensitive in it. -/
@@ -330,15 +365,11 @@ structure Decision where
   outcome : Outcome
   hidden : List (Path × Mark)
 
-def Mark.isSensitive : Mark → Bool
-  | .sensitive _ => true
-  | _ => false
-
 def decideExample (policy : Policy) (captured : Captured) : Decision :=
   if !captured.fits then ⟨captured.origin, .skipped .unfit, []⟩ else
   let hidden := hidden [] captured.mark captured.body
   let outcome :=
-    if policy = .skip && hidden.any (·.2.isSensitive) then .skipped .sensitive else
+    if policy = .skip && holdsSensitive captured.mark captured.body then .skipped .sensitive else
     match filter captured.mark captured.body with
     | none => .skipped .undocumented
     -- A placeholder alone is no example.
@@ -449,7 +480,7 @@ theorem filter_shows (path : Path) (marks : List Mark) (h : allClear marks = tru
     (mark : Mark) → (body : Body) →
       ((filter mark body).map (shownScalars path)).getD [] =
         clearOnes (scalars path marks mark body)
-  | .undocumented, body => by
+  | .undocumented category, body => by
     rw [clearOnes_marked path marks _ (by simp) body]; simp [filter]
   | .sensitive category, body => by
     rw [clearOnes_marked path marks _ (by simp) body]; simp [filter, shownScalars]
@@ -498,8 +529,8 @@ mutual
 theorem hidden_reports (path : Path) (marks : List Mark) (h : allClear marks = true) :
     (mark : Mark) → (body : Body) → ∀ s ∈ scalars path marks mark body,
       allClear s.2.1 = true ∨ Reported (hidden path mark body) s.1
-  | .undocumented, body => fun s hs =>
-    .inr ⟨(path, .undocumented), by simp [hidden], by simp, scalars_path path marks _ body s hs⟩
+  | .undocumented category, body => fun s hs =>
+    .inr ⟨(path, .undocumented category), by simp [hidden], by simp, scalars_path path marks _ body s hs⟩
   | .sensitive category, body => fun s hs =>
     .inr ⟨(path, .sensitive category), by simp [hidden], by simp, scalars_path path marks _ body s hs⟩
   | .clear, .scalar text => fun s hs => by
@@ -519,23 +550,191 @@ theorem hiddenMembers_reports (path : Path) (marks : List Mark) (h : allClear ma
     rw [scalarsOf, List.mem_append] at hs
     rw [hiddenMembers]
     rcases hs with hs | hs
-    · refine (hidden_reports (path ++ [name]) marks h mark value s hs).imp id ?_
-      rintro ⟨e, he, rest⟩
-      exact ⟨e, List.mem_append_left _ he, rest⟩
+    · cases mark with
+      | undocumented category =>
+        exact .inr ⟨(path, .undocumented category), by simp [hidden, Mark.isUndocumented],
+          by simp, (List.prefix_append path [name]).trans
+            (scalars_path (path ++ [name]) marks _ value s hs)⟩
+      | _ =>
+        refine (hidden_reports (path ++ [name]) marks h _ value s hs).imp id ?_
+        rintro ⟨e, he, rest⟩
+        exact ⟨e, List.mem_append_left _ (by simpa [Mark.isUndocumented] using he), rest⟩
     · refine (hiddenMembers_reports path marks h rest s hs).imp id ?_
       rintro ⟨e, he, rest⟩
       exact ⟨e, List.mem_append_right _ he, rest⟩
 end
 
+mutual
+/-- The names in a body that the contract has, up to the first value it does not. -/
+def namesIn : Mark → Body → List String
+  | .undocumented _, _ => []
+  | _, .scalar _ => []
+  | _, .group _ members => namesOf members
+
+def namesOf : Members → List String
+  | .nil => []
+  | .cons name mark value rest =>
+    (if mark.isUndocumented then [] else [name]) ++ namesIn mark value ++ namesOf rest
+end
+
+mutual
+def shownNames : Shown → List String
+  | .scalar _ => []
+  | .redacted _ => []
+  | .group _ members => shownNamesOf members
+
+def shownNamesOf : ShownMembers → List String
+  | .nil => []
+  | .cons name value rest => name :: shownNames value ++ shownNamesOf rest
+end
+
+mutual
+theorem filter_names : (mark : Mark) → (body : Body) → (shown : Shown) →
+    filter mark body = some shown → ∀ n ∈ shownNames shown, n ∈ namesIn mark body
+  | .undocumented _, _, _, h => by simp [filter] at h
+  | .sensitive _, _, _, h => by simp [filter] at h; subst h; simp [shownNames]
+  | .clear, .scalar _, _, h => by simp [filter] at h; subst h; simp [shownNames]
+  | .clear, .group _ members, _, h => by
+    simp [filter] at h; subst h
+    simpa [shownNames, namesIn] using filterMembers_names members
+
+theorem filterMembers_names : (members : Members) →
+    ∀ n ∈ shownNamesOf (filterMembers members), n ∈ namesOf members
+  | .nil => by simp [filterMembers, shownNamesOf]
+  | .cons name mark value rest => by
+    intro n hn
+    rw [filterMembers] at hn
+    rw [namesOf]
+    cases h : filter mark value with
+    | none =>
+      rw [h] at hn
+      exact List.mem_append_right _ (filterMembers_names rest n hn)
+    | some shown =>
+      rw [h] at hn
+      have named : mark.isUndocumented = false := by
+        cases mark <;> simp_all [filter, Mark.isUndocumented]
+      simp only [shownNamesOf, List.cons_append, List.mem_cons, List.mem_append] at hn
+      simp only [named, List.mem_append]
+      rcases hn with hn | hn | hn
+      · exact .inl (.inl (by simp [hn]))
+      · exact .inl (.inr (filter_names mark value shown h n hn))
+      · exact .inr (filterMembers_names rest n hn)
+end
+
+mutual
+theorem hidden_names (path : Path) : (mark : Mark) → (body : Body) →
+    ∀ e ∈ hidden path mark body, ∀ n ∈ e.1, n ∈ path ∨ n ∈ namesIn mark body
+  | .undocumented _, _ => by simp [hidden]; exact fun n hn => .inl hn
+  | .sensitive _, _ => by simp [hidden]; exact fun n hn => .inl hn
+  | .clear, .scalar _ => by simp [hidden]
+  | .clear, .group _ members => by
+    simpa [hidden, namesIn] using hiddenMembers_names path members
+
+theorem hiddenMembers_names (path : Path) : (members : Members) →
+    ∀ e ∈ hiddenMembers path members, ∀ n ∈ e.1, n ∈ path ∨ n ∈ namesOf members
+  | .nil => by simp [hiddenMembers]
+  | .cons name mark value rest => by
+    intro e he n hn
+    rw [hiddenMembers, List.mem_append] at he
+    simp only [namesOf, List.mem_append]
+    rcases he with he | he
+    · have := hidden_names _ mark value e he n hn
+      cases u : mark.isUndocumented <;> simp [u] at this ⊢ <;> grind
+    · have := hiddenMembers_names path rest e he n hn
+      grind
+end
+
+mutual
+/-- Where a placeholder is, and what it says. -/
+def placeholders (path : Path) : Shown → List (Path × Category)
+  | .scalar _ => []
+  | .redacted category => [(path, category)]
+  | .group _ members => placeholdersOf path members
+
+def placeholdersOf (path : Path) : ShownMembers → List (Path × Category)
+  | .nil => []
+  | .cons name value rest => placeholders (path ++ [name]) value ++ placeholdersOf path rest
+end
+
+/-- The sensitive entries of a report. -/
+def redactions (report : List (Path × Mark)) : List (Path × Category) :=
+  report.filterMap fun
+    | (path, .sensitive category) => some (path, category)
+    | _ => none
+
+theorem redactions_append (a b : List (Path × Mark)) :
+    redactions (a ++ b) = redactions a ++ redactions b := by
+  simp [redactions]
+
+mutual
+theorem filter_placeholders (path : Path) : (mark : Mark) → (body : Body) →
+    ((filter mark body).map (placeholders path)).getD [] = redactions (hidden path mark body)
+  | .undocumented _, _ => by simp [filter, hidden, redactions]
+  | .sensitive _, _ => by simp [filter, hidden, redactions, placeholders]
+  | .clear, .scalar _ => by simp [filter, hidden, redactions, placeholders]
+  | .clear, .group _ members => by
+    simpa [filter, hidden, placeholders] using filterMembers_placeholders path members
+
+theorem filterMembers_placeholders (path : Path) : (members : Members) →
+    placeholdersOf path (filterMembers members) = redactions (hiddenMembers path members)
+  | .nil => by simp [filterMembers, placeholdersOf, hiddenMembers, redactions]
+  | .cons name mark value rest => by
+    have there := filterMembers_placeholders path rest
+    rw [hiddenMembers, redactions_append, ← there, filterMembers]
+    cases mark with
+    | undocumented _ => simp [filter, hidden, redactions]
+    | _ =>
+      rw [← filter_placeholders]
+      simp only [Mark.isUndocumented]
+      generalize filter _ value = shown
+      cases shown <;> simp [placeholdersOf]
+end
+
+mutual
+theorem scalars_unflagged (path : Path) (marks : List Mark)
+    (h : ∀ m ∈ marks, m.category = none) : (mark : Mark) → (body : Body) →
+      holdsSensitive mark body = false →
+        ∀ s ∈ scalars path marks mark body, ∀ m ∈ s.2.1, m.category = none
+  | mark, .scalar _, none_held => by
+    simp [holdsSensitive] at none_held
+    simp only [scalars, List.mem_singleton]
+    rintro s rfl m hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact h m hm
+    · simp at hm; subst hm; exact none_held
+  | mark, .group _ members, none_held => by
+    simp [holdsSensitive] at none_held
+    rw [scalars]
+    refine scalarsOf_unflagged path _ (fun m hm => ?_) members none_held.2
+    rcases List.mem_append.mp hm with hm | hm
+    · exact h m hm
+    · simp at hm; subst hm; exact none_held.1
+
+theorem scalarsOf_unflagged (path : Path) (marks : List Mark)
+    (h : ∀ m ∈ marks, m.category = none) : (members : Members) →
+      membersHoldSensitive members = false →
+        ∀ s ∈ scalarsOf path marks members, ∀ m ∈ s.2.1, m.category = none
+  | .nil, _ => by simp [scalarsOf]
+  | .cons name mark value rest, none_held => by
+    simp [membersHoldSensitive] at none_held
+    intro s hs
+    rw [scalarsOf, List.mem_append] at hs
+    rcases hs with hs | hs
+    · exact scalars_unflagged (path ++ [name]) marks h mark value none_held.1 s hs
+    · exact scalarsOf_unflagged path marks h rest none_held.2 s hs
+end
+
 /-! ## Guarantees -/
 
-/-- A flagged element gets a sensitive mark, whatever the category, and only what
-the review leaves alone is clear. -/
-theorem flagged_is_never_clear (verdict : Option Verdict) :
-    Mark.of verdict = .clear ↔ ∃ v, verdict = some v ∧ v.outcome = none := by
-  cases verdict with
-  | none => simp [Mark.of]
-  | some v => cases h : v.outcome <;> simp [Mark.of, h]
+/-- Only a value that the contract names and the review leaves alone is clear, and a
+flagged one keeps its category, whether it is named or not. -/
+theorem flagged_is_never_clear (named : Bool) (verdict : Option Verdict) :
+    (Mark.of named verdict = .clear ↔
+      named = true ∧ ∃ v, verdict = some v ∧ v.outcome = none) ∧
+    (Mark.of named verdict).category = verdict.bind fun v => v.outcome.map (·.1) := by
+  cases named <;> cases verdict with
+  | none => simp [Mark.of, Mark.category]
+  | some v => cases h : v.outcome <;> simp [Mark.of, Mark.category, h]
 
 theorem merged_is_filtered (policy : Policy) (captured : Captured) (value : Shown)
     (h : (decideExample policy captured).outcome = .merged value) :
@@ -560,21 +759,50 @@ theorem no_raw_sensitive_merge (policy : Policy) (captured : Captured) (value : 
   rw [(merged_is_filtered policy captured value h).2] at shows
   simpa using shows
 
-/-- With `skip`, an example with anything sensitive in it is not shown at all. -/
+/-- With `skip`, an example is shown only when the review flags nothing in it, not
+even inside a value that is left out. -/
 theorem skip_shows_no_sensitive_example (captured : Captured) (value : Shown)
     (h : (decideExample .skip captured).outcome = .merged value) :
-    ∀ entry ∈ hidden [] captured.mark captured.body, entry.2.isSensitive = false := by
-  unfold decideExample at h
-  split at h
-  · simp at h
-  · dsimp only at h
+    holdsSensitive captured.mark captured.body = false ∧
+      ∀ s ∈ scalars [] [] captured.mark captured.body, ∀ m ∈ s.2.1, m.category = none := by
+  have none_held : holdsSensitive captured.mark captured.body = false := by
+    unfold decideExample at h
     split at h
     · simp at h
-    · rename_i none_sensitive
-      simpa using none_sensitive
+    · dsimp only at h
+      split at h
+      · simp at h
+      · rename_i none_held
+        simpa using none_held
+  exact ⟨none_held, scalars_unflagged [] [] (by simp) _ _ none_held⟩
+
+/-- The example and the report have no name that the contract does not have: the key
+of a map or of an unknown field is in neither. -/
+theorem names_come_from_the_contract (policy : Policy) (captured : Captured) :
+    (∀ value, (decideExample policy captured).outcome = .merged value →
+      ∀ n ∈ shownNames value, n ∈ namesIn captured.mark captured.body) ∧
+    ∀ e ∈ (decideExample policy captured).hidden, ∀ n ∈ e.1,
+      n ∈ namesIn captured.mark captured.body := by
+  refine ⟨fun value h => filter_names _ _ value (merged_is_filtered policy captured value h).2,
+    fun e he n hn => ?_⟩
+  unfold decideExample at he
+  split at he
+  · simp at he
+  · simpa using hidden_names [] _ _ e he n hn
+
+/-- A merged example has a placeholder with the right category at each sensitive entry
+of the report, and nowhere else. -/
+theorem placeholders_match_report (policy : Policy) (captured : Captured) (value : Shown)
+    (h : (decideExample policy captured).outcome = .merged value) :
+    placeholders [] value = redactions (decideExample policy captured).hidden := by
+  have merged := merged_is_filtered policy captured value h
+  have shows := filter_placeholders [] captured.mark captured.body
+  rw [merged.2] at shows
+  simpa [decideExample, merged.1] using shows
 
 /-- Nothing is left out of a merged example silently: each scalar is shown, or it is
-in the report or inside something that is. -/
+in the report or inside something that is. For an undocumented one, that is the object
+or array it was in. -/
 theorem every_loss_is_reported (policy : Policy) (captured : Captured) (value : Shown)
     (h : (decideExample policy captured).outcome = .merged value) :
     ∀ s ∈ scalars [] [] captured.mark captured.body,
@@ -607,24 +835,25 @@ theorem decision_for_every_capture (policy : Policy) (captured : List Captured) 
   simp only [Function.comp, decideExample]
   split <;> rfl
 
-/-- An example keeps the run, step, time and response of the body it was made from,
-and assembling again neither drops it nor turns it into something else. -/
+/-- The examples are the merged bodies, all of them and in order, each with the run,
+step, time and response of its body. What the sidecar had before does not matter, so
+assembling again with the same bodies, marks and policy keeps every example. -/
 theorem merge_preserves_provenance (sidecar : Sidecar) (policy : Policy)
     (captured : List Captured) :
-    (∀ e ∈ (withExamples sidecar policy captured).examples,
-      ∃ c ∈ captured, e.origin = c.origin ∧ filter c.mark c.body = some e.value) ∧
+    (withExamples sidecar policy captured).examples =
+      captured.filterMap (fun c =>
+        match (decideExample policy c).outcome with
+        | .merged value => some ⟨c.origin, value⟩
+        | .skipped _ => none) ∧
     withExamples (withExamples sidecar policy captured) policy captured =
       withExamples sidecar policy captured := by
-  refine ⟨fun e he => ?_, rfl⟩
-  simp only [withExamples, List.mem_filterMap, List.mem_map] at he
-  obtain ⟨d, ⟨c, hc, rfl⟩, he⟩ := he
-  unfold Decision.example? at he
-  split at he
-  · rename_i value hv
-    cases he
-    refine ⟨c, hc, ?_, (merged_is_filtered policy c value hv).2⟩
+  refine ⟨?_, rfl⟩
+  simp only [withExamples, List.filterMap_map]
+  congr 1
+  funext c
+  have origin : (decideExample policy c).origin = c.origin := by
     simp only [decideExample]
     split <;> rfl
-  · simp at he
+  simp only [Function.comp, Decision.example?, origin]
 
 end Nasca.Evidence
