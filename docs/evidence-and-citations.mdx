@@ -629,6 +629,13 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
 - **Non-`200` (`201`, `204`, `400`, `401`, `404`, `422`, and so on):** must
   match the numeric literal or an adapter-declared status symbol for that
   exact code. Implicit-OK markers are never accepted for non-200 codes.
+- **Blood** has no adapter. A call that makes a response with one status, by its
+  full name, is evidence of that status: `http.ResponseHead.ok()`,
+  `http.ResponseHead.sse()`, `http.Response.ok(...)` and `http.With.ok(...)` of
+  `200`, `http.With.created(...)` of `201`, `http.Response.no_content()` of `204`,
+  and `http.Response.wrong_method(...)` and `wrong_method_json(...)` of `405`. Any
+  other `.ok()` is not, because it reads a `Result`, and neither is an `http.With`
+  that `.with_status(...)` changes.
 
 Adapter symbol spellings are listed in [Adapters](./adapters.mdx). A
 `default` or `NXX` response status key has no stable code anchor and is

@@ -3540,6 +3540,9 @@ pub fn status_code_anchor_matches_in(
             return true;
         }
     }
+    if language == AnchorLanguage::Other(Family::Blood) && blood_response_has_status(text, code) {
+        return true;
+    }
     if code == 200 {
         for marker in rules.implicit_ok_markers() {
             if implicit_ok_marker_applies(marker, language)
@@ -3547,6 +3550,74 @@ pub fn status_code_anchor_matches_in(
             {
                 return true;
             }
+        }
+    }
+    false
+}
+
+/// The functions of Blood's `pkg/http` that make a response with one status. The
+/// others take the status, so it is in the call.
+const BLOOD_RESPONSES: [(&str, &str, u16); 8] = [
+    ("ResponseHead", "ok", 200),
+    ("ResponseHead", "sse", 200),
+    ("Response", "ok", 200),
+    ("With", "ok", 200),
+    ("With", "created", 201),
+    ("Response", "no_content", 204),
+    ("Response", "wrong_method", 405),
+    ("Response", "wrong_method_json", 405),
+];
+
+/// Whether Blood code calls one of [`BLOOD_RESPONSES`] with this status by its
+/// full name, as in `http.ResponseHead.ok()`. In Blood `.ok()` alone turns a
+/// `Result` into an `Option`.
+fn blood_response_has_status(text: &str, code: u16) -> bool {
+    let language = AnchorLanguage::Other(Family::Blood);
+    let spans = find_string_spans(text, language);
+    // The name after the `.` at `at`: where it starts and ends.
+    let member = |at: usize| {
+        let rest = text[at..].trim_start().strip_prefix('.')?.trim_start();
+        let len = rest
+            .find(|c| !is_ident_char_in(c, language))
+            .unwrap_or(rest.len());
+        let start = text.len() - rest.len();
+        Some((start, start + len))
+    };
+    text.match_indices("http").any(|(at, http)| {
+        let end = at + http.len();
+        if !left_ident_boundary_in(text, at, language)
+            || text[..at].trim_end().ends_with('.')
+            || occurrence_in_string(&spans, at, end)
+        {
+            return false;
+        }
+        let Some((owner_at, owner_end)) = member(end) else {
+            return false;
+        };
+        let Some((name_at, name_end)) = member(owner_end) else {
+            return false;
+        };
+        let (owner, name) = (&text[owner_at..owner_end], &text[name_at..name_end]);
+        BLOOD_RESPONSES.contains(&(owner, name, code))
+            && opens_blood_call(&text[name_end..])
+            // `http.With.ok(body).with_status(202)`
+            && !(owner == "With"
+                && contains_bounded_token(&text[name_end..], "with_status", language))
+    })
+}
+
+/// Whether `text` starts with the `(` of a call, after any type arguments.
+fn opens_blood_call(text: &str) -> bool {
+    let text = text.trim_start();
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth == 1 => return text[at + 1..].trim_start().starts_with('('),
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => return c == '(',
+            '{' | '}' | ';' | '"' => return false,
+            _ => {}
         }
     }
     false

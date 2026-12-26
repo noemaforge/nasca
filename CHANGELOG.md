@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blank, like such strings in other languages, so its text is no longer evidence. No
   other language is read differently. Modelled and proved in `formal/NascaProofs/Lexical.lean`.
 
+- In Blood, `http.ResponseHead.ok()` is evidence of status 200. A response cited there
+  was dropped with `anchorMismatch`, so a correct port failed the gate. The other
+  functions of `pkg/http` that fix a status count too, such as
+  `http.Response.no_content()` for 204. An `.ok()` on any other value does not.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

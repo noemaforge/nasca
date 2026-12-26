@@ -436,6 +436,7 @@ fn contract(root: &Path, file: &str, source: &str, name: &str, needle: &str, nth
 enum Drafted {
     Header,
     ApiKey,
+    Status(u16),
 }
 
 fn draft(
@@ -494,6 +495,12 @@ fn draft(
             "scheme": "api_key", "name": "key", "header_name": name,
             "citation": cite(needle, nth)
         });
+    }
+    if let Drafted::Status(status) = drafted {
+        let response = fragment["responses"]["200"].take();
+        fragment["parameters"] = json!([]);
+        fragment["responses"] = json!({ status.to_string(): response });
+        fragment["responses"][status.to_string()]["citation"] = cite(needle, nth);
     }
     fs::write(root.join("fragment.json"), fragment.to_string()).expect("fragment");
     let claim = claim["claim_id"].as_str().expect("claim");
@@ -700,6 +707,108 @@ fn a_string_over_lines_does_not_hide_or_show_code() {
         let blood = tempfile::tempdir().expect("tempdir");
         let source = handler(&line);
         let submitted = draft(blood.path(), "a.blood", &source, drafted, name, needle, 0);
+        assert_eq!(
+            submitted.contains("anchorMismatch"),
+            !kept,
+            "{line}: {submitted}"
+        );
+    }
+}
+
+#[test]
+fn a_response_that_fixes_its_status_is_evidence_of_it() {
+    let status = |text: &str, code: u16| {
+        matches(
+            &AnchorTarget::StatusCode(code),
+            ElementKind::StatusCode,
+            text,
+        )
+    };
+    let mut failed = Vec::new();
+    for (code, text) in [
+        (
+            200,
+            r#"http.ResponseHead.ok().with_header("Content-Type", "text/event-stream")?"#,
+        ),
+        (200, "let head = http.ResponseHead.ok()"),
+        (200, "http.ResponseHead\n    .ok()"),
+        (200, "(http.ResponseHead.sse(), flight)"),
+        (200, r#"http.Response.ok("pong")"#),
+        (200, "http.With.ok(data).with_header(\"ETag\", tag)"),
+        (200, "http.With.ok<Vec<http.With<str>>>(data)"),
+        (201, "http.With.created(todo)"),
+        (204, "http.Response.no_content()"),
+        (405, "http.Response.wrong_method(req.allow)"),
+        (405, r#"http.Response.wrong_method_json("GET")"#),
+    ] {
+        for other in [200, 201, 204, 404, 405] {
+            if status(text, other) != (other == code) {
+                failed.push((other, text));
+            }
+        }
+    }
+    for text in [
+        "(try f()).ok()",
+        ".Ok(http.x)",
+        "Result.Ok(x)",
+        "head.ok()",
+        "ResponseHead.ok()",
+        "my.http.ResponseHead.ok()",
+        "myhttp.ResponseHead.ok()",
+        "http.ClientResponse.ok()",
+        "http.get(url).ok()",
+        "http.Response.is_ok()",
+        "http.Response.okay()",
+        "http.Response.ok",
+        "http.Response.ok < (2)",
+        "http.ResponseHead.new(status).ok()",
+        "http.Response.text(404, body).ok()",
+        "http.ResponseHead { status: code, ..http.ResponseHead.ok() }",
+        "http.With.ok(body).with_status(code)",
+        r#"log("http.ResponseHead.ok()")"#,
+        r##"log(r#"http.Response.ok("x")"#)"##,
+        r#"log("${http.Response.ok("x")}")"#,
+    ] {
+        if status(text, 200) {
+            failed.push((200, text));
+        }
+    }
+    assert_eq!(failed, []);
+    for file in ["a.go", "a.rs", "a.swift", "a.py", "a.kt"] {
+        assert!(!AnchorRules::empty().matches_in(
+            ElementKind::StatusCode,
+            &AnchorTarget::StatusCode(200),
+            "http.ResponseHead.ok()",
+            anchor_language(Path::new(file)),
+        ));
+    }
+}
+
+#[test]
+fn a_status_is_kept_only_where_a_response_fixes_it() {
+    let event =
+        r#"let h = http.ResponseHead.ok().with_header("Content-Type", "text/event-stream")?"#;
+    for (line, code, kept) in [
+        (event, 200, true),
+        (event, 201, false),
+        ("return http.Response.no_content()", 204, true),
+        ("let h = (try head()).ok()", 200, false),
+        ("let h = head() // http.ResponseHead.ok()", 200, false),
+        (r#"log("http.ResponseHead.ok()")"#, 200, false),
+        ("let u = \"a\n  http.ResponseHead.ok()\"", 200, false),
+    ] {
+        let blood = tempfile::tempdir().expect("tempdir");
+        let source = handler(line);
+        let needle = line.split('\n').next_back().expect("line");
+        let submitted = draft(
+            blood.path(),
+            "a.blood",
+            &source,
+            Drafted::Status(code),
+            "",
+            needle,
+            0,
+        );
         assert_eq!(
             submitted.contains("anchorMismatch"),
             !kept,
