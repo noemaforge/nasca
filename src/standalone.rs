@@ -58,7 +58,7 @@ use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, MAX_SPAN_LINE_DIFF, identifier_anchor_matches_in,
     operation_anchor_matches_template, parameter_anchor_matches_in,
 };
-use crate::io::openapi_emit::{EVIDENCE_SCHEMA_URL, EvidenceProvenance};
+use crate::io::openapi_emit::{EVIDENCE_SCHEMA_URL, EvidenceProvenance, OBSERVED_EXAMPLE};
 use crate::io::pointer::{
     STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, route_pointer, schema_pointer,
     security_scheme_pointer, unescape_token,
@@ -589,6 +589,15 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
         .collect();
     report.valid = report.checked.saturating_sub(problem_pointers.len());
 
+    // A captured example and its record belong together. Without any record the
+    // examples of the contract are somebody's own, which claim nothing.
+    if let Some(recorded) = &parsed.examples {
+        let missing = walk.examples.difference(recorded).cloned();
+        report.missing_evidence.extend(missing);
+        let orphans = recorded.difference(&walk.examples).cloned();
+        report.orphan_evidence.extend(orphans);
+    }
+
     let hard_failure = !report.evidence_errors.is_empty();
     let strict_failure = options.strict
         && (!report.stale.is_empty()
@@ -610,6 +619,8 @@ struct ParsedEvidence {
     /// failed structural validation (so coverage does not report them as
     /// missing on top of their validation error).
     present: BTreeSet<String>,
+    /// The pointers of the recorded examples, when the document has a list.
+    examples: Option<BTreeSet<String>>,
     /// Problems of the document itself.
     errors: Vec<String>,
     /// Problems of each malformed entry.
@@ -687,6 +698,7 @@ fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
         provenance: None,
         elements: BTreeMap::new(),
         present: BTreeSet::new(),
+        examples: None,
         errors: Vec::new(),
         malformed: BTreeMap::new(),
         fatal: false,
@@ -699,12 +711,13 @@ fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
         return parsed;
     };
 
-    const ROOT_KEYS: [&str; 5] = [
+    const ROOT_KEYS: [&str; 6] = [
         "openapi",
         "format_version",
         "$schema",
         "provenance",
         "elements",
+        "examples",
     ];
     for key in root.keys() {
         if !ROOT_KEYS.contains(&key.as_str()) {
@@ -788,7 +801,78 @@ fn validate_evidence(value: &serde_json::Value) -> ParsedEvidence {
             parsed.fatal = true;
         }
     }
+    if let Some(examples) = root.get("examples") {
+        parsed.examples = Some(validate_examples(examples, &mut parsed.errors));
+    }
     parsed
+}
+
+/// The pointers of the captured examples that a sidecar has a record of
+/// (issue #148).
+fn validate_examples(value: &serde_json::Value, errors: &mut Vec<String>) -> BTreeSet<String> {
+    let mut pointers = BTreeSet::new();
+    let Some(examples) = value.as_array() else {
+        errors.push("examples must be an array".to_owned());
+        return pointers;
+    };
+    for (index, example) in examples.iter().enumerate() {
+        let at = format!("examples[{index}]");
+        let Some(object) = example.as_object() else {
+            errors.push(format!("{at} must be an object"));
+            continue;
+        };
+        const KEYS: [&str; 6] = [
+            "pointer",
+            "step",
+            "run",
+            "captured_at",
+            "evidence",
+            "hidden",
+        ];
+        for key in object.keys() {
+            if !KEYS.contains(&key.as_str()) {
+                errors.push(format!("{at} has unknown property {key:?}"));
+            }
+        }
+        let text = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+        if text("evidence") != Some(OBSERVED_EXAMPLE) {
+            errors.push(format!("{at}.evidence must be {OBSERVED_EXAMPLE:?}"));
+        }
+        if !text("captured_at").is_some_and(valid_timestamp) {
+            errors.push(format!("{at}.captured_at must be YYYY-MM-DDTHH:MM:SSZ"));
+        }
+        if !object
+            .get("run")
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|run| run >= 1)
+        {
+            errors.push(format!("{at}.run must be an integer of at least 1"));
+        }
+        if let Some(hidden) = object.get("hidden")
+            && let Err(err) =
+                serde_json::from_value::<Vec<crate::examples::HiddenValue>>(hidden.clone())
+        {
+            errors.push(format!("{at}.hidden: {err}"));
+        }
+        let pointer = text("pointer").filter(|pointer| valid_evidence_pointer(pointer));
+        let step = text("step").filter(|step| !step.is_empty());
+        match (pointer, step) {
+            (Some(pointer), Some(step)) => {
+                if !pointers.insert(example_pointer(pointer, step)) {
+                    errors.push(format!("{at} is a second record of the same example"));
+                }
+            }
+            _ => errors.push(format!(
+                "{at} needs the canonical pointer of a response and the name of a step"
+            )),
+        }
+    }
+    pointers
+}
+
+/// The pointer of an example of a response.
+fn example_pointer(response: &str, name: &str) -> String {
+    append_token(&append_token(response, "examples"), name)
 }
 
 fn validate_provenance(
@@ -1237,6 +1321,8 @@ struct SpecElement {
 struct SpecWalk {
     required: BTreeMap<String, SpecElement>,
     allowed: BTreeMap<String, SpecElement>,
+    /// Pointers of the examples of responses.
+    examples: BTreeSet<String>,
 }
 
 impl SpecWalk {
@@ -1538,6 +1624,18 @@ fn walk_operation(
                             ElementKind::Header,
                         );
                     }
+                }
+            }
+            let content = response
+                .get("content")
+                .and_then(serde_yaml_ng::Value::as_mapping);
+            for media in content.into_iter().flat_map(|content| content.values()) {
+                let examples = media
+                    .get("examples")
+                    .and_then(serde_yaml_ng::Value::as_mapping);
+                for name in examples.into_iter().flat_map(|examples| examples.keys()) {
+                    walk.examples
+                        .extend(name.as_str().map(|name| example_pointer(&pointer, name)));
                 }
             }
             walk_content_schemas(

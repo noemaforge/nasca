@@ -50,7 +50,7 @@
 //! ```json
 //! {
 //!   "openapi": "3.1.0",
-//!   "format_version": "1.1",
+//!   "format_version": "1.2",
 //!   "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
 //!   "elements": {
 //!     "/components/schemas/RunSummary": {
@@ -80,7 +80,7 @@
 //! ```json
 //! {
 //!   "openapi": "3.1.0",
-//!   "format_version": "1.1",
+//!   "format_version": "1.2",
 //!   "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
 //!   "provenance": {
 //!     "commit": "<git-sha>",
@@ -102,6 +102,8 @@
 //! - `citation` is present when the element carries verified provenance and
 //!   contains the `file:line` range (`file`, `start_line`, `end_line`); the
 //!   source snippet is intentionally omitted from the sidecar.
+//! - `examples`, when there are any, says where each captured example comes from
+//!   (issue #148). Its `evidence` is [`OBSERVED_EXAMPLE`], which is no grade.
 //! - Every emitted element gets an entry: schema declarations, properties,
 //!   nested fields, array items, descriptions, operations, parameters,
 //!   request bodies, responses/status codes, headers, security requirements,
@@ -183,13 +185,16 @@ use serde::{Deserialize, Serialize};
 use crate::core::constraint;
 use crate::core::dependency::Dependency;
 use crate::core::discovery::{Method, Transport};
-use crate::core::evidence::{ElementKind, Evidence, is_admissible, merge_evidence};
+use crate::core::evidence::{
+    ElementKind, Evidence, Example, Origin, is_admissible, merge_evidence,
+};
 use crate::core::fragment::{
     Citation, Cited, Constraints, EnumValue, FragmentError, ParameterDraft, ParameterLocation,
     PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
     SecurityDraft, SourceKind,
 };
 use crate::core::path_template::normalize_path_template;
+use crate::examples::HiddenValue;
 use crate::io::citation_reader::{MAX_SPAN_LINE_DIFF, VerifiedElement};
 pub use crate::io::pointer::security_scheme_pointer;
 use crate::io::pointer::{
@@ -342,6 +347,8 @@ pub struct EmitInput<'a> {
     pub nullable_pointers: BTreeSet<String>,
     /// Top-level provenance for `evidence.json` (omitted when `None`).
     pub provenance: Option<EvidenceProvenance>,
+    /// Captured examples that were let through (issue #148).
+    pub examples: &'a [Example],
 }
 
 impl<'a> EmitInput<'a> {
@@ -417,6 +424,13 @@ impl<'a> EmitInput<'a> {
     #[must_use]
     pub fn with_provenance(mut self, provenance: EvidenceProvenance) -> Self {
         self.provenance = Some(provenance);
+        self
+    }
+
+    /// Show captured examples under the responses they are for.
+    #[must_use]
+    pub fn with_examples(mut self, examples: &'a [Example]) -> Self {
+        self.examples = examples;
         self
     }
 }
@@ -715,6 +729,8 @@ pub fn emit(input: &EmitInput<'_>) -> Result<EmitOutput, EmitError> {
         nullable: &input.nullable_pointers,
         inline_evidence: input.inline_evidence,
         entries: BTreeMap::new(),
+        examples: input.examples,
+        shown: Vec::new(),
     };
 
     let (paths, static_fallback) = emitter.build_paths(input.routes)?;
@@ -755,7 +771,8 @@ pub fn emit(input: &EmitInput<'_>) -> Result<EmitOutput, EmitError> {
     }
 
     let yaml = render_yaml(&Yaml::Map(root));
-    let evidence_json = render_evidence_json(&emitter.entries, input.provenance.as_ref())?;
+    let evidence_json =
+        render_evidence_json(&emitter.entries, &emitter.shown, input.provenance.as_ref())?;
     Ok(EmitOutput {
         yaml,
         evidence_json,
@@ -932,9 +949,12 @@ struct Emitter<'a> {
     nullable: &'a BTreeSet<String>,
     inline_evidence: bool,
     entries: BTreeMap<String, RecordedEntry>,
+    examples: &'a [Example],
+    /// The examples that the document has.
+    shown: Vec<&'a Example>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     fn record(
         &mut self,
         pointer: &str,
@@ -1584,19 +1604,23 @@ impl Emitter<'_> {
                 .content_type
                 .clone()
                 .unwrap_or_else(|| "application/json".to_owned());
-            let media_value = if has_schema {
+            let mut media_value = if has_schema {
                 let schema = self.build_body_schema(
                     pointer,
                     response.schema_ref.as_deref(),
                     &response.properties,
                 )?;
-                Yaml::Map(vec![("schema".to_owned(), schema)])
+                vec![("schema".to_owned(), schema)]
             } else {
-                Yaml::Map(Vec::new())
+                Vec::new()
             };
+            let examples = self.build_examples(pointer);
+            if !examples.is_empty() {
+                media_value.push(("examples".to_owned(), Yaml::Map(examples)));
+            }
             entries.push((
                 "content".to_owned(),
-                Yaml::Map(vec![(media_type, media_value)]),
+                Yaml::Map(vec![(media_type, Yaml::Map(media_value))]),
             ));
         }
         self.attach_inline_evidence(
@@ -1605,6 +1629,26 @@ impl Emitter<'_> {
             &[("description".to_owned(), description_pointer)],
         );
         Ok(Yaml::Map(entries))
+    }
+
+    /// The captured examples of a response, by the step that got them.
+    fn build_examples(&mut self, pointer: &str) -> Vec<(String, Yaml)> {
+        let examples: Vec<&'a Example> = self
+            .examples
+            .iter()
+            .filter(|example| example.origin.pointer == pointer)
+            .collect();
+        self.shown.extend(&examples);
+        examples
+            .iter()
+            .map(|example| {
+                let value = json_yaml(&example.value.to_json());
+                (
+                    example.origin.step.clone(),
+                    Yaml::Map(vec![("value".to_owned(), value)]),
+                )
+            })
+            .collect()
     }
 
     fn build_header(&mut self, pointer: &str, header: &PropertyDraft) -> Result<Yaml, EmitError> {
@@ -1827,7 +1871,7 @@ fn dependencies_yaml(dependencies: &[Dependency]) -> Yaml {
 /// accept any `1.x` document, check the major version, and ignore fields they
 /// do not understand. The matching JSON Schema is
 /// `schemas/evidence-v1.schema.json`, served at [`EVIDENCE_SCHEMA_URL`].
-pub const EVIDENCE_FORMAT_VERSION: &str = "1.1";
+pub const EVIDENCE_FORMAT_VERSION: &str = "1.2";
 
 /// Stable URL of the JSON Schema describing `evidence.json`.
 ///
@@ -1844,6 +1888,21 @@ struct SidecarDocument<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     provenance: Option<&'a EvidenceProvenance>,
     elements: BTreeMap<&'a str, SidecarElementJson>,
+    /// Captured examples. They are no elements: they have no grade.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    examples: Vec<SidecarExampleJson<'a>>,
+}
+
+/// What says in `evidence.json` that a value was captured by a probe.
+pub const OBSERVED_EXAMPLE: &str = "observed-example";
+
+#[derive(Serialize)]
+struct SidecarExampleJson<'a> {
+    #[serde(flatten)]
+    origin: &'a Origin,
+    evidence: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<HiddenValue>,
 }
 
 #[derive(Serialize)]
@@ -1931,6 +1990,7 @@ fn validate_sidecar_entry(pointer: &str, entry: &RecordedEntry) -> Result<(), Em
 
 fn render_evidence_json(
     entries: &BTreeMap<String, RecordedEntry>,
+    shown: &[&Example],
     provenance: Option<&EvidenceProvenance>,
 ) -> Result<String, EmitError> {
     let mut elements = BTreeMap::new();
@@ -1963,6 +2023,14 @@ fn render_evidence_json(
         schema: EVIDENCE_SCHEMA_URL,
         provenance,
         elements,
+        examples: shown
+            .iter()
+            .map(|example| SidecarExampleJson {
+                origin: &example.origin,
+                evidence: OBSERVED_EXAMPLE,
+                hidden: example.hidden.iter().map(HiddenValue::of).collect(),
+            })
+            .collect(),
     };
     let mut json = serde_json::to_string_pretty(&document)
         .expect("serializing the evidence sidecar to JSON cannot fail");
@@ -1984,6 +2052,22 @@ enum Yaml {
     Seq(Vec<Yaml>),
     FlowSeq(Vec<Yaml>),
     Map(Vec<(String, Yaml)>),
+}
+
+fn json_yaml(value: &serde_json::Value) -> Yaml {
+    match value {
+        serde_json::Value::Null => Yaml::Null,
+        serde_json::Value::Bool(value) => Yaml::Bool(*value),
+        serde_json::Value::Number(value) => Yaml::Number(value.clone()),
+        serde_json::Value::String(value) => Yaml::Str(value.clone()),
+        serde_json::Value::Array(items) => Yaml::Seq(items.iter().map(json_yaml).collect()),
+        serde_json::Value::Object(fields) => Yaml::Map(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), json_yaml(value)))
+                .collect(),
+        ),
+    }
 }
 
 fn render_yaml(root: &Yaml) -> String {
@@ -2610,7 +2694,7 @@ components:
 
         let expected_json = r#"{
   "openapi": "3.1.0",
-  "format_version": "1.1",
+  "format_version": "1.2",
   "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
   "elements": {
     "/components/schemas/CreateRunRequest": {
@@ -2874,7 +2958,7 @@ components:
         let output = emit(&EmitInput::new(&schemas, &[], &[])).expect("emit sidecar");
         let json: Value = serde_json::from_str(&output.evidence_json).expect("parse sidecar");
         assert_eq!(json["format_version"], EVIDENCE_FORMAT_VERSION);
-        assert_eq!(json["format_version"], "1.1");
+        assert_eq!(json["format_version"], "1.2");
         assert_eq!(json["$schema"], EVIDENCE_SCHEMA_URL);
         assert_eq!(json["openapi"], "3.1.0");
     }
@@ -2887,7 +2971,7 @@ components:
             depends_on: Vec::new(),
         };
         let render = |pointer: &str, entry: RecordedEntry| {
-            render_evidence_json(&BTreeMap::from([(pointer.to_owned(), entry)]), None)
+            render_evidence_json(&BTreeMap::from([(pointer.to_owned(), entry)]), &[], None)
         };
 
         // A well-formed entry renders.
@@ -3326,6 +3410,34 @@ components:
                 evidence: Evidence::Inferred,
             })
         );
+    }
+
+    #[test]
+    fn captured_values_are_read_back_as_they_were() {
+        let mut texts: Vec<String> = [
+            "", "~", "null", "yes", "1e3", "- a", "a: b # c", "{", "&a", "*a", "<<",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        texts.extend(
+            (0..=0x2_ffff)
+                .filter_map(char::from_u32)
+                .collect::<Vec<_>>()
+                .chunks(97)
+                .map(|chars| chars.iter().collect::<String>()),
+        );
+        let mut fields: serde_json::Map<String, serde_json::Value> = texts
+            .iter()
+            .map(|text| (text.clone(), serde_json::json!([text, {}, [], [[text]]])))
+            .collect();
+        fields.insert(
+            "numbers".to_owned(),
+            serde_json::json!([0, -1, 1.5, 1e300, 1e-9, i64::MIN, u64::MAX, true, null]),
+        );
+        let value = serde_json::Value::Object(fields);
+        let yaml = render_yaml(&Yaml::Map(vec![("value".to_owned(), json_yaml(&value))]));
+        let read: serde_json::Value = serde_yaml_ng::from_str(&yaml).expect("yaml");
+        assert_eq!(read["value"], value);
     }
 
     #[test]

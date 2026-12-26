@@ -80,7 +80,7 @@ strip_lean_comments() {
 }
 
 # Print the fully qualified name of every public theorem/lemma in stripped
-# Lean source. Handles nested namespaces/sections, leading attributes
+# Lean source. Handles nested namespaces/sections/mutual blocks, leading attributes
 # (`@[simp]`, possibly multiline) and modifiers (`protected`, `private`,
 # `noncomputable`, ...); `private` declarations are skipped.
 extract_theorems() {
@@ -155,7 +155,7 @@ extract_theorems() {
         pending = ""
         next
       }
-      if (pending ~ /^section([ \t\r]|$)/) {
+      if (pending ~ /^(section|mutual)([ \t\r]|$)/) {
         sp++
         stype[sp] = "sec"
         sprev[sp] = ns
@@ -212,6 +212,10 @@ section
 theorem section_theorem : True := trivial
 end
 
+mutual
+theorem mutual_theorem : True := trivial
+end
+
 namespace Nested
 theorem nested_theorem : True := trivial
 end Nested
@@ -223,7 +227,7 @@ end Outer.Inner
 theorem root_theorem : True := trivial
 EOF
   got="$(strip_lean_comments < "$tmp/Model.lean" | extract_theorems | paste -sd, -)"
-  want="Outer.Inner.attr_theorem,Outer.Inner.multiline_lemma,Outer.Inner.plain_lemma,Outer.Inner.section_theorem,Outer.Inner.Nested.nested_theorem,root_theorem"
+  want="Outer.Inner.attr_theorem,Outer.Inner.multiline_lemma,Outer.Inner.plain_lemma,Outer.Inner.section_theorem,Outer.Inner.mutual_theorem,Outer.Inner.Nested.nested_theorem,root_theorem"
   if [ "$got" != "$want" ]; then
     echo "self-test failed: theorem extraction" >&2
     echo " got:  $got" >&2

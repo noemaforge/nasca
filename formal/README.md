@@ -45,7 +45,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 
 | Path | What it is |
 | --- | --- |
-| `NascaProofs/Evidence.lean` | `Evidence`, `ElementKind`, `mergeEvidence`, `isAdmissible`, `applyProbe` — mirrors `src/core/evidence.rs`. |
+| `NascaProofs/Evidence.lean` | `Evidence`, `ElementKind`, `mergeEvidence`, `isAdmissible`, `applyProbe`, and the filter for captured examples (issue #148): `Mark.of`, `decideExample`, `withExamples` — mirrors `src/core/evidence.rs`. |
 | `NascaProofs/Citation.lean` | `CitationFacts`, `SourceKind`, `DropReason`, `verifyElement`, `filterBatch` — mirrors `src/core/citation.rs`. |
 | `NascaProofs/Discovery.lean` | Canonical `(Method, Path)`, `DiscoverySource`, `Transport`, `mergeDiscovered` — mirrors `src/core/discovery.rs`. |
 | `NascaProofs/Merge.lean` | Flat canonical pointer table and `assembleSpec` — mirrors `src/core/merge.rs`. |
@@ -89,7 +89,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(594 in total), including all supporting lemmas, and
+(625 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -104,6 +104,14 @@ audit or uses an axiom outside Lean's standard set.
 | `observed_positive` | An `observed` count is always at least 1 (`observed n` has `n >= 1`). |
 | `probe_confirm_monotone` | A confirming probe never weakens evidence: it upgrades `cited` to `observed` monotonically. |
 | `probe_mismatch_never_upgrades` | A probe mismatch never upgrades evidence to `observed`. |
+| `Nasca.Evidence.captured_example_never_static` | Captured examples change no grade and have none: they are recorded apart from the elements. |
+| `Nasca.Evidence.no_raw_sensitive_merge` | An example shows exactly the scalars that are clear, inside values that are clear; what the security review flags is never among them. |
+| `Nasca.Evidence.skip_shows_no_sensitive_example` | With `skip`, an example with anything flagged in it is not shown, also when it is inside something undocumented. |
+| `Nasca.Evidence.names_come_from_the_contract` | Neither the example nor the report has the key of a map or of an unknown field. |
+| `Nasca.Evidence.placeholders_match_report` | Each redaction in the report has its placeholder in the example, and the other way round. |
+| `Nasca.Evidence.every_loss_is_reported` | A scalar is shown, or the report has it, or the object or array that something undocumented was taken from. |
+| `Nasca.Evidence.decision_for_every_capture` | Every captured body gets a decision with its own origin. |
+| `Nasca.Evidence.merge_preserves_provenance` | The examples are all the merged bodies, each with its run, step, time and response, and assembling again keeps them. |
 
 ### `Citation.lean` (`src/core/citation.rs`)
 

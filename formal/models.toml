@@ -25,8 +25,8 @@
 
 [[model]]
 lean = "formal/NascaProofs/Evidence.lean"
-read_against = "c48f27a6fb85"
-read_digest = "v1:sha256:f5baf6a784e512f72b36dd5015e636930d7d2328a47c5dec387240509e1e5f80"
+read_against = "58f2b47b07c6"
+read_digest = "v1:sha256:e82166e95816ec644103b0738cb7bf36f1cc7f6d3ae983507618413d82f68bcc"
 rust = [
   "src/core/evidence.rs",
 ]

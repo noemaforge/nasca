@@ -41,7 +41,7 @@ The fingerprint schema:
 The evidence schema:
 
 - `$id` / stable URL: <https://vimanam.dev/nasca/schemas/evidence-v1.schema.json>
-- Format version: `format_version` is `MAJOR.MINOR` (`1.1` today).
+- Format version: `format_version` is `MAJOR.MINOR` (`1.2` today).
 - Compatibility policy: additive changes bump the minor version and update
   this document in place; breaking changes bump the major version and publish
   a new `evidence-v{N}.schema.json` with a new `$id`.

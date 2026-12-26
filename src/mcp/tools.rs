@@ -184,6 +184,7 @@ pub fn app_error_code(err: &AppError) -> &'static str {
         AppError::InvalidGlobPattern { .. } => "invalid_glob_pattern",
         AppError::WorkspaceNotOpen { .. } => "workspace_not_open",
         AppError::Emit(_) => "emit_error",
+        AppError::SecurityRules(err) => err.code(),
         AppError::Citation(_) => "citation_error",
         AppError::TaskNotFound { .. } => "task_not_found",
         AppError::TaskNotClaimed { .. } => "task_not_claimed",
@@ -498,6 +499,12 @@ pub struct AssembleArgs {
     /// not write (no matching recorded output hash).
     #[serde(default)]
     pub force: bool,
+    /// Show responses captured by `nasca_probe` with `capture_examples`:
+    /// `redact` puts a placeholder in place of what the security review flags,
+    /// `skip` leaves out every response with something flagged in it, and `drop`
+    /// shows none and deletes them. Persisted and reused by later assemblies.
+    #[serde(default)]
+    pub examples: Option<crate::examples::ExamplesMode>,
 }
 
 fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -918,6 +925,10 @@ pub struct ProbeArgs {
     /// Also send an unauthenticated copy of each step to verify security guards.
     #[serde(default)]
     pub check_unauthenticated: bool,
+    /// Keep the bodies of successful JSON responses in the workspace, unfiltered
+    /// and with any personal data in them, for `nasca_assemble` with `examples`.
+    #[serde(default)]
+    pub capture_examples: bool,
     /// Optional per-exchange timeout override in seconds (must be >= 1).
     #[serde(default)]
     #[schemars(range(min = 1))]
@@ -925,7 +936,7 @@ pub struct ProbeArgs {
     /// Generate a `nasca.probe.toml` skeleton from the assembled spec instead
     /// of executing a plan. Mutually exclusive with `config` (except its
     /// default), `allow_remote`, `confirm_remote`, `check_unauthenticated`,
-    /// and `timeout_secs`.
+    /// `capture_examples`, and `timeout_secs`.
     #[serde(default)]
     pub plan_from_spec: bool,
     /// Output path for `plan_from_spec`, relative to the configured repository
@@ -952,6 +963,7 @@ impl Default for ProbeArgs {
             allow_remote: false,
             confirm_remote: false,
             check_unauthenticated: false,
+            capture_examples: false,
             timeout_secs: None,
             plan_from_spec: false,
             out: None,
@@ -1332,6 +1344,7 @@ pub fn run_assemble(
         api_version: args.api_version.clone(),
         servers: args.server.clone(),
         force: args.force,
+        examples: args.examples,
     })
     .map_err(ToolError::from)
 }
@@ -1415,12 +1428,13 @@ pub fn run_probe(
         if args.allow_remote
             || args.confirm_remote
             || args.check_unauthenticated
+            || args.capture_examples
             || args.timeout_secs.is_some()
         {
             return Err(ToolError::new(
                 "invalid_arguments",
                 "plan_from_spec cannot be combined with allow_remote, confirm_remote, \
-                 check_unauthenticated, or timeout_secs",
+                 check_unauthenticated, capture_examples, or timeout_secs",
             ));
         }
         if let Some(config) = args.config.as_deref()
@@ -1483,6 +1497,7 @@ pub fn run_probe(
     let options = ProbeOptions {
         run,
         policy: BaseUrlPolicy::new(args.allow_remote, args.confirm_remote),
+        capture_examples: args.capture_examples,
     };
     let mut app = open_existing_workspace(configured_root)?;
     app.probe(config, &options)
@@ -2938,6 +2953,12 @@ async fn test_route() {}
             empty.message
         );
         assert!(!repo.join("nasca.probe.toml").exists());
+
+        let capture: ProbeArgs =
+            serde_json::from_value(json!({"plan_from_spec": true, "capture_examples": true}))
+                .expect("arguments");
+        let refused = run_probe(&repo, &policy, &capture).expect_err("nothing to capture");
+        assert_eq!(refused.code, "invalid_arguments", "{}", refused.message);
 
         let schema_batch = run_next(&repo, &NextArgs::default()).expect("claim schema");
         run_submit(

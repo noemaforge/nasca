@@ -34,8 +34,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 /// `nasca_version`, `verified_at`) to `verified_fragments`. v4 adds assembly
 /// metadata and emitted-output fingerprints (`spec_title`, `spec_version`,
 /// `servers_json`, `emitted_outputs_json`) to `meta`. v5 adds the per-task
-/// lease TTL (`lease_secs`) to `tasks`.
-pub const SCHEMA_VERSION: i32 = 5;
+/// lease TTL (`lease_secs`) to `tasks`. v6 adds `captured_examples`, and what to
+/// do with them (`examples_mode`) to `meta`.
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// Default lease duration for claimed tasks (five minutes).
 pub const DEFAULT_LEASE_TTL_SECS: i64 = 300;
@@ -58,7 +59,8 @@ CREATE TABLE IF NOT EXISTS meta (
     spec_title TEXT,
     spec_version TEXT,
     servers_json TEXT,
-    emitted_outputs_json TEXT
+    emitted_outputs_json TEXT,
+    examples_mode TEXT
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -118,6 +120,15 @@ CREATE TABLE IF NOT EXISTS probe_runs (
     started_at TEXT NOT NULL,
     finished_at TEXT,
     summary_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS captured_examples (
+    pointer TEXT NOT NULL,
+    step TEXT NOT NULL,
+    run INTEGER NOT NULL,
+    captured_at TEXT NOT NULL,
+    body_json TEXT NOT NULL,
+    PRIMARY KEY (pointer, step)
 );
 "#;
 
@@ -316,6 +327,8 @@ pub struct Meta {
     /// JSON map of output directory key -> last emitted file SHA-256 hashes,
     /// used to recognize outputs Nasca previously wrote.
     pub emitted_outputs_json: Option<String>,
+    /// What to do with captured responses, from `assemble --examples`.
+    pub examples_mode: Option<String>,
 }
 
 /// A discovery or requeue task (`tasks` table).
@@ -455,6 +468,22 @@ pub struct ProbeRun {
     pub summary_json: Option<String>,
 }
 
+/// The body of a response, as a probe got it (`captured_examples` table). Only
+/// the latest for each response and step is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedExample {
+    /// The response in the contract.
+    pub pointer: String,
+    /// The name of the step in the probe plan.
+    pub step: String,
+    /// The probe run.
+    pub run: i64,
+    /// When the run ended.
+    pub captured_at: String,
+    /// The body.
+    pub body_json: String,
+}
+
 /// Return the current Unix time in seconds.
 pub fn unix_now() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -585,7 +614,8 @@ impl Store {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA recursive_triggers = ON;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA secure_delete = ON;",
         )?;
 
         Self::init_schema(&mut conn)?;
@@ -683,6 +713,11 @@ impl Store {
                 "ALTER TABLE tasks
                  ADD COLUMN lease_secs INTEGER NOT NULL DEFAULT {DEFAULT_LEASE_TTL_SECS};"
             ))?;
+        }
+        // Version 5 -> 6 migration: captured responses. The table is new, so only
+        // the metadata column has to be added.
+        if !column_exists(&tx, "meta", "examples_mode")? {
+            tx.execute_batch("ALTER TABLE meta ADD COLUMN examples_mode TEXT;")?;
         }
         if version != SCHEMA_VERSION {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1200,6 +1235,19 @@ impl Store {
         list_probe_runs_on(&self.conn)
     }
 
+    /// The captured responses, by pointer and step.
+    pub fn list_captured_examples(&self) -> StoreResult<Vec<CapturedExample>> {
+        list_captured_examples_on(&self.conn)
+    }
+
+    /// Empty the write-ahead log, which can still hold what was deleted. Another
+    /// connection can prevent it; then the log goes when the last one closes.
+    pub fn empty_log(&self) -> StoreResult<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     /// Run `f` inside an `IMMEDIATE` SQLite transaction.
     ///
     /// The closure receives a transaction-scoped [`StoreTx`] exposing the
@@ -1544,6 +1592,34 @@ impl StoreTx<'_> {
         list_probe_runs_on(&self.tx)
     }
 
+    /// The captured responses, by pointer and step.
+    pub fn list_captured_examples(&self) -> StoreResult<Vec<CapturedExample>> {
+        list_captured_examples_on(&self.tx)
+    }
+
+    /// Keep a captured response in place of the one from an earlier run.
+    pub fn put_captured_example(&mut self, example: &CapturedExample) -> StoreResult<()> {
+        self.tx.execute(
+            "INSERT OR REPLACE INTO captured_examples
+                 (pointer, step, run, captured_at, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                example.pointer,
+                example.step,
+                example.run,
+                example.captured_at,
+                example.body_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete every captured response.
+    pub fn delete_captured_examples(&mut self) -> StoreResult<()> {
+        self.tx.execute("DELETE FROM captured_examples", [])?;
+        Ok(())
+    }
+
     /// Read the workspace metadata row inside the transaction, if initialized.
     pub fn get_meta(&self) -> StoreResult<Option<Meta>> {
         read_meta_on(&self.tx)
@@ -1657,11 +1733,29 @@ fn list_probe_runs_on(conn: &Connection) -> StoreResult<Vec<ProbeRun>> {
     Ok(runs)
 }
 
+fn list_captured_examples_on(conn: &Connection) -> StoreResult<Vec<CapturedExample>> {
+    let mut stmt = conn.prepare(
+        "SELECT pointer, step, run, captured_at, body_json
+         FROM captured_examples ORDER BY pointer, step",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(CapturedExample {
+            pointer: row.get(0)?,
+            step: row.get(1)?,
+            run: row.get(2)?,
+            captured_at: row.get(3)?,
+            body_json: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 fn read_meta_on(conn: &Connection) -> StoreResult<Option<Meta>> {
     let meta = conn
         .query_row(
             "SELECT repo_path, git_commit, adapters_json, created_at,
-                    spec_title, spec_version, servers_json, emitted_outputs_json
+                    spec_title, spec_version, servers_json, emitted_outputs_json,
+                    examples_mode
              FROM meta LIMIT 1",
             [],
             |row| {
@@ -1674,6 +1768,7 @@ fn read_meta_on(conn: &Connection) -> StoreResult<Option<Meta>> {
                     spec_version: row.get(5)?,
                     servers_json: row.get(6)?,
                     emitted_outputs_json: row.get(7)?,
+                    examples_mode: row.get(8)?,
                 })
             },
         )
@@ -1686,8 +1781,9 @@ fn set_meta_on(conn: &Connection, meta: &Meta) -> StoreResult<()> {
     conn.execute(
         "INSERT INTO meta (
              repo_path, git_commit, adapters_json, created_at,
-             spec_title, spec_version, servers_json, emitted_outputs_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             spec_title, spec_version, servers_json, emitted_outputs_json,
+             examples_mode
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             meta.repo_path,
             meta.git_commit,
@@ -1696,7 +1792,8 @@ fn set_meta_on(conn: &Connection, meta: &Meta) -> StoreResult<()> {
             meta.spec_title,
             meta.spec_version,
             meta.servers_json,
-            meta.emitted_outputs_json
+            meta.emitted_outputs_json,
+            meta.examples_mode
         ],
     )?;
     Ok(())
@@ -2059,7 +2156,14 @@ mod tests {
             .expect("query tables")
             .collect::<rusqlite::Result<Vec<_>>>()
             .expect("collect tables");
-        for expected in ["drops", "meta", "probe_runs", "tasks", "verified_fragments"] {
+        for expected in [
+            "captured_examples",
+            "drops",
+            "meta",
+            "probe_runs",
+            "tasks",
+            "verified_fragments",
+        ] {
             assert!(
                 tables.iter().any(|name| name == expected),
                 "missing table {expected}"
@@ -2608,6 +2712,8 @@ mod tests {
         drop(conn);
 
         let mut store = Store::open(&path).expect("migrate v4 store");
+        assert_eq!(store.get_meta().expect("meta"), None);
+        assert!(store.list_captured_examples().expect("captured").is_empty());
         assert_eq!(
             store.schema_version().expect("schema version"),
             SCHEMA_VERSION
@@ -2664,6 +2770,7 @@ mod tests {
             spec_version: Some("2.1.0".to_owned()),
             servers_json: Some(r#"["https://api.example.com"]"#.to_owned()),
             emitted_outputs_json: Some(r#"{"/tmp/repo":{"openapi_sha256":"a"}}"#.to_owned()),
+            examples_mode: Some("redact".to_owned()),
         };
         store.set_meta(&first).expect("set meta");
         assert_eq!(store.get_meta().expect("get meta"), Some(first));

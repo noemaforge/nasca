@@ -3435,6 +3435,33 @@ fn match_response(route: &RouteFragment, status: u16) -> Option<(&str, &Response
         .map(|(key, draft)| (key.as_str(), draft))
 }
 
+/// The body of a successful JSON response that the contract has, and the pointer
+/// of that response in the assembled contract.
+pub(crate) fn capturable<'a>(
+    route: &RouteFragment,
+    step: &'a StepOutcome,
+) -> Option<(String, &'a serde_json::Value)> {
+    let status = step
+        .status
+        .filter(|status| step.status_matched && (200..300).contains(status))?;
+    let json = step
+        .response_content_type
+        .as_deref()
+        .is_none_or(is_json_media_type);
+    if !json
+        || step.error.is_some()
+        || step.negative.is_some()
+        || route.transport != Transport::Http
+    {
+        return None;
+    }
+    let body = step.response_json.as_ref()?;
+    let (key, _) = match_response(route, status)?;
+    let mut route = route.clone();
+    route.path = normalize_path_template(&route.path).path;
+    Some((response_status_pointer(&route, key), body))
+}
+
 /// Canonical pointer of a response status entry under a route operation.
 fn response_status_pointer(route: &RouteFragment, key: &str) -> String {
     let route_ptr = route_fragment_pointer(route);
@@ -3453,7 +3480,7 @@ fn normalized_media_type(content_type: &str) -> String {
 }
 
 /// Whether a media type is JSON (`application/json`, `application/foo+json`).
-fn is_json_media_type(content_type: &str) -> bool {
+pub(crate) fn is_json_media_type(content_type: &str) -> bool {
     let mime = normalized_media_type(content_type);
     mime == "application/json" || mime.ends_with("+json")
 }
@@ -5675,6 +5702,38 @@ expect_status = [200]
             error: None,
             negative: None,
         }
+    }
+
+    #[test]
+    fn only_an_expected_success_of_the_contract_is_captured() {
+        let mut route = t53_route(None, Transport::Http);
+        let any = route.responses["200"].clone();
+        route.responses.insert("default".to_owned(), any);
+        let body = serde_json::json!({"id": 1});
+        let step = |status, matched| {
+            t53_step(
+                "get",
+                "/api/runs/{{id}}",
+                status,
+                matched,
+                Some(body.clone()),
+            )
+        };
+        let found = |step: &StepOutcome| capturable(&route, step).map(|(pointer, _)| pointer);
+        let responses = "/paths/GET ~1api~1runs~1{id}/responses";
+        assert_eq!(found(&step(200, true)), Some(format!("{responses}/200")));
+        assert_eq!(
+            found(&step(201, true)),
+            Some(format!("{responses}/default"))
+        );
+        for (status, matched) in [(200, false), (404, true), (302, true), (500, true)] {
+            assert_eq!(found(&step(status, matched)), None, "{status}");
+        }
+        let mut html = step(200, true);
+        html.response_content_type = Some("text/html".to_owned());
+        assert_eq!(found(&html), None);
+        let socket = t53_route(None, Transport::Sse);
+        assert!(capturable(&socket, &step(200, true)).is_none());
     }
 
     fn t53_run(steps: Vec<StepOutcome>) -> ProbeRunResult {

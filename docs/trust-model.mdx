@@ -97,7 +97,7 @@ set.
 | Serialization renames (#101) | Mechanical when metadata exists, interpretive otherwise | Report-only finding plus a requeue task | Drafted property name against `rust_name`/`wire_name` (or the cited declaration token when no metadata exists) | [`declaration_name_instead_of_wire_name_produces_rename_finding`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L322), [`correct_wire_name_with_rename_all_produces_no_finding`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L354) |
 | Status codes (#101) | Mechanical for return-position witnesses; interpretive for non-return mentions and 2xx without a marker | Report-only finding plus a requeue task | Documented response keys against the handler body's explicit status symbols/numbers, implicit `200` markers, `NXX`/`default` coverage, and empty response entries | [`undocumented_handler_status_produces_status_finding_and_requeue`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L371), [`matching_status_draft_produces_no_finding`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L419) |
 | Request/response swap (#101) | Interpretive | Report-only finding plus a requeue task | Request body `$ref`/inline field set against the operation's responses, and one-sided `Serialize`/`Deserialize` derives of referenced schemas | [`request_body_reusing_response_schema_produces_swap_finding`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L450), [`correct_request_and_response_schemas_produce_no_swap_finding`](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L500) |
-| Path templates and path parameters (#99) | Mechanical | Hard: the route is omitted from `openapi.yaml`, its task is requeued, and the emitter rejects any remaining mismatch | Every `{name}` has exactly one `in: path` parameter, no undeclared path parameter, no duplicate names or normalized templates, supported template forms only; `required` is coerced to `true` | [`assembly_skips_and_requeues_route_with_missing_path_parameter`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L320), [`assembly_skips_route_with_undeclared_path_parameter`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L422), [`assembly_reports_duplicate_path_parameter_and_respects_strict`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L658), [`duplicate_normalized_templates_are_reported_and_requeued`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L696), [`assembly_reports_unsupported_path_template`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L760), [`emitter_rejects_path_parameter_mismatches`](https://github.com/noemaforge/nasca/blob/main/src/io/openapi_emit.rs#L4231) |
+| Path templates and path parameters (#99) | Mechanical | Hard: the route is omitted from `openapi.yaml`, its task is requeued, and the emitter rejects any remaining mismatch | Every `{name}` has exactly one `in: path` parameter, no undeclared path parameter, no duplicate names or normalized templates, supported template forms only; `required` is coerced to `true` | [`assembly_skips_and_requeues_route_with_missing_path_parameter`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L320), [`assembly_skips_route_with_undeclared_path_parameter`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L422), [`assembly_reports_duplicate_path_parameter_and_respects_strict`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L658), [`duplicate_normalized_templates_are_reported_and_requeued`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L696), [`assembly_reports_unsupported_path_template`](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L760), [`emitter_rejects_path_parameter_mismatches`](https://github.com/noemaforge/nasca/blob/main/src/io/openapi_emit.rs#L4343) |
 
 Details that matter:
 
@@ -145,7 +145,7 @@ has no evidence-grade field, and citation checking alone can never produce
 Only `nasca probe` reconciliation upgrades an existing kept element:
 `observed n` becomes `observed n+1`, any other grade becomes `observed:1`, and
 the original `file:line` citation is preserved. Mismatches never upgrade
-([`probe_mismatch_never_upgrades`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L184)).
+([`probe_mismatch_never_upgrades`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L189)).
 
 ### What was actually probed
 
@@ -174,9 +174,9 @@ cover requeue-on-mismatch,
 covers citation preservation, and
 [`confirmed_no_requeue`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Probe.lean#L212)
 covers clean runs. Rust-level tests include
-[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5698),
-[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5977),
-[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6489),
+[`reconcile_confirms_fields_through_ref_schema_preserving_citations`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5757),
+[`reconcile_non_json_routes_confirm_status_and_content_type_only`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6036),
+[`reconcile_absent_optional_array_confirms_property_and_skips_items`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L6548),
 [`mismatch_emits_task_and_never_upgrades_evidence`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1039), and
 [`confirmed_preserves_citation_and_yields_positive_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/probe.rs#L1053).
 
@@ -188,7 +188,7 @@ independent runs, two endpoints, or two dates. Attribution lives in the
 workspace store instead:
 
 - each `probe_runs` row records `base_url`, `started_at`, `finished_at`, and a
-  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3735));
+  sanitized `summary_json` ([`probe_runs_insert_finish_and_update`](https://github.com/noemaforge/nasca/blob/main/src/io/store.rs#L3842));
 - `nasca report` exposes those entries as probe counts and per-run
   `base_url` and summary in the human report, plus `started_at`/`finished_at`
   in `--json`;
@@ -201,12 +201,18 @@ workspace store instead:
   source; an `observed` grade with no attributable run is reported as
   unattributed in `notes` rather than guessed;
 - `nasca.probe.toml` holds the plan's `base_url`, and summaries are sanitized
-  (no auth values, response bodies, or saved variable values).
+  (no auth values, response bodies, or saved variable values);
+- with `nasca probe --capture-examples`, `.nasca/state.db` holds whole response
+  bodies, unfiltered. `nasca assemble --examples` shows them in the contract after a
+  filter that goes by the names and formats in the contract, not by descriptions or
+  values, so it can miss something
+  ([Captured examples](./probing.mdx#captured-examples)). Examples have the
+  provenance `observed-example` and never count as evidence.
 
 Probing is locked to localhost by default; a remote host needs both
 `--allow-remote` and `--confirm-remote` (and, over MCP, a server started with
-`--allow-remote-probes`) ([`remote_hosts_are_refused_by_default_and_need_both_flags`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L3861),
-[`manually_built_remote_plan_without_remote_policy_is_refused`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5491)).
+`--allow-remote-probes`) ([`remote_hosts_are_refused_by_default_and_need_both_flags`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L3888),
+[`manually_built_remote_plan_without_remote_policy_is_refused`](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L5518)).
 Confirmations only ever strengthen existing elements, so a probe run is a
 positive check of what the plan exercised - not a proof that the route
 behaves correctly in general.
@@ -371,7 +377,7 @@ proof about finite decision logic, not about the whole binary.
 
 | Model | Guarantee in plain language | Theorem | Boundary |
 | --- | --- | --- | --- |
-| [`Evidence.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean) | Merging grades is commutative, associative, and idempotent, so parallel assembly is order-independent; structural elements are never `inferred`; an admissible `observed` count is at least 1; confirmation is monotone and mismatch never upgrades. | [`merge_comm`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L92), [`merge_assoc`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L108), [`merge_idem`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L114), [`structural_never_inferred`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L123), [`observed_positive`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L131), [`probe_confirm_monotone`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L153) | Grades are abstract constructors; Rust produces them. |
+| [`Evidence.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean) | Merging grades is commutative, associative, and idempotent, so parallel assembly is order-independent; structural elements are never `inferred`; an admissible `observed` count is at least 1; confirmation is monotone and mismatch never upgrades. A captured example has no grade and shows nothing that the security review flags. | [`merge_comm`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L97), [`merge_assoc`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L113), [`merge_idem`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L119), [`structural_never_inferred`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L128), [`observed_positive`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L136), [`probe_confirm_monotone`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L158), [`captured_example_never_static`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L825), [`no_raw_sensitive_merge`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L758), [`merge_preserves_provenance`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Evidence.lean#L844) | Grades are abstract constructors; Rust produces them. |
 | [`Citation.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Citation.lean) | Nothing is kept unless all five citation facts hold (or the source is the deterministic-static exemption); every proposed element is kept or dropped; checking citations never fabricates `observed`; counts ignore batch order. | [`kept_implies_valid`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Citation.lean#L140), [`accounting_conservation`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Citation.lean#L170), [`citation_never_observed`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Citation.lean#L156), [`counts_perm_invariant`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Citation.lean#L208) | The five checks are booleans supplied by Rust; confinement, parsing, and anchor matching are not modelled. |
 | [`Discovery.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Discovery.lean) | Adapter-static discovery wins over agent-registered for the same route, merging is order-independent and never double counts, and no adapter can bypass the gate or emit `observed`. | [`adapter_static_precedence`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Discovery.lean#L839), [`merge_no_double_count`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Discovery.lean#L822), [`merge_order_independent`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Discovery.lean#L880), [`trust_isolation`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Discovery.lean#L891) | Canonical paths are opaque identities; framework scanners are Rust. |
 | [`Merge.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Merge.lean) | No fabrication: every emitted pointer traces to a verified input; every spec element has an evidence entry; every `$ref` resolves inside `components/schemas`. | [`assemble_subset_of_verified`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Merge.lean#L307), [`every_spec_element_has_evidence`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Merge.lean#L322), [`resolved_refs_closed`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Merge.lean#L348) | A flat pointer-table model; pointers are opaque numbers and schema bodies pass through unchanged. |
@@ -392,18 +398,18 @@ proof about finite decision logic, not about the whole binary.
 | [`Security.lean`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean) | The advisory security review is consistent, which does not make it right: the same name, type and format always get the same answer, a person's override always wins, and a finding always names a cited element. | [`classification_deterministic`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean), [`override_dominates`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean), [`no_finding_without_element`](https://github.com/noemaforge/nasca/blob/main/formal/NascaProofs/Security.lean) |
 
 The Rust mirrors are covered by matching unit tests - for example
-[`merge_is_order_independent_for_parallel_assembly`](https://github.com/noemaforge/nasca/blob/main/src/core/evidence.rs#L302),
+[`merge_is_order_independent_for_parallel_assembly`](https://github.com/noemaforge/nasca/blob/main/src/core/evidence.rs#L600),
 [`assemble_subset_of_verified_no_fabrication`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L822),
 [`every_spec_element_has_admissible_sidecar_evidence`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L867),
 [`resolved_refs_closed_no_dangling_pointers`](https://github.com/noemaforge/nasca/blob/main/src/core/merge.rs#L896),
 and
 [`trust_isolation_gate_always_pending_and_evidence_never_observed`](https://github.com/noemaforge/nasca/blob/main/src/core/discovery.rs#L887)
-- and by the committed differential oracle: 22 models, 122 function entries and
-71,095 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
+- and by the committed differential oracle: 22 models, 125 function entries and
+71,873 cases in `formal/oracle/*.json`, replayed by `cargo test --lib
 formal_oracle`
-([`oracle_files_contain_all_122_function_entries_and_71095_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L4639)).
+([`oracle_files_contain_all_125_function_entries_and_71873_cases`](https://github.com/noemaforge/nasca/blob/main/src/core/formal_oracle.rs#L4789)).
 `check-model-drift.py` additionally fingerprints the modelled Rust, and the
-axiom audit covers all 594 public theorems with only Lean's standard axioms.
+axiom audit covers all 625 public theorems with only Lean's standard axioms.
 
 **What Lean does not prove** is everything outside those finite rules: HTTP
 execution, URL joining, framework and source parsing, citation mechanics
@@ -428,7 +434,7 @@ rather than guessed - for example `route_service`, `method_router_variable`,
 `unsupported_path_template`. An unsupported repository also gets no guessed
 anchor vocabulary: status symbols and implicit-OK markers are empty and fail
 closed
-([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16835)).
+([`submit_unsupported_framework_uses_empty_fail_closed_anchor_rules`](https://github.com/noemaforge/nasca/blob/main/src/app.rs#L16939)).
 
 Test code is excluded by default (#86) and each skipped source is recorded as
 a `test_code` exclusion; `--include-tests` opts back in. The classification is

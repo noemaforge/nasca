@@ -5,6 +5,11 @@
 //! differential oracle can replay `formal/oracle/Evidence.json` and compare
 //! exact values.
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::core::security::{Category, Verdict};
+
 /// Evidence grade attached to an OpenAPI element.
 ///
 /// Mirrors `Evidence` in `formal/NascaProofs/Evidence.lean`:
@@ -203,6 +208,299 @@ pub const fn apply_probe(confirmed: bool, e: Evidence) -> Evidence {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Captured examples (issue #148)
+// ---------------------------------------------------------------------------
+
+/// What the contract and the security review say about one captured value.
+///
+/// Mirrors `Nasca.Evidence.Mark`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Named by the contract, and not flagged.
+    Clear,
+    /// Not named by the contract, with what its schema says of it.
+    Undocumented(Option<Category>),
+    /// Named by the contract, and flagged.
+    Sensitive(Category),
+}
+
+impl Mark {
+    /// The mark of a value, from the verdict on its element. Without an element
+    /// a value is undocumented.
+    #[must_use]
+    pub fn of(named: bool, verdict: Option<&Verdict>) -> Self {
+        match (
+            named,
+            verdict.map(|verdict| verdict.outcome.map(|(category, _)| category)),
+        ) {
+            (true, Some(None)) => Self::Clear,
+            (true, Some(Some(category))) => Self::Sensitive(category),
+            (_, outcome) => Self::Undocumented(outcome.flatten()),
+        }
+    }
+
+    /// The category of a value that the review flags.
+    #[must_use]
+    pub const fn category(self) -> Option<Category> {
+        match self {
+            Self::Clear => None,
+            Self::Undocumented(category) => category,
+            Self::Sensitive(category) => Some(category),
+        }
+    }
+}
+
+/// A captured JSON value with the marks of what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    /// A string, number, boolean or null.
+    Scalar(Value),
+    /// An array or an object.
+    Group {
+        /// Whether it is an array.
+        array: bool,
+        /// Its items, named by their index, or its fields.
+        members: Vec<Member>,
+    },
+}
+
+/// An item of an array or a field of an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// The index or the key.
+    pub name: String,
+    /// What is known of the value.
+    pub mark: Mark,
+    /// The value.
+    pub value: Body,
+}
+
+/// A value as the contract shows it. Only `Scalar` holds captured data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// A captured scalar.
+    Scalar(Value),
+    /// A placeholder for a sensitive value.
+    Redacted(Category),
+    /// An array or an object, without what is undocumented.
+    Group {
+        /// Whether it is an array.
+        array: bool,
+        /// What is left of the members.
+        members: Vec<(String, Shown)>,
+    },
+}
+
+impl Shown {
+    /// The JSON of the example, with a string for each placeholder.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Scalar(value) => value.clone(),
+            Self::Redacted(category) => Value::String(format!("[redacted:{}]", category.as_str())),
+            Self::Group {
+                array: true,
+                members,
+            } => members.iter().map(|(_, value)| value.to_json()).collect(),
+            Self::Group {
+                array: false,
+                members,
+            } => Value::Object(
+                members
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.to_json()))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// A captured value without what may not be shown: a sensitive one is replaced
+/// as a whole and an undocumented one is left out.
+fn filter(mark: Mark, body: &Body) -> Option<Shown> {
+    match (mark, body) {
+        (Mark::Undocumented(_), _) => None,
+        (Mark::Sensitive(category), _) => Some(Shown::Redacted(category)),
+        (Mark::Clear, Body::Scalar(value)) => Some(Shown::Scalar(value.clone())),
+        (Mark::Clear, Body::Group { array, members }) => Some(Shown::Group {
+            array: *array,
+            members: members
+                .iter()
+                .filter_map(|member| {
+                    Some((member.name.clone(), filter(member.mark, &member.value)?))
+                })
+                .collect(),
+        }),
+    }
+}
+
+/// Something that the filter took away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hidden {
+    /// The keys and indexes that lead to it. The key of an undocumented value can
+    /// be data, so its path is that of the object or array that it was in.
+    pub path: Vec<String>,
+    /// Why; never [`Mark::Clear`].
+    pub mark: Mark,
+}
+
+/// What [`filter`] takes away: the outermost values that are not clear.
+fn hide(path: &mut Vec<String>, mark: Mark, body: &Body, hidden: &mut Vec<Hidden>) {
+    if mark != Mark::Clear {
+        hidden.push(Hidden {
+            path: path.clone(),
+            mark,
+        });
+    } else if let Body::Group { members, .. } = body {
+        for member in members {
+            if matches!(member.mark, Mark::Undocumented(_)) {
+                hide(path, member.mark, &member.value, hidden);
+            } else {
+                path.push(member.name.clone());
+                hide(path, member.mark, &member.value, hidden);
+                path.pop();
+            }
+        }
+    }
+}
+
+/// Whether the review flags anything in a body, also inside what is not shown.
+fn holds_sensitive(mark: Mark, body: &Body) -> bool {
+    mark.category().is_some()
+        || match body {
+            Body::Scalar(_) => false,
+            Body::Group { members, .. } => members
+                .iter()
+                .any(|member| holds_sensitive(member.mark, &member.value)),
+        }
+}
+
+/// What to do with a captured example that has something sensitive in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExamplePolicy {
+    /// Show it with placeholders.
+    Redact,
+    /// Leave it out.
+    Skip,
+}
+
+/// Why a captured body is not in the contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExampleSkip {
+    /// The contract does not have the response, or not with these types.
+    Unfit,
+    /// The contract has no schema for the response.
+    Undocumented,
+    /// The security review flags something in it.
+    Sensitive,
+}
+
+/// Where a captured body comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The probe run.
+    pub run: i64,
+    /// The name of the step in the probe plan.
+    pub step: String,
+    /// When the probe run ended.
+    pub captured_at: String,
+    /// The response in the contract.
+    pub pointer: String,
+}
+
+/// A captured body, read against the contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    /// Where it comes from.
+    pub origin: Origin,
+    /// Whether the contract still has the response, with these types.
+    pub fits: bool,
+    /// What is known of the whole body.
+    pub mark: Mark,
+    /// The body.
+    pub body: Body,
+}
+
+/// Whether a captured body becomes an example.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExampleOutcome {
+    /// It does, as this value.
+    Merged(Shown),
+    /// It does not.
+    Skipped(ExampleSkip),
+}
+
+/// The decision about one captured body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExampleDecision {
+    /// Where the body comes from.
+    pub origin: Origin,
+    /// The decision.
+    pub outcome: ExampleOutcome,
+    /// What may not be shown.
+    pub hidden: Vec<Hidden>,
+}
+
+/// Decide about one captured body.
+///
+/// Mirrors `Nasca.Evidence.decideExample`.
+#[must_use]
+pub fn decide_example(policy: ExamplePolicy, captured: &Captured) -> ExampleDecision {
+    let mut hidden = Vec::new();
+    let outcome = if !captured.fits {
+        ExampleOutcome::Skipped(ExampleSkip::Unfit)
+    } else {
+        hide(&mut Vec::new(), captured.mark, &captured.body, &mut hidden);
+        if policy == ExamplePolicy::Skip && holds_sensitive(captured.mark, &captured.body) {
+            ExampleOutcome::Skipped(ExampleSkip::Sensitive)
+        } else {
+            match filter(captured.mark, &captured.body) {
+                None => ExampleOutcome::Skipped(ExampleSkip::Undocumented),
+                // A placeholder alone is no example.
+                Some(Shown::Redacted(_)) => ExampleOutcome::Skipped(ExampleSkip::Sensitive),
+                Some(shown) => ExampleOutcome::Merged(shown),
+            }
+        }
+    };
+    ExampleDecision {
+        origin: captured.origin.clone(),
+        outcome,
+        hidden,
+    }
+}
+
+/// An example of the contract. It is no [`Evidence`]: it has no grade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Example {
+    /// Where it comes from.
+    pub origin: Origin,
+    /// What the contract shows.
+    pub value: Shown,
+    /// What it does not show.
+    pub hidden: Vec<Hidden>,
+}
+
+/// The examples of a contract: every merged body, in the order of the decisions.
+///
+/// Mirrors `Nasca.Evidence.withExamples`, which decides first.
+#[must_use]
+pub fn with_examples(decisions: &[ExampleDecision]) -> Vec<Example> {
+    decisions
+        .iter()
+        .filter_map(|decision| match &decision.outcome {
+            ExampleOutcome::Merged(value) => Some(Example {
+                origin: decision.origin.clone(),
+                value: value.clone(),
+                hidden: decision.hidden.clone(),
+            }),
+            ExampleOutcome::Skipped(_) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

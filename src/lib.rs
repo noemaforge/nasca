@@ -26,6 +26,7 @@ pub mod core;
 pub use crate::core::fingerprint;
 pub mod demo;
 pub mod doctor;
+pub mod examples;
 pub mod explain;
 pub mod explorer;
 pub mod export;
