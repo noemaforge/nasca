@@ -973,6 +973,13 @@ pub struct AssembleArgs {
     /// not write (no matching recorded output hash).
     #[arg(long = "force")]
     pub force: bool,
+
+    /// Show responses captured by `nasca probe --capture-examples`: `redact`
+    /// puts a placeholder in place of what the security review flags, `skip`
+    /// leaves out every response with something flagged in it, and `drop` shows
+    /// none and deletes them. Persisted and reused by later assemblies.
+    #[arg(long = "examples", value_name = "MODE")]
+    pub examples: Option<crate::examples::ExamplesMode>,
 }
 
 /// Arguments for `nasca check [--spec PATH] [--vimanam PATH]`.
@@ -1288,6 +1295,12 @@ pub struct ProbeArgs {
     #[arg(long = "check-unauthenticated")]
     pub check_unauthenticated: bool,
 
+    /// Keep the bodies of successful JSON responses in the workspace, unfiltered
+    /// and with any personal data in them. `nasca assemble --examples` shows
+    /// them, filtered, as examples in the contract.
+    #[arg(long = "capture-examples")]
+    pub capture_examples: bool,
+
     /// Per-exchange timeout in seconds (default: 10).
     #[arg(long = "timeout-secs", value_name = "N", value_parser = parse_timeout_secs)]
     pub timeout_secs: Option<u64>,
@@ -1302,6 +1315,7 @@ pub struct ProbeArgs {
             "allow_remote",
             "confirm_remote",
             "check_unauthenticated",
+            "capture_examples",
             "timeout_secs"
         ]
     )]
@@ -1446,6 +1460,7 @@ impl From<AppError> for CliError {
             AppError::InvalidGlobPattern { .. } => "invalid_glob_pattern",
             AppError::WorkspaceNotOpen { .. } => "workspace_not_open",
             AppError::Emit(_) => "emit_error",
+            AppError::SecurityRules(err) => err.code(),
             AppError::Citation(_) => "citation_error",
             AppError::TaskNotFound { .. } => "task_not_found",
             AppError::TaskNotClaimed { .. } => "task_not_claimed",
@@ -2277,6 +2292,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 let options = ProbeOptions {
                     run,
                     policy: BaseUrlPolicy::new(args.allow_remote, args.confirm_remote),
+                    capture_examples: args.capture_examples,
                 };
                 let result = run_probe(&repo, &args.config, &options)?;
                 if json {
@@ -2445,6 +2461,7 @@ fn run_assemble(repo: &Path, args: &AssembleArgs) -> Result<crate::app::Assemble
         api_version: args.api_version.clone(),
         servers: args.server.clone(),
         force: args.force,
+        examples: args.examples,
     })?)
 }
 
@@ -3300,8 +3317,68 @@ fn print_assemble_human(result: &crate::app::AssembleResult) -> Result<(), CliEr
             result.requeued_tasks.join(", ")
         );
     }
+    if let Some(examples) = &result.examples {
+        out.push_str(&example_lines(examples));
+    }
     out.push_str(&completeness_lines(&result.completeness));
     write_stdout(&out)
+}
+
+/// What an assembly did with captured responses. That real data is in the
+/// contract is said on stderr too.
+fn example_lines(report: &crate::examples::ExamplesReport) -> String {
+    use crate::core::evidence::ExampleSkip;
+    use crate::examples::{ExamplesMode, HiddenAction};
+
+    match report.mode {
+        None => {
+            return format!(
+                "captured examples: {} not shown (use --examples redact, skip or drop)\n",
+                report.captured
+            );
+        }
+        Some(ExamplesMode::Drop) => {
+            return format!("captured examples: {} deleted\n", report.captured);
+        }
+        Some(ExamplesMode::Redact | ExamplesMode::Skip) => {}
+    }
+    let mut out = format!(
+        "captured examples: {} merged, {} skipped\n",
+        report.merged, report.skipped
+    );
+    for example in &report.decisions {
+        let outcome = match example.skipped {
+            None => "merged",
+            Some(ExampleSkip::Unfit) => {
+                "skipped, does not fit a JSON response of the contract or is too large"
+            }
+            Some(ExampleSkip::Undocumented) => "skipped, the response has no schema",
+            Some(ExampleSkip::Sensitive) => "skipped, sensitive",
+        };
+        out.push_str(&format!(
+            "  {} {:?}: {outcome}\n",
+            example.origin.pointer, example.origin.step
+        ));
+        for hidden in &example.hidden {
+            let action = match hidden.action {
+                HiddenAction::Redacted => "sensitive",
+                HiddenAction::LeftOut => "not in the contract, in",
+            };
+            let category = hidden
+                .category
+                .map(|category| format!(" ({})", category.as_str()))
+                .unwrap_or_default();
+            out.push_str(&format!("    {action} {:?}{category}\n", hidden.path));
+        }
+    }
+    if report.merged > 0 {
+        eprintln!(
+            "nasca: warning: {} example(s) in the contract are captured data; the filter goes by \
+             names and formats, so read them before you publish the contract",
+            report.merged
+        );
+    }
+    out
 }
 
 fn print_standalone_human(report: &crate::standalone::StandaloneReport) -> Result<(), CliError> {
@@ -3909,6 +3986,11 @@ fn print_probe_human(result: &ProbeAppResult) -> Result<(), CliError> {
         out.push_str(&format!(
             "negative steps: passed={} failed={} blocked={} unanswered={}\n",
             counts.passed, counts.failed, counts.blocked, counts.unanswered
+        ));
+    }
+    if let Some(captured) = result.captured_examples {
+        out.push_str(&format!(
+            "captured examples: {captured}, unfiltered, in .nasca/state.db\n"
         ));
     }
     write_stdout(&out)

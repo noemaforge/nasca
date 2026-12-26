@@ -25,7 +25,7 @@ effective data — the same re-verified, kept-pointer-pruned fragments
 `nasca assemble` emits to `openapi.yaml` (read-only, no YAML parser needed).
 It does not run a probe and conflicts with `--config` (when supplied
 explicitly), `--allow-remote`, `--confirm-remote`, `--check-unauthenticated`,
-and `--timeout-secs`; `--out` and `--force` require `--plan-from-spec`.
+`--capture-examples`, and `--timeout-secs`; `--out` and `--force` require `--plan-from-spec`.
 
 - **Ready steps:** every ordinary-HTTP `GET` with no required parameters and
   no unsupported placeholder form is active, with `expect_status` from its
@@ -536,7 +536,62 @@ When `[auth]` is configured and `--check-unauthenticated` produced an
 - If the route has no drafted `security`, or the optional check was not run,
   no security update or requeue is produced.
 
+## Captured examples
+
+A contract with example values is easier to port from. A probe can keep the
+responses it gets, and an assembly can show them:
+
+```bash
+nasca probe --capture-examples
+nasca assemble --examples redact
+```
+
+**Capture.** `--capture-examples` stores the JSON body of each step that got an
+expected 2xx status and whose response is in the contract. The latest body for each
+response and step is kept, with the probe run and the time. Negative steps and
+failed ones are not captured. The bodies are stored in `.nasca/state.db` **as they
+are, with any personal data and secrets in them**. They are not in the output of the
+probe.
+
+**Show.** Nothing gets from there into the contract until you say how to treat
+sensitive values. Nasca keeps the choice, and later assemblies follow it:
+
+| `--examples` | A value that the security review flags | A response with one |
+|---|---|---|
+| `redact` | is replaced, for example by `"[redacted:pii]"` | is shown |
+| `skip` | | is not shown |
+| `drop` | | no response is shown, and all captured bodies are deleted |
+
+Every assembly filters the captured bodies again, so a change of the contract or of
+the rules counts for them too. The rules are those of
+[`nasca security-review`](./cli-and-mcp.mdx), with your
+`security-overrides.toml`. If that file cannot be read, the assembly fails.
+
+With `redact` and `skip` alike:
+
+- A value that the contract does not name is left out: an undocumented field, or an
+  entry of a map (`additionalProperties`), whose key can be somebody's name. The
+  report says in which object it was, without its key.
+- A response that has no schema is not shown.
+- A response with a value whose type the contract does not allow is not shown, and
+  neither is one that is larger than 64 KiB or nested more than 32 levels deep.
+
+The assembly lists what it did with each response and each hidden value. An example
+is in `openapi.yaml` under `examples` of its response, by the name of the step. Where
+it comes from is in the [sidecar](./evidence-and-citations.mdx#captured-examples).
+An example is not evidence: it changes no grade, and `nasca fingerprint` is the same
+with it and without it.
+
+**What the filter cannot do.** It goes by the names, formats and descriptions in the
+contract, not by the values. A field called `note` that holds a phone number is
+shown. Read the examples before you publish the contract. If a field needs hiding,
+add an override for it.
+
 ## Sanitization and requeue payloads
+
+Response bodies are kept only on request, see
+[Captured examples](#captured-examples). Everything else that a probe reports or
+stores is sanitized.
 
 Probe summaries are always sanitized: `ProbeRunResult` serializes and debugs
 only its `ProbeRunSummary`, which contains `base_url`, `auth_configured`,
@@ -653,6 +708,9 @@ activity. The localhost lock is the same for ordinary and negative steps:
 - **Never widen the lock casually.** Passing both remote flags is an explicit
   decision, not a convenience; the runner still rechecks the resolved origin
   after joining every path.
+- **Capture made-up data.** `--capture-examples` stores whole response bodies in
+  the workspace. Run it against test data where you can, and delete the bodies
+  with `nasca assemble --examples drop` when you are done.
 - **Inspect sanitized output.** Summaries and errors omit auth values,
   response bodies, saved variable values, and resolved paths; requeue response
   excerpts are redacted and truncated, but still treat workspace state as

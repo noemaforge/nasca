@@ -3435,6 +3435,33 @@ fn match_response(route: &RouteFragment, status: u16) -> Option<(&str, &Response
         .map(|(key, draft)| (key.as_str(), draft))
 }
 
+/// The body of a successful JSON response that the contract has, and the pointer
+/// of that response in the assembled contract.
+pub(crate) fn capturable<'a>(
+    route: &RouteFragment,
+    step: &'a StepOutcome,
+) -> Option<(String, &'a serde_json::Value)> {
+    let status = step
+        .status
+        .filter(|status| step.status_matched && (200..300).contains(status))?;
+    let json = step
+        .response_content_type
+        .as_deref()
+        .is_none_or(is_json_media_type);
+    if !json
+        || step.error.is_some()
+        || step.negative.is_some()
+        || route.transport != Transport::Http
+    {
+        return None;
+    }
+    let body = step.response_json.as_ref()?;
+    let (key, _) = match_response(route, status)?;
+    let mut route = route.clone();
+    route.path = normalize_path_template(&route.path).path;
+    Some((response_status_pointer(&route, key), body))
+}
+
 /// Canonical pointer of a response status entry under a route operation.
 fn response_status_pointer(route: &RouteFragment, key: &str) -> String {
     let route_ptr = route_fragment_pointer(route);
@@ -3453,7 +3480,7 @@ fn normalized_media_type(content_type: &str) -> String {
 }
 
 /// Whether a media type is JSON (`application/json`, `application/foo+json`).
-fn is_json_media_type(content_type: &str) -> bool {
+pub(crate) fn is_json_media_type(content_type: &str) -> bool {
     let mime = normalized_media_type(content_type);
     mime == "application/json" || mime.ends_with("+json")
 }

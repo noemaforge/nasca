@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Captured examples (issue #148). `nasca probe --capture-examples` keeps the bodies
+  of successful JSON responses in the workspace, and `nasca assemble --examples
+  redact|skip|drop` decides what the contract shows of them. Values that the security
+  review flags are replaced or keep the whole response out, values that the contract
+  does not name are left out, and the result lists every decision. The sidecar
+  (format version `1.2`) records each example as `observed-example`, which is not an
+  evidence grade. The fingerprint does not change. The bodies are stored unfiltered in
+  `.nasca/state.db`, and `--examples drop` deletes them. The workspace schema is now
+  version 6. The filter is modelled and proved in `formal/NascaProofs/Evidence.lean`.
+
 - `nasca export --out DIR` writes a self-contained contract bundle (issue #136):
   `openapi.yaml`, `evidence.json`, a source map from every contract element to
   its cited lines, an operation index, a manifest with hashes, and a README. It

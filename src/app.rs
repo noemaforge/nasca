@@ -43,7 +43,7 @@ use crate::core::dependency::{Dependency, DependencyKind, DependencyStatus};
 use crate::core::discovery::{
     Candidate, DiscoverySource, Method, RouteKey, Transport, merge_discovered,
 };
-use crate::core::evidence::{ElementKind, Evidence};
+use crate::core::evidence::{ElementKind, Evidence, decide_example, with_examples};
 use crate::core::fragment::{
     Bound, Citation, Cited, Constraint, Constraints, DraftFragment, EnumValue, FragmentError,
     FragmentKind, ParameterLocation, PropertyDraft, RouteFragment, SchemaFragment, SourceKind,
@@ -53,6 +53,7 @@ use crate::core::path_template::{
     ConstraintKind, PathTemplate, is_plausible_regex, normalize_path_template,
 };
 use crate::core::probe::NegativeVerdict;
+use crate::examples::{ExamplesMode, ExamplesReport, read_captured};
 use crate::explain::{ExplainInputs, ExplainQuery, Explanation};
 use crate::explorer::ExplorerData;
 use crate::io::citation_reader::{
@@ -76,13 +77,14 @@ use crate::io::probe_plan::{
 };
 use crate::io::probe_runner::{
     BaseUrlPolicy, EvidenceUpdate, ExistingEvidence, ProbeError, ProbePlan, ProbeRequeue,
-    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run, select_route,
-    validate_base_url,
+    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, capturable, reconcile_run,
+    select_route, validate_base_url,
 };
 use crate::io::sha256::sha256_hex;
 use crate::io::store::{
-    DEFAULT_LEASE_TTL_SECS, DropRecord, Meta, ProbeRun, Store, StoreError, StoreTx, Task, TaskKind,
-    TaskStatus, VerifiedFragment, format_timestamp, parse_timestamp, timestamp_plus_secs, unix_now,
+    CapturedExample, DEFAULT_LEASE_TTL_SECS, DropRecord, Meta, ProbeRun, Store, StoreError,
+    StoreTx, Task, TaskKind, TaskStatus, VerifiedFragment, format_timestamp, parse_timestamp,
+    timestamp_plus_secs, unix_now,
 };
 pub use crate::io::vimanam::{HygieneFinding, VimanamOptions};
 use crate::io::vimanam::{VimanamError, VimanamRunner, VimanamStatus, derive_hygiene_findings};
@@ -1454,6 +1456,9 @@ pub fn verified_fragment_from_draft_with_provenance(
 /// Structured error returned by the shared [`App`] service layer.
 #[derive(Debug)]
 pub enum AppError {
+    /// The rules of the security review, which captured examples go through,
+    /// could not be read.
+    SecurityRules(Box<crate::security_review::SecurityReviewError>),
     /// State store error.
     Store(StoreError),
     /// Filesystem error (for example canonicalizing the repository root).
@@ -1661,6 +1666,9 @@ impl fmt::Display for AppError {
                 None => f.write_str("workspace is not open; use App::open or App::init"),
             },
             Self::Emit(err) => write!(f, "emit error: {err}"),
+            Self::SecurityRules(err) => {
+                write!(f, "captured examples need the security review: {err}")
+            }
             Self::Citation(err) => write!(f, "citation reader error: {err}"),
             Self::TaskNotFound { task_id } => {
                 write!(f, "no task row for fragment task_id {task_id:?}")
@@ -1759,6 +1767,7 @@ impl std::error::Error for AppError {
             Self::Payload(err) => Some(err),
             Self::Adapter(err) => Some(err),
             Self::Emit(err) => Some(err),
+            Self::SecurityRules(err) => Some(err),
             Self::Citation(err) => Some(err),
             Self::InvalidGlobPattern { .. }
             | Self::WorkspaceNotOpen { .. }
@@ -2305,6 +2314,8 @@ pub struct ProbeOptions {
     pub run: RunOptions,
     /// Remote-host safety policy (localhost-only by default).
     pub policy: BaseUrlPolicy,
+    /// Keep the bodies of successful JSON responses in the workspace, as they are.
+    pub capture_examples: bool,
 }
 
 impl ProbeOptions {
@@ -2314,6 +2325,7 @@ impl ProbeOptions {
         Self {
             run: RunOptions::default(),
             policy,
+            capture_examples: false,
         }
     }
 
@@ -2466,6 +2478,9 @@ pub struct ProbeAppResult {
     /// Negative steps by what their answers show; absent without such steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negative: Option<NegativeCounts>,
+    /// Response bodies kept in the workspace; absent when none were asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_examples: Option<usize>,
 }
 
 /// Negative steps of a probe run (issue #149).
@@ -2769,6 +2784,9 @@ impl App {
                 emitted_outputs_json: previous_meta
                     .as_ref()
                     .and_then(|meta| meta.emitted_outputs_json.clone()),
+                examples_mode: previous_meta
+                    .as_ref()
+                    .and_then(|meta| meta.examples_mode.clone()),
             };
             tx.set_meta(&meta)?;
             Ok((previous_commit, drifted, pinned_commit, drifted && repin))
@@ -4166,8 +4184,7 @@ impl App {
                     }
                 };
             let prepared =
-                match build_assembly_outputs(&plan.report, options, &metadata, &repo_root, out_dir)
-                {
+                match build_assembly_outputs(&plan, options, &metadata, &repo_root, out_dir) {
                     Ok(prepared) => prepared,
                     Err(err) => {
                         return Err(restore_output_on_error(
@@ -4234,6 +4251,9 @@ impl App {
                         enqueue_hygiene_requeues_tx(tx, &prepared.path_findings)?;
                     }
                     tx.set_meta(&updated_meta)?;
+                    if metadata.examples == Some(ExamplesMode::Drop) {
+                        tx.delete_captured_examples()?;
+                    }
                     // Read here, so that a failure still restores the outputs.
                     return Ok(Some((
                         tx.list_tasks()?,
@@ -4581,6 +4601,25 @@ impl App {
                     "probe run {probe_run_id} disappeared during finish"
                 )));
             }
+            let mut captured = 0;
+            if options.capture_examples {
+                for target in &targets {
+                    let step = run.steps.iter().find(|step| step.name == target.step_name);
+                    let Some((pointer, body)) =
+                        step.and_then(|step| capturable(target.route, step))
+                    else {
+                        continue;
+                    };
+                    tx.put_captured_example(&CapturedExample {
+                        pointer,
+                        step: target.step_name.to_owned(),
+                        run: probe_run_id,
+                        captured_at: finished_at.clone(),
+                        body_json: body.to_string(),
+                    })?;
+                    captured += 1;
+                }
+            }
             Ok(Some((
                 probe_run_id,
                 updates_applied,
@@ -4589,6 +4628,7 @@ impl App {
                 reconciliation.confirmed,
                 reconciliation.mismatched,
                 reconciliation.skipped,
+                captured,
             )))
         })?;
         let Some((
@@ -4599,6 +4639,7 @@ impl App {
             confirmed,
             mismatched,
             skipped,
+            captured,
         )) = outcome
         else {
             return Err(fixture_error.unwrap_or_else(|| {
@@ -4619,6 +4660,7 @@ impl App {
             updates_skipped,
             requeues_enqueued,
             base_url,
+            captured_examples: options.capture_examples.then_some(captured),
         })
     }
 
@@ -5771,6 +5813,10 @@ pub struct AssembleOptions {
     /// not write them (no matching recorded output hash).
     #[serde(default)]
     pub force: bool,
+    /// What to do with captured responses (falls back to the persisted
+    /// `meta.examples_mode`; without either they are not shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub examples: Option<ExamplesMode>,
 }
 
 /// Structured result of [`App::assemble`] / [`App::assemble_into`].
@@ -5823,6 +5869,9 @@ pub struct AssembleResult {
     /// this assembly.
     #[serde(default)]
     pub completeness: CompletenessSummary,
+    /// What was done with captured responses; absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub examples: Option<ExamplesReport>,
 }
 
 /// Re-verified workspace data for deterministic port brief generation.
@@ -8388,6 +8437,7 @@ fn reverify_stored_rows(store: &Store, repo_root: &Path) -> Result<ReverifyRepor
 struct AssemblyPlan {
     snapshot_rows: Vec<VerifiedFragment>,
     snapshot_meta: Option<Meta>,
+    snapshot_captured: Vec<CapturedExample>,
     report: ReverifyReport,
 }
 
@@ -8396,6 +8446,7 @@ struct AssemblyPlan {
 /// re-verify every row (including relocation decisions).
 fn plan_assembly(store: &Store, repo_root: &Path) -> Result<AssemblyPlan, AppError> {
     let rows = store.list_verified_fragments()?;
+    let captured = store.list_captured_examples()?;
     let meta = store.get_meta()?;
     let schema_index = schema_index_from_verified_fragments(&rows);
     let context = ReverifyContext::new(repo_root, &rows)?;
@@ -8408,6 +8459,7 @@ fn plan_assembly(store: &Store, repo_root: &Path) -> Result<AssemblyPlan, AppErr
     Ok(AssemblyPlan {
         snapshot_rows: rows,
         snapshot_meta: meta,
+        snapshot_captured: captured,
         report,
     })
 }
@@ -8454,6 +8506,7 @@ fn apply_assembly_plan_tx(
     let current_rows = tx.list_verified_fragments()?;
     let current_meta = tx.get_meta()?;
     if current_meta != plan.snapshot_meta
+        || tx.list_captured_examples()? != plan.snapshot_captured
         || !assembly_rows_unchanged(&plan.snapshot_rows, &current_rows)
     {
         return Ok(ApplyAssemblyOutcome::Conflict);
@@ -8917,6 +8970,7 @@ struct AssembleMetadata {
     title: String,
     api_version: String,
     servers: Vec<String>,
+    examples: Option<ExamplesMode>,
 }
 
 /// Parse `[package].name` from `<repo>/Cargo.toml`, when present and valid.
@@ -8990,10 +9044,24 @@ fn resolve_assemble_metadata(
             reason,
         })?;
     }
+    let stored = meta.and_then(|meta| meta.examples_mode.as_deref());
+    let examples = match (options.examples, stored) {
+        (Some(mode), _) => Some(mode),
+        (None, None) => None,
+        // `drop` is done once, so it is never stored.
+        (None, Some("redact")) => Some(ExamplesMode::Redact),
+        (None, Some("skip")) => Some(ExamplesMode::Skip),
+        (None, Some(other)) => {
+            return Err(AppError::Store(StoreError::InvalidValue(format!(
+                "unknown examples mode {other:?}"
+            ))));
+        }
+    };
     Ok(AssembleMetadata {
         title,
         api_version,
         servers,
+        examples,
     })
 }
 
@@ -9135,6 +9203,10 @@ fn build_updated_meta(
     meta.spec_version = Some(metadata.api_version.clone());
     meta.servers_json = Some(serde_json::to_string(&metadata.servers)?);
     meta.emitted_outputs_json = Some(serde_json::to_string(&outputs)?);
+    meta.examples_mode = metadata
+        .examples
+        .filter(|mode| *mode != ExamplesMode::Drop)
+        .map(|mode| mode.as_str().to_owned());
     Ok(meta)
 }
 
@@ -9157,6 +9229,7 @@ struct PreparedAssembly {
     requeue_task_ids: Vec<String>,
     /// Path-template findings whose routes were skipped (and requeued).
     path_findings: Vec<HygieneFinding>,
+    examples: Option<ExamplesReport>,
 }
 
 impl PreparedAssembly {
@@ -9181,6 +9254,7 @@ impl PreparedAssembly {
             path_findings: self.path_findings,
             path_requeue_task_ids,
             completeness,
+            examples: self.examples,
         }
     }
 }
@@ -9537,12 +9611,13 @@ fn collect_effective_fragments(report: &ReverifyReport) -> Result<EffectiveFragm
 /// Build the OpenAPI YAML and evidence sidecar strings from a re-verification
 /// report without touching the filesystem or store.
 fn build_assembly_outputs(
-    report: &ReverifyReport,
+    plan: &AssemblyPlan,
     options: &AssembleOptions,
     metadata: &AssembleMetadata,
     repo_root: &Path,
     out_dir: &Path,
 ) -> Result<PreparedAssembly, AppError> {
+    let report = &plan.report;
     let EffectiveFragments {
         schemas,
         routes,
@@ -9571,7 +9646,29 @@ fn build_assembly_outputs(
         .with_inline_evidence(options.inline_evidence)
         .with_nullable_pointers(nullable_pointers)
         .with_provenance(provenance);
-    let output = emit(&input)?;
+    let mut output = emit(&input)?;
+    let captured = &plan.snapshot_captured;
+    let mut decisions = Vec::new();
+    if let Some(policy) = metadata.examples.and_then(ExamplesMode::policy)
+        && !captured.is_empty()
+    {
+        // Each time from the captured bodies, so that a change of the contract or
+        // of the rules counts for them too.
+        let rules = crate::security_review::Rules::load(repo_root, None)
+            .map_err(|err| AppError::SecurityRules(Box::new(err)))?;
+        let contract: serde_json::Value = serde_yaml_ng::from_str(&output.yaml).map_err(|err| {
+            AppError::Io(std::io::Error::other(format!(
+                "the assembled contract cannot be read back: {err}"
+            )))
+        })?;
+        decisions = read_captured(&contract, &rules, captured)
+            .iter()
+            .map(|captured| decide_example(policy, captured))
+            .collect();
+        let examples = with_examples(&decisions);
+        output = emit(&input.with_examples(&examples))?;
+    }
+    let examples = ExamplesReport::of(metadata.examples, captured.len(), &decisions);
 
     let path_keys: BTreeSet<&str> = routes
         .iter()
@@ -9605,6 +9702,7 @@ fn build_assembly_outputs(
         requeued_tasks: report.verify.requeued_tasks.clone(),
         requeue_task_ids: report.verify.requeue_task_ids.clone(),
         path_findings,
+        examples,
     })
 }
 
@@ -11872,6 +11970,7 @@ fn meta_with_repinned_commit(
                 spec_version: None,
                 servers_json: None,
                 emitted_outputs_json: None,
+                examples_mode: None,
             })
         }
     }
@@ -18638,6 +18737,34 @@ async fn get_runs() -> Json<RunSummary> {
     }
 
     #[test]
+    fn assemble_apply_detects_a_response_captured_after_the_snapshot() {
+        let (_dir, repo) = t43_axum_repo();
+        let mut app = App::init(&repo).expect("init workspace");
+        app.discover(&[]).expect("discover");
+        let _ = submit_t43_schema_and_route(&mut app);
+        let plan = plan_assembly(app.store().expect("store"), &repo).expect("snapshot plan");
+        let mut other = Store::open_workspace(&repo).expect("second connection");
+        let mut apply = |captured: bool| {
+            other
+                .with_transaction(|tx| {
+                    if captured {
+                        tx.put_captured_example(&CapturedExample {
+                            pointer: "/paths/GET ~1api~1runs/responses/200".to_owned(),
+                            step: "runs".to_owned(),
+                            run: 1,
+                            captured_at: "2026-01-01T00:00:00Z".to_owned(),
+                            body_json: "[]".to_owned(),
+                        })?;
+                    }
+                    apply_assembly_plan_tx(tx, &plan, "2026-01-01T00:00:00Z")
+                })
+                .expect("apply transaction")
+        };
+        assert_eq!(apply(false), ApplyAssemblyOutcome::Applied);
+        assert_eq!(apply(true), ApplyAssemblyOutcome::Conflict);
+    }
+
+    #[test]
     fn assemble_apply_detects_row_changed_between_snapshot_and_apply() {
         let (_dir, repo) = t43_axum_repo();
         let mut app = App::init(&repo).expect("init workspace");
@@ -19682,6 +19809,7 @@ mod probe_tests {
         let allow_only = ProbeOptions {
             run: RunOptions::default(),
             policy: BaseUrlPolicy::new(true, false),
+            capture_examples: false,
         };
         let err = app
             .probe(Path::new("nasca.probe.toml"), &allow_only)

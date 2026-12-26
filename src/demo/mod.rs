@@ -445,6 +445,7 @@ fn run_in_workspace(options: DemoOptions, workspace: &Workspace) -> Result<DemoR
         &ProbeOptions {
             run: RunOptions::default(),
             policy: BaseUrlPolicy::LOCAL_ONLY,
+            capture_examples: false,
         },
     )?;
     let requests = server.requests();
@@ -486,6 +487,7 @@ fn run_in_workspace(options: DemoOptions, workspace: &Workspace) -> Result<DemoR
         api_version: Some("0.1.0".to_owned()),
         servers: Vec::new(),
         force: false,
+        examples: None,
     })?;
     summary.paths = assembled.paths;
     summary.operations = assembled.routes;

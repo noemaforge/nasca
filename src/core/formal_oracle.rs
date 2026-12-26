@@ -36,7 +36,9 @@ mod tests {
         insert_sorted, lookup_route, merge_candidates, merge_discovered, pick, source_grade,
     };
     use crate::core::evidence::{
-        ElementKind, Evidence, apply_probe, is_admissible, merge_evidence,
+        self as evidence_core, ElementKind, Evidence, ExampleOutcome, ExamplePolicy, ExampleSkip,
+        Mark, Member, Origin, Shown, apply_probe, decide_example, is_admissible, merge_evidence,
+        with_examples,
     };
     use crate::core::fingerprint::{
         FingerprintDeltaClass, ModelContract, ModelDelta, ModelFingerprint, ModelLikelyRename,
@@ -705,6 +707,95 @@ mod tests {
             "description" => ElementKind::Description,
             other => panic!("unknown ElementKind {other:?}"),
         }
+    }
+
+    fn parse_mark(value: &Value) -> Mark {
+        match value.as_str() {
+            Some("clear") => Mark::Clear,
+            Some("undocumented") => Mark::Undocumented(None),
+            Some(other) => panic!("unknown Mark {other}"),
+            None if value[0] == "undocumented" => {
+                Mark::Undocumented(Some(parse_category(&value[1])))
+            }
+            None => {
+                assert_eq!(value[0], "sensitive", "Mark");
+                Mark::Sensitive(parse_category(&value[1]))
+            }
+        }
+    }
+
+    fn encode_mark(mark: Mark) -> Value {
+        match mark {
+            Mark::Clear => json!("clear"),
+            Mark::Undocumented(None) => json!("undocumented"),
+            Mark::Undocumented(Some(category)) => json!(["undocumented", category]),
+            Mark::Sensitive(category) => json!(["sensitive", category]),
+        }
+    }
+
+    fn parse_body(value: &Value) -> evidence_core::Body {
+        if let Some(text) = value.get("scalar") {
+            let text = expect_str(text, "Body.scalar");
+            return evidence_core::Body::Scalar(serde_json::from_str(text).expect("JSON text"));
+        }
+        let array = value.get("array").is_some();
+        let members = &value[if array { "array" } else { "object" }];
+        evidence_core::Body::Group {
+            array,
+            members: parse_vec(members, "Body members", |member| Member {
+                name: expect_str(&member[0], "Member.name").to_owned(),
+                mark: parse_mark(&member[1]),
+                value: parse_body(&member[2]),
+            }),
+        }
+    }
+
+    fn encode_shown(shown: &Shown) -> Value {
+        match shown {
+            Shown::Scalar(value) => json!({"scalar": value.to_string()}),
+            Shown::Redacted(category) => json!({"redacted": category}),
+            Shown::Group { array, members } => {
+                let members: Vec<Value> = members
+                    .iter()
+                    .map(|(name, value)| json!([name, encode_shown(value)]))
+                    .collect();
+                json!({if *array { "array" } else { "object" }: members})
+            }
+        }
+    }
+
+    fn parse_captured(value: &Value) -> evidence_core::Captured {
+        let origin: Origin = serde_json::from_value(value["origin"].clone()).expect("Origin");
+        evidence_core::Captured {
+            origin,
+            fits: expect_bool(&value["fits"], "Captured.fits"),
+            mark: parse_mark(&value["mark"]),
+            body: parse_body(&value["body"]),
+        }
+    }
+
+    fn parse_example_policy(value: &Value) -> ExamplePolicy {
+        serde_json::from_value(value["policy"].clone()).expect("ExamplePolicy")
+    }
+
+    fn encode_example_decision(decision: &evidence_core::ExampleDecision) -> Value {
+        let hidden: Vec<Value> = decision
+            .hidden
+            .iter()
+            .map(|hidden| json!([hidden.path, encode_mark(hidden.mark)]))
+            .collect();
+        json!({
+            "origin": decision.origin,
+            "outcome": match &decision.outcome {
+                ExampleOutcome::Merged(shown) => json!(["merged", encode_shown(shown)]),
+                ExampleOutcome::Skipped(ExampleSkip::Unfit) => json!(["skipped", "unfit"]),
+                ExampleOutcome::Skipped(ExampleSkip::Undocumented) => {
+                    json!(["skipped", "undocumented"])
+                }
+                ExampleOutcome::Skipped(ExampleSkip::Sensitive) => json!(["skipped", "sensitive"]),
+            },
+            "hidden": hidden,
+        })
     }
 
     fn parse_evidence(value: &Value) -> Evidence {
@@ -2253,6 +2344,65 @@ mod tests {
                     |(confirmed, evidence)| apply_probe(confirmed, evidence),
                     parse_evidence,
                     |value| encode_evidence(*value),
+                ),
+                ("Evidence", "Mark::of") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let verdict = &value["verdict"];
+                        let verdict = (!verdict.is_null()).then(|| {
+                            let outcome = &verdict["outcome"];
+                            security::Verdict {
+                                outcome: (!outcome.is_null()).then(|| {
+                                    (parse_category(&outcome[0]), parse_confidence(&outcome[1]))
+                                }),
+                                dictionary: None,
+                                applied: None,
+                            }
+                        });
+                        (expect_bool(&value["named"], "Mark.of named"), verdict)
+                    },
+                    |(named, verdict)| Mark::of(named, verdict.as_ref()),
+                    parse_mark,
+                    |value| encode_mark(*value),
+                ),
+                ("Evidence", "decide_example") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| (parse_example_policy(value), parse_captured(value)),
+                    |(policy, captured)| {
+                        encode_example_decision(&decide_example(policy, &captured))
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("Evidence", "with_examples") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let captured = parse_vec(&value["captured"], "captured", parse_captured);
+                        (parse_example_policy(value), captured)
+                    },
+                    |(policy, captured)| {
+                        let decisions: Vec<_> = captured
+                            .iter()
+                            .map(|captured| decide_example(policy, captured))
+                            .collect();
+                        with_examples(&decisions)
+                            .iter()
+                            .map(|example| {
+                                json!({
+                                    "origin": example.origin,
+                                    "value": encode_shown(&example.value),
+                                })
+                            })
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
                 ),
 
                 // Citation
@@ -4484,7 +4634,7 @@ mod tests {
     #[test]
     fn replays_evidence_oracle_vectors() {
         let (functions, cases) = replay_model("Evidence", EVIDENCE_JSON);
-        assert_eq!((functions, cases), (5, 176));
+        assert_eq!((functions, cases), (8, 954));
     }
 
     #[test]
@@ -4636,9 +4786,9 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_122_function_entries_and_71095_cases() {
+    fn oracle_files_contain_all_125_function_entries_and_71873_cases() {
         let models = [
-            ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
+            ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
@@ -4673,7 +4823,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 122);
-        assert_eq!(total_cases, 71095);
+        assert_eq!(total_functions, 125);
+        assert_eq!(total_cases, 71873);
     }
 }

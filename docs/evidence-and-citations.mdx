@@ -955,7 +955,7 @@ entry as `x-evidence` extensions on emitted objects. The sidecar shape is:
 ```json
 {
   "openapi": "3.1.0",
-  "format_version": "1.1",
+  "format_version": "1.2",
   "$schema": "https://vimanam.dev/nasca/schemas/evidence-v1.schema.json",
   "provenance": {
     "commit": "<git-sha>",
@@ -995,7 +995,7 @@ entry as `x-evidence` extensions on emitted objects. The sidecar shape is:
 }
 ```
 
-- `format_version` is the sidecar format version (`MAJOR.MINOR`, `1.1`
+- `format_version` is the sidecar format version (`MAJOR.MINOR`, `1.2`
   today) and `$schema` is the stable URL of its JSON Schema. Both are
   additive fields: consumers that only read `elements` keep working.
 - `provenance` is top-level and records the working-tree commit SHA
@@ -1023,6 +1023,37 @@ entry as `x-evidence` extensions on emitted objects. The sidecar shape is:
   assembly re-verification finds the exact cited snippet at a new line range,
   in which case the citation is updated and an `observed:N` grade resets to
   `cited`.
+
+### Captured examples
+
+Since format version `1.2` the sidecar can have `examples`, a list of where each
+[captured example](./probing.mdx#captured-examples) in `openapi.yaml` comes from
+(issue #148):
+
+```json
+{
+  "pointer": "/paths/GET ~1users~1{id}/responses/200",
+  "step": "get user",
+  "run": 3,
+  "captured_at": "2026-12-26T04:00:21Z",
+  "evidence": "observed-example",
+  "hidden": [
+    { "path": "", "action": "left_out" },
+    { "path": "/email", "action": "redacted", "category": "pii" }
+  ]
+}
+```
+
+- `pointer` is the response, `step` the probe step and the name of the example, `run`
+  the probe run, and `captured_at` the end of that run.
+- `observed-example` is a kind of provenance, not a grade. It says that a server sent
+  this once. `static` and `observed:N` are about elements of the contract, and
+  examples are not elements.
+- `hidden` says what the example does not show. For something `left_out`, `path` is
+  the object or array that it was in.
+- `examples` is omitted when there are none. When it is there, `nasca verify` for a
+  spec and its evidence reports an example without a record as `missing_evidence`,
+  and a record without an example as `orphan_evidence`.
 
 ### Format versioning and JSON Schema
 
