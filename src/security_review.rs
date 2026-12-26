@@ -329,8 +329,8 @@ struct Walk<'a> {
     references: Vec<(usize, &'a str, &'a Value)>,
     /// The types that a schema allows, as far as they are known.
     types: HashMap<*const Value, Option<u8>>,
-    /// Whether everything that a schema allows has fields.
-    only_members: HashMap<*const Value, bool>,
+    /// Whether a schema has fields, and whether it allows more than those.
+    shapes: HashMap<*const Value, (bool, bool)>,
 }
 
 /// Every element of the contract that carries data, by pointer. Callbacks and
@@ -349,7 +349,7 @@ pub(crate) fn elements(
         visited: HashMap::new(),
         references: Vec::new(),
         types: HashMap::new(),
-        only_members: HashMap::new(),
+        shapes: HashMap::new(),
     };
     for operation in all_operations(contract) {
         let shared = append_token("/paths", &operation.path);
@@ -366,13 +366,13 @@ pub(crate) fn elements(
             }
         }
         if let Some(body) = operation.body.get("requestBody") {
-            walk.carrier(&append_token(&operation.pointer, "requestBody"), "", body);
+            walk.body(&append_token(&operation.pointer, "requestBody"), body);
         }
         let responses = append_token(&operation.pointer, "responses");
         for (status, response) in members(operation.body, "responses") {
             let response = resolve_local_ref(contract, response, 0);
             let pointer = append_token(&responses, status);
-            walk.carrier(&pointer, "", response);
+            walk.body(&pointer, response);
             let headers = append_token(&pointer, "headers");
             for (name, header) in members(response, "headers") {
                 walk.carrier(&append_token(&headers, name), name, header);
@@ -458,6 +458,12 @@ impl<'a> Walk<'a> {
             self.element(pointer, 0, name, Some(schema));
             self.children(pointer, schema, scope);
         }
+    }
+
+    /// A request or response body, and the headers of its parts.
+    fn body(&mut self, pointer: &str, node: &'a Value) {
+        let node = resolve_local_ref(self.contract, node, 0);
+        self.carrier(pointer, "", node);
         for (_, media) in members(node, "content") {
             for (part, encoding) in members(media, "encoding") {
                 let part = append_token(&append_token(pointer, "encoding"), part);
@@ -486,11 +492,7 @@ impl<'a> Walk<'a> {
     /// A schema that is declared to be referred to. One with members is judged
     /// by them, and by the fields that hold it, not by its own name.
     fn shared(&mut self, pointer: &str, scope: usize, name: &str, schema: &'a Value) {
-        let own = if self.only_members(schema, 0) {
-            ""
-        } else {
-            name
-        };
+        let own = if self.only_members(schema) { "" } else { name };
         self.element(pointer, scope, own, Some(schema));
         let scope = self.scope(name);
         self.children(pointer, schema, scope);
@@ -514,7 +516,7 @@ impl<'a> Walk<'a> {
                     continue;
                 };
                 let target = self.target(part);
-                if !target.is_some_and(|target| self.only_members(target, 0))
+                if !target.is_some_and(|target| self.only_members(target))
                     && let Some(name) = reference_name(reference)
                 {
                     let words = words(&name);
@@ -681,45 +683,50 @@ impl<'a> Walk<'a> {
     /// Whether everything that a schema allows, but for null, has fields. Then its
     /// members are judged and its name is not. A schema that also allows a plain
     /// value or fields without a name keeps its name.
-    fn only_members(&mut self, schema: &'a Value, depth: usize) -> bool {
+    fn only_members(&mut self, schema: &'a Value) -> bool {
+        let (fields, open) = self.shape(schema, 0);
+        fields && !open
+    }
+
+    /// Whether a schema has fields, and whether it allows more than those.
+    fn shape(&mut self, schema: &'a Value, depth: usize) -> (bool, bool) {
         if depth > MAX_TYPE_DEPTH {
-            return false;
+            return (false, true);
         }
         let key = std::ptr::from_ref(schema);
-        if let Some(known) = self.only_members.get(&key) {
+        if let Some(known) = self.shapes.get(&key) {
             return *known;
         }
         // The answer inside a cycle.
-        self.only_members.insert(key, false);
+        self.shapes.insert(key, (false, false));
         let plain = |name: &Value| !matches!(name.as_str(), Some("object" | "null"));
-        let open = match schema.get("type") {
+        let mut open = match schema.get("type") {
             Some(Value::Array(names)) => names.iter().any(plain),
             Some(name) => plain(name),
             None => false,
         } || ["additionalProperties", "unevaluatedProperties"]
             .iter()
             .any(|key| schema.get(key).is_some_and(Value::is_object));
-        let mut only = members(schema, "properties").next().is_some();
-        if let Some(target) = self.target(schema) {
-            only |= self.only_members(target, depth + 1);
-        }
-        for part in list(schema, "allOf") {
-            only |= self.only_members(part, depth + 1);
+        let mut fields = members(schema, "properties").next().is_some();
+        for part in self.target(schema).into_iter().chain(list(schema, "allOf")) {
+            let part = self.shape(part, depth + 1);
+            fields |= part.0;
+            open |= part.1;
         }
         for key in ["anyOf", "oneOf"] {
             let mut alternatives = 0;
             let mut all = true;
             for part in list(schema, key) {
                 if self.types(part, 0) != Some(NULL) {
+                    let (fields, open) = self.shape(part, depth + 1);
                     alternatives += 1;
-                    all &= self.only_members(part, depth + 1);
+                    all &= fields && !open;
                 }
             }
-            only |= alternatives > 0 && all;
+            fields |= alternatives > 0 && all;
         }
-        let only = only && !open;
-        self.only_members.insert(key, only);
-        only
+        self.shapes.insert(key, (fields, open));
+        (fields, open)
     }
 
     /// The names of a scope and of every scope that refers to it.
@@ -826,10 +833,15 @@ fn strongest<'a>(
     best.map(|(_, found)| found)
 }
 
-/// The name of the schema that a `$ref` leads to.
+/// The name of the schema that a `$ref` leads to: the last part of its pointer,
+/// or the name of the file when it has none.
 fn reference_name(reference: &str) -> Option<String> {
-    let (_, name) = reference.rsplit_once('/')?;
-    crate::io::pointer::unescape_token(name).ok()
+    let last = reference.rsplit('/').next()?;
+    if reference.contains('#') {
+        return crate::io::pointer::unescape_token(last).ok();
+    }
+    let name = last.split('.').next()?;
+    Some(name.to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -1336,6 +1348,11 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
             (json!({"allOf": [{"description": "x"}, fields]}), true),
             (json!({"oneOf": [fields, {"type": "null"}]}), true),
             (json!({"oneOf": [fields, fields]}), true),
+            (json!({"$ref": "#/components/schemas/Fields"}), true),
+            (
+                json!({"allOf": [fields, {"additionalProperties": text}]}),
+                false,
+            ),
             (json!({"oneOf": [text, fields]}), false),
             (json!({"anyOf": [fields, {}]}), false),
             (
@@ -1356,6 +1373,7 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
             check(
                 json!({
                     "A": {"properties": {"current": {"$ref": "#/components/schemas/Password"}}},
+                    "Fields": fields,
                     "Password": schema,
                 }),
                 expected,
@@ -1378,6 +1396,7 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
                 "login": {"$ref": "#/definitions/Login"},
                 "self": {"$ref": "#"},
                 "far": {"$ref": "other.yaml#/components/schemas/api~1key"},
+                "file": {"$ref": "Password.yaml"},
                 "near": {"$ref": "#/components/schemas/A/$defs/Pwd"},
             }, "$defs": {"Pwd": {"type": "string"}}}}},
         });
@@ -1386,6 +1405,7 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
             [
                 "/components/schemas/A/$defs/Pwd",
                 "/components/schemas/A/properties/far",
+                "/components/schemas/A/properties/file",
                 "/components/schemas/A/properties/near",
                 "/definitions/Login/properties/password",
                 "/x-more/Next/properties/ssn",
@@ -1601,6 +1621,46 @@ components: {schemas: {S: {properties: {p: {type: array, items: {type: string}}}
                 .collect();
             assert_eq!(sensitive(&contract, &rules), expected, "{text}");
         }
+    }
+
+    /// `x` is a password by the name of one schema, and by an override for the
+    /// other it is surely health data.
+    #[test]
+    fn the_surest_override_or_rule_of_a_reading_counts() {
+        let refer = |name: &str| json!({"$ref": format!("#/components/schemas/{name}")});
+        let contract = json!({"paths": {}, "components": {"schemas": {
+            "A": {"properties": {"x": {"oneOf": [refer("Pin"), refer("Chart")]}}},
+            "Chart": {"type": "string"},
+            "Pin": {"type": "string"},
+        }}});
+        for (confidence, schema) in [("high", "Chart"), ("low", "Pin")] {
+            let mut rules = shipped();
+            rules
+                .add(&format!(
+                    "[[override]]\nname = \"chart\"\nsensitive = true\ncategory = \"health\"\n\
+                     confidence = \"{confidence}\"\nreason = \"r\"\n"
+                ))
+                .expect("overrides");
+            let read = elements(&contract, &rules, &BTreeMap::new())
+                .into_iter()
+                .find(|read| read.element.pointer.ends_with("/x"))
+                .expect("x");
+            assert_eq!(read.schema.as_deref(), Some(schema));
+        }
+    }
+
+    #[test]
+    fn headers_that_contain_themselves_end() {
+        let header = json!({"content": {"a/b": {"encoding": {"f": {"headers": {
+            "": {"$ref": "#/components/headers/H"},
+        }}}}}});
+        let contract = json!({
+            "paths": {"/a": {"get": {"responses": {"200": {
+                "headers": {"H": {"$ref": "#/components/headers/H"}},
+            }}}}},
+            "components": {"headers": {"H": header}},
+        });
+        assert_eq!(elements(&contract, &shipped(), &BTreeMap::new()).len(), 2);
     }
 
     #[test]

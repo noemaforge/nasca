@@ -786,8 +786,8 @@ names = ["badge_number"]
 ```
 
 An override for a pointer goes before one for a name. One for the name of a schema also
-applies to the fields that refer to it, but does not clear a field whose own name looks
-sensitive. `reason` is required, and the
+applies to the fields that refer to it, but does not clear a field whose own name or
+`format` looks sensitive. `reason` is required, and the
 report gives it with every element that the override changed. Elements that an
 override made not sensitive are listed as `dismissed`, and overrides that applied to
 nothing as `unused_overrides`, so a stale file shows. A rule can also have `stems`

@@ -54,9 +54,11 @@ components:
         token_count: {type: integer}
         tokens: {type: [integer, "null"]}
         reach: {$ref: "#/components/schemas/Contact"}
+        current: {$ref: "#/components/schemas/Pwd"}
         payment_cards: {type: array, items: {$ref: "#/components/schemas/Card"}}
         extra: {anyOf: [{type: object, properties: {ssn: {type: string}}}, {type: "null"}]}
         token: {type: object, properties: {value: {type: string}, id: {type: string}}}
+    Pwd: {type: string}
     Loop:
       type: object
       properties: {next: {$ref: "#/components/schemas/Alias"}}
@@ -84,7 +86,7 @@ fn evidence() -> Value {
         format!("{LOGIN}/token/properties/value"),
         format!("{LOGIN}/token/properties/id"),
     ];
-    for schema in ["Alias", "Card", "Contact", "Login", "Loop"] {
+    for schema in ["Alias", "Card", "Contact", "Login", "Loop", "Pwd"] {
         pointers.push(format!("/components/schemas/{schema}"));
     }
     for property in [
@@ -93,6 +95,7 @@ fn evidence() -> Value {
         "token_count",
         "tokens",
         "reach",
+        "current",
         "payment_cards",
         "extra",
         "token",
@@ -190,6 +193,12 @@ fn findings_name_the_element_the_rule_and_the_line() {
                 "pii high email format"
             ),
             (format!("{LOGIN}/reach"), "pii high email format"),
+            // Its type is a schema for passwords.
+            (format!("{LOGIN}/current"), "secret high password name"),
+            (
+                "/components/schemas/Pwd".to_owned(),
+                "secret high password name"
+            ),
             // `payment_cards.number`, through the reference in the array.
             (
                 "/components/schemas/Card/properties/number".to_owned(),
@@ -236,6 +245,16 @@ fn findings_name_the_element_the_rule_and_the_line() {
             "{pointer}"
         );
     }
+    for finding in report["findings"].as_array().expect("findings") {
+        let current = finding["pointer"] == format!("{LOGIN}/current");
+        let schema = if current { json!("Pwd") } else { Value::Null };
+        assert_eq!(finding["schema"], schema, "{finding}");
+    }
+    let human = String::from_utf8(review(&dir, &[]).stdout).expect("utf8");
+    assert!(
+        human.contains("(rule password, by the name of schema Pwd)"),
+        "{human}"
+    );
     assert_eq!(report["advisory"], true);
     assert_eq!(report["dictionary_version"], "1.0");
     assert_eq!(report["overrides_file"], Value::Null);
