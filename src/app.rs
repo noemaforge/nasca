@@ -71,7 +71,7 @@ use crate::io::pointer::{
     schema_pointer, unescape_token,
 };
 use crate::io::probe_plan::{
-    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, NegativePlan,
+    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, KnownRoute, NegativePlan,
     generate_probe_plan_with_negatives,
 };
 use crate::io::probe_runner::{
@@ -4689,11 +4689,20 @@ impl App {
             Some(seed) => Some(NegativePlan {
                 seed,
                 known_routes: store
-                    .list_tasks(Some(TaskKind::Route), None)?
+                    .list_tasks(None, None)?
                     .into_iter()
+                    .filter(|task| {
+                        task_excluded_reason(task).as_deref() != Some(REASON_REMOVED_SINCE)
+                    })
                     .filter_map(|task| {
+                        let excluded = task.id.starts_with("exclude:");
                         let (method, path) = task.target_key.split_once(' ')?;
-                        Some((method.to_owned(), path.to_owned()))
+                        let is_route = task.kind == TaskKind::Route || excluded;
+                        (is_route && path.starts_with('/')).then(|| KnownRoute {
+                            method: method.to_owned(),
+                            path: path.to_owned(),
+                            excluded,
+                        })
                     })
                     .collect(),
             }),

@@ -87,8 +87,9 @@ generator cannot read, or a header that Nasca itself sends, are listed in a comm
   reason for the refusal, so the step is commented out.
 - A step with an invalid path value is also commented out when another
   discovered route, such as `/items/{slug}` next to `/items/{id}` or a catch-all,
-  can answer that path. Routes that Nasca did not discover are not taken into
-  account.
+  can answer that path. When it is not clear which paths a route takes, Nasca
+  assumes that it takes this one. Routes that Nasca did not discover are not
+  taken into account.
 - Steps with other methods are always commented out. A server that wrongly
   accepts the input can change data. To run them, make the rest of the request
   valid, uncomment them and set `allow_negative_mutations = true`.

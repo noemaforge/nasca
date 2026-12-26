@@ -304,7 +304,7 @@ Regex/converter constraints travel on the route claim as `path_constraints`
 (visible in the `nasca next` claim payload), and a matching drafted path
 parameter gets `schema.pattern` filled at assembly when the draft omits it:
 only regex constraints that pass a cheap ECMA-262 plausibility check are used,
-anchored as `^(?:...)$`; converter names (`<int:id>`) are never used as
+anchored as `^(?:...)$`; converter names (`<int:id>`, `{id:int}`) are never used as
 patterns.
 
 **Choice for regex parameters:** `:id(\d+)` and `{id:\d+}` are **normalized**

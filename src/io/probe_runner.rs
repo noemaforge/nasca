@@ -2428,11 +2428,16 @@ impl ProbeTarget<'_> {
     /// A step-name match takes precedence over method/path matching; callers
     /// should construct one target per step so the name uniquely identifies
     /// the intended target. Otherwise this delegates to
-    /// [`Self::matches_route`].
+    /// [`Self::matches_route`], except for a negative step, which only matches
+    /// by name.
     #[must_use]
     pub fn matches_step(&self, step: &StepOutcome) -> bool {
         if self.step_name == step.name.as_str() {
             return true;
+        }
+        // [`select_route`] decides for a negative step, also that none fits.
+        if step.negative.is_some() {
+            return false;
         }
         self.matches_route(step.method.as_str(), step.operation_path())
     }

@@ -537,3 +537,88 @@ fn accepted_path_values_are_requeued_on_the_operation() {
         assert!(tasks.contains(&format!("requeue:{operation}")), "{tasks}");
     }
 }
+
+/// A chi app with one drafted route and `others` beside it. The plan for it.
+fn chi_plan(others: &str) -> String {
+    let source = format!(
+        r#"package main
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func item(w http.ResponseWriter, r *http.Request) {{
+	id := chi.URLParam(r, "id")
+	w.WriteHeader(http.StatusOK)
+}}
+
+func other(w http.ResponseWriter, r *http.Request) {{}}
+
+func main() {{
+	r := chi.NewRouter()
+	r.Get("/items/{{id:[0-9]+}}", item)
+	{others}
+}}
+"#
+    );
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    fs::write(
+        repo.join("go.mod"),
+        "module x\n\ngo 1.22\n\nrequire github.com/go-chi/chi/v5 v5.0.0\n",
+    )
+    .expect("module");
+    fs::write(repo.join("main.go"), &source).expect("source");
+    ok(repo, &["init", repo.to_str().expect("utf8")], None);
+    ok(repo, &["discover"], None);
+    let batch = ok(repo, &["next", "--kind", "route", "--batch", "9"], None);
+    let claim = batch["claim_id"].as_str().expect("claim");
+    let cite = |line: usize| {
+        let snippet = source.lines().nth(line - 1).expect("line");
+        json!({"file": "main.go", "start_line": line, "end_line": line, "snippet": snippet})
+    };
+    let draft = json!({
+        "kind": "route",
+        "task_id": "route:GET /items/{id:[0-9]+}",
+        "method": "GET",
+        "path": "/items/{id:[0-9]+}",
+        "transport": "http",
+        "operation_citation": cite(18),
+        "handler_citation": cite(9),
+        "parameters": [
+            {"name": "id", "in": "path", "required": true, "schema_type": "string",
+             "citation": cite(10)},
+        ],
+        "responses": {"200": {"description": "Found", "citation": cite(11)}},
+    });
+    let result = ok(repo, &["submit", "-", "--claim-id", claim], Some(&draft));
+    assert_eq!(result["dropped"], 0, "{result}");
+    ok(repo, &["probe", "--plan-from-spec", "--negative"], None)["toml"]
+        .as_str()
+        .expect("toml")
+        .to_owned()
+}
+
+#[test]
+fn a_route_that_takes_the_invalid_path_keeps_the_step_inactive() {
+    const NEGATIVE: &str = "\nnegative = {";
+    let alone = chi_plan("");
+    assert!(alone.contains(NEGATIVE), "{alone}");
+    assert!(chi_plan(r#"r.Get("/items/new", other)"#).contains(NEGATIVE));
+    for other in [
+        r#"r.Get("/*", other)"#,
+        r#"r.Get("/items/*", other)"#,
+        r#"r.Get("/{rest:.*}", other)"#,
+        r#"r.Get("/items/{id:[a-z]+}", other)"#,
+        r#"r.Mount("/items", http.HandlerFunc(other))"#,
+    ] {
+        let plan = chi_plan(other);
+        assert!(!plan.contains(NEGATIVE), "{other}: {plan}");
+        assert!(
+            plan.contains("can answer this path instead"),
+            "{other}: {plan}"
+        );
+    }
+}

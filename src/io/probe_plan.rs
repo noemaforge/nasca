@@ -64,7 +64,7 @@ use crate::core::fragment::{
     ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
     SchemaFragment, SchemaType, SecurityDraft,
 };
-use crate::core::path_template::normalize_path_template;
+use crate::core::path_template::{ConstraintKind, normalize_path_template};
 use crate::core::probe::Place;
 use crate::io::pointer::is_static_fallback_route;
 use crate::io::probe_negative::{BaseRequest, invalid_requests};
@@ -209,17 +209,92 @@ pub fn generate_probe_plan_with_base_url(
 pub struct NegativePlan {
     /// Seed of the invalid values.
     pub seed: u64,
-    /// Method and path of routes that the server has besides those of the
-    /// contract. A route that takes an invalid path value answers in place of
-    /// the operation, so such a step is not ready to run.
-    pub known_routes: Vec<(String, String)>,
+    /// Every discovered route as the source spells it, in the contract or not.
+    /// A route that takes an invalid path value answers in place of the
+    /// operation, so such a step is not ready to run.
+    pub known_routes: Vec<KnownRoute>,
+}
+
+/// A route that the server has.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KnownRoute {
+    /// Method, or another name for a route that takes several.
+    pub method: String,
+    /// Path as the source spells it.
+    pub path: String,
+    /// Discovery could not describe the route, such as a catch-all or a mounted
+    /// router. Its path is only known up to the first segment with a parameter.
+    pub excluded: bool,
+}
+
+/// Converters that take one path segment. Any other can take several.
+const SEGMENT_CONVERTERS: [&str; 8] = [
+    "decimal", "float", "int", "slug", "str", "string", "uint", "uuid",
+];
+
+/// Whether a path parameter with this constraint can take a `/`. When in doubt,
+/// it can.
+fn can_span_segments(kind: Option<ConstraintKind>, constraint: &str) -> bool {
+    if kind != Some(ConstraintKind::Regex) {
+        return !SEGMENT_CONVERTERS.contains(&constraint);
+    }
+    let mut chars = constraint.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if !escape_is_slash_free(chars.next()) => return true,
+            '.' | '/' => return true,
+            '[' if class_can_have_slash(&mut chars) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the escape `\x` stands for something other than a `/`.
+fn escape_is_slash_free(escaped: Option<char>) -> bool {
+    escaped.is_some_and(|ch| match ch {
+        'd' | 'w' | 's' | 'b' | 'B' | 'n' | 'r' | 't' => true,
+        _ => ch.is_ascii_punctuation() && ch != '/',
+    })
+}
+
+/// Read a character class after its `[`, and tell whether it can have a `/`.
+fn class_can_have_slash(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let negated = chars.next_if_eq(&'^').is_some();
+    let mut has_slash = false;
+    let mut unclear = false;
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        match ch {
+            ']' => return unclear || has_slash != negated,
+            '\\' => {
+                let escaped = chars.next();
+                has_slash |= escaped == Some('/');
+                unclear |= escaped != Some('/') && !escape_is_slash_free(escaped);
+                previous = escaped;
+            }
+            // A range: its ends are the characters around the dash.
+            '-' if previous.is_some() && chars.peek().is_some_and(|next| *next != ']') => {
+                let end = chars.next();
+                unclear |= end == Some('\\');
+                has_slash |= previous <= Some('/') && Some('/') <= end;
+                previous = None;
+            }
+            '[' => unclear = true,
+            _ => {
+                has_slash |= ch == '/';
+                previous = Some(ch);
+            }
+        }
+    }
+    true
 }
 
 /// Whether a route can answer a request for `sent`, in which `{{variable}}`
 /// stands for any segment. When in doubt, it can.
-fn route_takes(route_path: &str, sent: &str) -> bool {
-    let template = normalize_path_template(route_path);
-    // The parts from the first catch-all on match anything.
+fn route_takes(route: &KnownRoute, sent: &str) -> bool {
+    let template = normalize_path_template(&route.path);
+    // From the first part that can take several segments on, anything fits.
     let open_end = template
         .unsupported
         .iter()
@@ -229,9 +304,12 @@ fn route_takes(route_path: &str, sent: &str) -> bool {
             template
                 .constraints
                 .iter()
-                .filter(|(_, constraint)| *constraint == "path")
+                .filter(|(name, constraint)| {
+                    can_span_segments(template.constraint_kind(name), constraint)
+                })
                 .filter_map(|(name, _)| template.path.find(&format!("{{{name}}}"))),
         )
+        .chain(template.path.find('{').filter(|_| route.excluded))
         .min();
     let present = |segment: &&str| !segment.is_empty();
     let sent: Vec<&str> = sent.split('/').filter(present).collect();
@@ -256,17 +334,26 @@ const STANDARD_METHODS: [&str; 9] = [
 ];
 
 /// The route that can answer the invalid path in place of the operation.
-fn overlapping_route(op: &PendingOp<'_>, sent: &str, known: &[(String, String)]) -> Option<String> {
+fn overlapping_route(
+    op: &PendingOp<'_>,
+    sent: &str,
+    known: &BTreeSet<KnownRoute>,
+) -> Option<String> {
     let own = normalize_path_template(&op.route.path).path;
-    known
+    let (same, others): (Vec<&KnownRoute>, Vec<&KnownRoute>) = known
         .iter()
-        .find(|(method, path)| {
-            // An unknown method name can stand for all methods.
-            (method == op.route.method.as_str() || !STANDARD_METHODS.contains(&method.as_str()))
-                && normalize_path_template(path).path != own
-                && route_takes(path, sent)
+        // An unknown method name can stand for all methods.
+        .filter(|route| {
+            route.method == op.route.method.as_str()
+                || !STANDARD_METHODS.contains(&route.method.as_str())
         })
-        .map(|(method, path)| format!("{method} {path}"))
+        .partition(|route| normalize_path_template(&route.path).path == own);
+    // One of the routes with the operation's own path is the operation. Others
+    // differ in their constraints, as `/a/{id:[0-9]+}` and `/a/{id:[a-z]+}` do.
+    let sibling = if same.len() > 1 { same.last() } else { None };
+    sibling
+        .or_else(|| others.iter().find(|route| route_takes(route, sent)))
+        .map(|route| format!("{} {}", route.method, route.path))
 }
 
 /// Generate a probe plan, with negative steps when a seed for their invalid
@@ -494,13 +581,22 @@ pub fn generate_probe_plan_with_negatives(
 
     let mut uncovered = Vec::new();
     if let Some(options) = negative {
-        let mut known = options.known_routes.clone();
-        known.extend(
-            routes
-                .iter()
-                .map(|route| (route.method.as_str().to_owned(), route.path.clone())),
-        );
-        known.sort();
+        let mut known: BTreeSet<KnownRoute> = options.known_routes.iter().cloned().collect();
+        for route in routes {
+            // The contract spells a route without its constraints. Add it only
+            // when the source spelling is not known.
+            let method = route.method.as_str();
+            let is_known = known.iter().any(|known| {
+                known.method == method && normalize_path_template(&known.path).path == route.path
+            });
+            if !is_known {
+                known.insert(KnownRoute {
+                    method: method.to_owned(),
+                    path: route.path.clone(),
+                    excluded: false,
+                });
+            }
+        }
         for (idx, op) in ops.iter().enumerate() {
             let (path, json) = (
                 rendered_steps[idx].path.clone(),
@@ -1693,7 +1789,53 @@ mod tests {
     }
 
     #[test]
+    fn headers_that_the_plan_sends_get_no_negative_step() {
+        let header = |name: &str| ParameterDraft {
+            name: name.to_owned(),
+            location: ParameterLocation::Header,
+            required: true,
+            schema_type: SchemaType::String,
+            format: None,
+            description: None,
+            pattern: None,
+            constraints: crate::core::fragment::Constraints::default(),
+            citation: citation(),
+        };
+        let mut secured = route(
+            Method::Get,
+            "/items",
+            vec![header("x-api-key"), header("X-Trace")],
+            None,
+            BTreeMap::new(),
+        );
+        secured.security = Some(crate::core::fragment::SecurityDraft {
+            scheme: "api_key".to_owned(),
+            name: "key".to_owned(),
+            header_name: Some("X-API-Key".to_owned()),
+            citation: citation(),
+        });
+        let plan = generate_probe_plan_with_negatives(
+            &[secured],
+            &BTreeMap::new(),
+            DEFAULT_PROBE_BASE_URL,
+            Some(&NegativePlan::default()),
+        )
+        .expect("plan");
+        let fields: BTreeSet<&str> = plan
+            .probe_steps
+            .iter()
+            .filter_map(|step| Some(step.negative.as_ref()?.field.as_str()))
+            .collect();
+        assert_eq!(fields, BTreeSet::from(["X-Trace"]), "{}", plan.toml);
+    }
+
+    #[test]
     fn overlapping_routes_are_recognised() {
+        let known = |path: &str, excluded| super::KnownRoute {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            excluded,
+        };
         for (route, takes) in [
             ("/items/{slug}", true),
             ("/items/:slug", true),
@@ -1707,10 +1849,29 @@ mod tests {
             ("/other/{*rest}", false),
             ("/{file:path}", true),
             ("/{$}", false),
+            ("/{rest:.*}", true),
+            ("/{rest:[^{}]+}", true),
+            ("/{rest:[!-z]+}", true),
+            ("/{rest:\\S+}", true),
+            ("/{custom:thing}", true),
+            ("/{one:[^/]+}", false),
+            ("/{one:[a-z0-9_-]+\\.x}", false),
+            ("/{one:int}", false),
         ] {
-            assert_eq!(super::route_takes(route, "/items/xabcd"), takes, "{route}");
+            let route = known(route, false);
+            assert_eq!(
+                super::route_takes(&route, "/items/xabcd"),
+                takes,
+                "{route:?}"
+            );
         }
-        assert!(super::route_takes("/users/me/{x}", "/users/{{id}}/xabcd"));
+        let nested = known("/users/me/{x}", false);
+        assert!(super::route_takes(&nested, "/users/{{id}}/xabcd"));
+        // A mounted router that could not be resolved.
+        for (excluded, takes) in [(true, true), (false, false)] {
+            let mount = known("/items/<mounted-router-unresolved>", excluded);
+            assert_eq!(super::route_takes(&mount, "/items/a/b"), takes);
+        }
     }
 
     #[test]
