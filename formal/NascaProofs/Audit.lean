@@ -26,6 +26,7 @@ import NascaProofs.BundleTrust
 import NascaProofs.Context
 import NascaProofs.SchemaInline
 import NascaProofs.Constraint
+import NascaProofs.GapSummary
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -528,3 +529,28 @@ import NascaProofs.Constraint
 #print axioms Nasca.Constraint.shortened_enum_refuses
 #print axioms Nasca.Constraint.null_iff_nullable
 #print axioms Nasca.Constraint.value_iff_listed
+#print axioms Nasca.GapSummary.mem_insert
+#print axioms Nasca.GapSummary.mem_sort
+#print axioms Nasca.GapSummary.mem_capabilities
+#print axioms Nasca.GapSummary.capabilities_nodup
+#print axioms Nasca.GapSummary.unknowns_pos_iff
+#print axioms Nasca.GapSummary.mem_gaps_iff
+#print axioms Nasca.GapSummary.summary_gap_iff
+#print axioms Nasca.GapSummary.count_split
+#print axioms Nasca.GapSummary.parts_add_up
+#print axioms Nasca.GapSummary.total_insert
+#print axioms Nasca.GapSummary.total_sort
+#print axioms Nasca.GapSummary.unknowns_elsewhere
+#print axioms Nasca.GapSummary.sum_unknowns
+#print axioms Nasca.GapSummary.gaps_add_up
+#print axioms Nasca.GapSummary.no_gaps_iff
+#print axioms Nasca.GapSummary.settled_rows_do_not_count
+#print axioms Nasca.GapSummary.unknown_row_counts
+#print axioms Nasca.GapSummary.before_total
+#print axioms Nasca.GapSummary.before_trans
+#print axioms Nasca.GapSummary.insert_sorted
+#print axioms Nasca.GapSummary.gaps_sorted
+#print axioms Nasca.GapSummary.rebase_below
+#print axioms Nasca.GapSummary.rebase_elsewhere
+#print axioms Nasca.GapSummary.rebase_injective
+#print axioms Nasca.GapSummary.rebase_back

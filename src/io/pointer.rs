@@ -77,6 +77,8 @@ use crate::core::fragment::{
     Bound, Citation, Cited, Constraint, Constraints, DraftFragment, PropertyDraft, RouteFragment,
     SchemaFragment,
 };
+use crate::core::gap_summary::rebase;
+use crate::core::path_template::normalize_path_template;
 
 /// Failure of a pointer spelling or pointer identity operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,6 +253,50 @@ pub fn route_fragment_pointer(route: &RouteFragment) -> String {
     } else {
         route_pointer(route.method.as_str(), &route.path)
     }
+}
+
+/// The path that `assemble` emits for a stored route path: the OpenAPI template
+/// (`/items/:id` becomes `/items/{id}`), or the path itself when no template can
+/// express it, in which case the route is not emitted.
+#[must_use]
+pub fn emitted_path(path: &str) -> String {
+    let template = normalize_path_template(path);
+    if template.is_expressible() {
+        template.path
+    } else {
+        path.to_owned()
+    }
+}
+
+/// The stored spellings of a pointer that names an emitted route, for the given
+/// stored `METHOD /path` keys. Empty when the workspace stores the same pointer.
+///
+/// The contract and its evidence say `/paths/GET ~1items~1{id}` where the
+/// workspace stores `/paths/GET ~1items~1:id` (issue #158).
+#[must_use]
+pub fn stored_spellings<'a>(
+    pointer: &str,
+    route_keys: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut spellings: Vec<String> = route_keys
+        .into_iter()
+        .filter_map(|key| {
+            let (method, path) = key.split_once(' ')?;
+            let emitted = emitted_path(path);
+            if emitted == path {
+                return None;
+            }
+            let method = method.to_uppercase();
+            rebase(
+                &route_pointer(&method, &emitted),
+                &route_pointer(&method, path),
+                pointer,
+            )
+        })
+        .collect();
+    spellings.sort();
+    spellings.dedup();
+    spellings
 }
 
 /// Bidirectional map between canonical pointer spellings and their 64-bit

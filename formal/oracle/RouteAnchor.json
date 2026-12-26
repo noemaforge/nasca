@@ -1,6 +1,6 @@
 {
 "model": "RouteAnchor",
-"lean": "formal/NascaProofs/formal/NascaProofs/RouteAnchor.lean.lean",
+"lean": "formal/NascaProofs/RouteAnchor.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

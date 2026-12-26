@@ -23,6 +23,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Context.json`
 - `formal/oracle/SchemaInline.json`
 - `formal/oracle/Constraint.json`
+- `formal/oracle/GapSummary.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -166,3 +167,6 @@ T2.7 decoder must map:
 - **Constraint**: `valueAnchors` and `boundAnchors` (every span of up to
   three tokens, and of four from a smaller alphabet), `keptValues` and `keptBounds` (every list of up
   to four claims about two values), and `written` (up to three values).
+- **GapSummary**: `summarize` (every list of up to three rows of three
+  capabilities, one of them the probe, and some longer ones) and `rebase` (every
+  pair of bases of up to two tokens with every pointer of up to three).

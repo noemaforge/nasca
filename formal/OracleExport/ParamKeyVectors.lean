@@ -182,7 +182,7 @@ def runs : List (List Token) :=
 
 def vectors : Vectors := {
   model := "ParamKey"
-  leanFile := "formal/NascaProofs/ParamKey.lean"
+  leanFile := "ParamKey"
   notes := ["Texts, openers and locations are ids; openers 0, 1 and 2 are `(`, `[` and `{`. A literal's `stem` is the id of its text without a final `=`, or null. The `anchors` and `keyAnchors` cases use the form table given under `forms` in the `accesses` cases."]
   fns := [
     { lean := "readKey", rust := "read_key",

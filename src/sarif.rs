@@ -1966,6 +1966,7 @@ mod tests {
             status: crate::completeness::CompletenessStatus::Unknown,
             reason: Some("no probe run".to_owned()),
             pointer: Some("/paths/~1runs/get/responses/200".to_owned()),
+            stored_pointer: None,
         };
         let completeness = SarifFinding::from_completeness_row(&row, None).expect("unknown row");
         assert_eq!(completeness.rule_id, "nasca/completeness/unknown");
@@ -2019,6 +2020,7 @@ mod tests {
             status: crate::completeness::CompletenessStatus::Unknown,
             reason: None,
             pointer: None,
+            stored_pointer: None,
         };
         let security = SarifFinding::from_completeness_row(&row("security"), None).expect("row");
         let live =

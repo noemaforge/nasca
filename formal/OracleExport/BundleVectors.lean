@@ -80,7 +80,7 @@ def nameLists : List (List Bundle.Name) :=
 
 def vectors : Vectors := {
   model := "Bundle"
-  leanFile := "formal/NascaProofs/Bundle.lean"
+  leanFile := "Bundle"
   notes := ["Pointers, operations, grades and citations are opaque natural numbers. A null owner is a shared component, a null citation an uncited entry, and a null source map a refused export. Parameters are {key, value} pairs, and an operation name is {route, id}."]
   fns := [
     { lean := "gaps", rust := "gaps",

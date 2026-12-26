@@ -57,7 +57,7 @@ def outcomes : List Outcome := [.notLocked, .matched, .missingLock, .invalidLock
 
 def vectors : Vectors := {
   model := "Lock"
-  leanFile := "formal/NascaProofs/Lock.lean"
+  leanFile := "Lock"
   notes := ["Digests, versions and commits are opaque natural numbers. A null working file does not exist, and a null written lock is a refused write. A lockfile is \"absent\", \"invalid\" or [\"present\", lock]; a drifted outcome is [\"drifted\", first, rest]."]
   fns := [
     { lean := "writeLock", rust := "write_lock",

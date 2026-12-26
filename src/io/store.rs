@@ -754,20 +754,7 @@ impl Store {
         kind: Option<TaskKind>,
         status: Option<TaskStatus>,
     ) -> StoreResult<Vec<Task>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, target_key, transport, discovery_source, status,
-                    claim_id, claimed_at, lease_secs, payload_json
-             FROM tasks
-             WHERE (?1 IS NULL OR kind = ?1)
-               AND (?2 IS NULL OR status = ?2)
-             ORDER BY rowid",
-        )?;
-        let rows = stmt.query_map(
-            params![kind.map(TaskKind::as_str), status.map(TaskStatus::as_str)],
-            task_from_row,
-        )?;
-        let tasks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(tasks)
+        list_tasks_on(&self.conn, kind, status)
     }
 
     /// Total number of tasks.
@@ -1210,13 +1197,7 @@ impl Store {
 
     /// List all probe runs in insertion order.
     pub fn list_probe_runs(&self) -> StoreResult<Vec<ProbeRun>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, base_url, started_at, finished_at, summary_json
-             FROM probe_runs ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], probe_run_from_row)?;
-        let runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(runs)
+        list_probe_runs_on(&self.conn)
     }
 
     /// Run `f` inside an `IMMEDIATE` SQLite transaction.
@@ -1553,6 +1534,16 @@ impl StoreTx<'_> {
         Ok(changed)
     }
 
+    /// List all tasks in insertion order inside the transaction.
+    pub fn list_tasks(&self) -> StoreResult<Vec<Task>> {
+        list_tasks_on(&self.tx, None, None)
+    }
+
+    /// List all probe runs in insertion order inside the transaction.
+    pub fn list_probe_runs(&self) -> StoreResult<Vec<ProbeRun>> {
+        list_probe_runs_on(&self.tx)
+    }
+
     /// Read the workspace metadata row inside the transaction, if initialized.
     pub fn get_meta(&self) -> StoreResult<Option<Meta>> {
         read_meta_on(&self.tx)
@@ -1633,6 +1624,37 @@ impl StoreTx<'_> {
     ) -> StoreResult<bool> {
         finish_probe_run_on(&self.tx, id, finished_at, summary_json)
     }
+}
+
+fn list_tasks_on(
+    conn: &Connection,
+    kind: Option<TaskKind>,
+    status: Option<TaskStatus>,
+) -> StoreResult<Vec<Task>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, kind, target_key, transport, discovery_source, status,
+                claim_id, claimed_at, lease_secs, payload_json
+         FROM tasks
+         WHERE (?1 IS NULL OR kind = ?1)
+           AND (?2 IS NULL OR status = ?2)
+         ORDER BY rowid",
+    )?;
+    let rows = stmt.query_map(
+        params![kind.map(TaskKind::as_str), status.map(TaskStatus::as_str)],
+        task_from_row,
+    )?;
+    let tasks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(tasks)
+}
+
+fn list_probe_runs_on(conn: &Connection) -> StoreResult<Vec<ProbeRun>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, base_url, started_at, finished_at, summary_json
+         FROM probe_runs ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], probe_run_from_row)?;
+    let runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(runs)
 }
 
 fn read_meta_on(conn: &Connection) -> StoreResult<Option<Meta>> {

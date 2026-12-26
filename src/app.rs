@@ -36,7 +36,7 @@ pub use crate::adapters::{DiscoverOptions, SchemaSelection};
 pub use crate::completeness::{
     CompletenessReport, CompletenessRow, CompletenessStatus, CompletenessTally,
 };
-use crate::completeness::{derive_completeness, task_route_key};
+use crate::completeness::{CompletenessSummary, derive_completeness, task_route_key};
 use crate::core::citation::{CitationFacts, DropReason};
 use crate::core::constraint::{kept_bounds, kept_values};
 use crate::core::dependency::{Dependency, DependencyKind, DependencyStatus};
@@ -3887,7 +3887,16 @@ impl App {
             .ok_or_else(|| AppError::WorkspaceNotOpen { repo_root: None })?;
         let store = self.require_store()?;
         let report = reverify_stored_rows(store, &repo_root)?;
-        Ok(report.verify)
+        let completeness = derive_completeness(
+            &store.list_tasks(None, None)?,
+            &store.list_verified_fragments()?,
+            &store.list_probe_runs()?,
+            store.get_meta()?.as_ref(),
+        );
+        Ok(VerifyResult {
+            completeness: completeness.summary(),
+            ..report.verify
+        })
     }
 
     /// Assemble the verified fragments into `openapi.yaml` and
@@ -4176,12 +4185,22 @@ impl App {
                         enqueue_hygiene_requeues_tx(tx, &prepared.path_findings)?;
                     }
                     tx.set_meta(&updated_meta)?;
+                    // Read here, so that a failure still restores the outputs.
+                    return Ok(Some((
+                        tx.list_tasks()?,
+                        tx.list_verified_fragments()?,
+                        tx.list_probe_runs()?,
+                    )));
                 }
-                Ok(outcome)
+                Ok(None)
             });
             match tx_result {
-                Ok(ApplyAssemblyOutcome::Applied) => return Ok(prepared.into_result()),
-                Ok(ApplyAssemblyOutcome::Conflict) => {
+                Ok(Some((tasks, fragments, probe_runs))) => {
+                    let completeness =
+                        derive_completeness(&tasks, &fragments, &probe_runs, Some(&updated_meta));
+                    return Ok(prepared.into_result(completeness.summary()));
+                }
+                Ok(None) => {
                     if attempts < MAX_ATTEMPTS {
                         continue;
                     }
@@ -5215,8 +5234,7 @@ impl App {
                 continue;
             }
             let citation = row
-                .pointer
-                .as_deref()
+                .workspace_pointer()
                 .and_then(|pointer| pointer_citation(citations, &row.subject, pointer))
                 .or_else(|| {
                     tasks_by_id
@@ -5649,6 +5667,11 @@ pub struct VerifyResult {
     pub requeued_tasks: Vec<String>,
     /// Requeue task row ids (`requeue:<target_key>`) that would be written.
     pub requeue_task_ids: Vec<String>,
+    /// What the contract still leaves open, as `nasca report` counts it. It
+    /// describes the stored workspace, so an element in [`Self::stale`] still
+    /// counts as documented until `assemble` drops it.
+    #[serde(default)]
+    pub completeness: CompletenessSummary,
 }
 
 /// Options for [`App::assemble_with_options`].
@@ -5729,6 +5752,10 @@ pub struct AssembleResult {
     /// `requeue:<target_key>` ids implied by [`Self::path_findings`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_requeue_task_ids: Vec<String>,
+    /// What the contract still leaves open, as `nasca report` counts it after
+    /// this assembly.
+    #[serde(default)]
+    pub completeness: CompletenessSummary,
 }
 
 /// Re-verified workspace data for deterministic port brief generation.
@@ -9066,7 +9093,7 @@ struct PreparedAssembly {
 }
 
 impl PreparedAssembly {
-    fn into_result(self) -> AssembleResult {
+    fn into_result(self, completeness: CompletenessSummary) -> AssembleResult {
         let path_requeue_task_ids = requeue_task_ids_for(&self.path_findings);
         AssembleResult {
             openapi_path: self.openapi_path,
@@ -9086,6 +9113,7 @@ impl PreparedAssembly {
             requeue_task_ids: self.requeue_task_ids,
             path_findings: self.path_findings,
             path_requeue_task_ids,
+            completeness,
         }
     }
 }
