@@ -54,7 +54,8 @@ def outcomeJson : Outcome → Json
   | .sent operation => arr [toJson "sent", toJson operation.key]
 
 def hosts : List Host :=
-  [.name "localhost", .name "LocalHost", .name "localhost.example.com", .name "example.com",
+  [.name "localhost", .name "LocalHost", .name "localhost.",
+    .name "app.localhost", .name "localhost.example.com", .name "example.com",
     .v4 2130706433, .v4 2130706434, .v4 0, .v6 1, .v6 0,
     .v6 281472812449793]
 
@@ -89,7 +90,13 @@ def lists : List (List Operation) := [
   [op "nasca_api" "GET" "/api"],
   -- Keys that are not unique: only the generic tool is left.
   [op "same" "GET" "/one", op "same" "GET" "/two"],
-  [op "call_api" "GET" "/call", op "x" "GET" "/x"],
+  [op "call_api" "GET" "/call", op "list-users" "GET" "/x"],
+  -- The path keeps its capitals.
+  [op "GET /Users/ID" "GET" "/Users/ID", op "GET /users/id" "GET" "/users/id"],
+  -- Cut just after a `_`.
+  [op "GET /cut1" "GET" ("/" ++ long 51 ++ "/bcd"), op "GET /cut2" "GET" ("/" ++ long 51 ++ "/bce")],
+  -- Numbers of two digits.
+  (List.range 12).map fun n => op s!"GET /{n}" "GET" ("/a" ++ String.ofList (List.replicate (n + 1) '/')),
   [op (long 64) "GET" "/exact", op (long 65) "GET" "/longer"],
   [op "GET /long1" "GET" ("/" ++ long 60 ++ "1"), op "GET /long2" "GET" ("/" ++ long 60 ++ "2")]
 ]
@@ -105,7 +112,7 @@ def calls : List (String × Option String) :=
     ("get_a_b", none), ("get_a_b_2", none), ("get_events", none), ("get_api", none),
     ("nasca_api", none),
     ("call_api", none), ("call_api", some "listUsers"), ("call_api", some "createUser"),
-    ("call_api", some "GET /health"), ("call_api", some "GET /events"), ("other", some "listUsers")]
+    ("call_api", some "GET /health"), ("call_api", some "GET /events"), ("other", some "listUsers"), ("call_api", some "same"), ("get_call", none)]
 
 /-- Every list with a surface of each form, asked for with every call. The surface of
 one grant is also called with the other: the fence does not trust the surface. -/

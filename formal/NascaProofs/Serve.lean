@@ -1,3 +1,5 @@
+import Std.Data.String.ToNat
+
 /-!
 # Serve: which operations an agent can call, and the fence in front of requests
 
@@ -22,9 +24,16 @@ are more than the threshold, one tool that calls any of them.
   neither is what a name resolves to: `localhost` counts as this machine.
 * A `GET` counts as reading. That a server changes nothing on a `GET` is a
   convention, which Nasca cannot check.
-* `Operation.http` is false for what is not an ordinary request, such as a
-  WebSocket route.
-* Schemas, arguments, credentials, HTTP and MCP stay outside.
+* `Operation.http` is false for what is not one request with one response: a
+  WebSocket route, a stream of server-sent events, and the static fallback.
+* Schemas, arguments, credentials, HTTP, MCP, the text of the tools (their
+  citations, the active form) and the signature of a bundle (`BundleTrust.lean`)
+  stay outside.
+
+The model picks the operation that a call sends, not the URL. So the Rust must see to
+it that arguments cannot turn one operation into another: a path argument is one
+encoded segment that is not empty, `.` or `..`, the origin and the path stay those of
+the operation, and redirects are not followed.
 -/
 
 namespace Nasca.Serve
@@ -134,14 +143,15 @@ def legalName (name : String) : Bool :=
   !name.toList.isEmpty && name.toList.length ≤ nameLimit &&
     name.toList.all fun c => c.isAlphanum || c == '_' || c == '-'
 
-/-- Put `_` before a word, but not two of them and none at the end. -/
+/-- Keep letters and digits. What is between them becomes one `_`, and what follows the
+last of them goes. -/
 def addChar (c : Char) (rest : List Char) : List Char :=
   if c.isAlphanum then c :: rest
   else if rest.isEmpty || rest.head? == some '_' then rest
   else '_' :: rest
 
 /-- A name made of the method and the path: `get_users_id` for `GET /users/{id}`.
-It leaves room for a number. -/
+It is cut to leave room for a number, which can be just after a `_`. -/
 def slug (operation : Operation) : String :=
   String.ofList
     (((operation.method.toLower ++ "_" ++ operation.path).toList.foldr addChar []).take 56)
@@ -149,8 +159,14 @@ def slug (operation : Operation) : String :=
 /-- The tool that says what is served, in either form. -/
 def aboutTool : String := "nasca_api"
 
+/-- The tool that calls any operation. -/
+def genericTool : String := "call_api"
+
+/-- Names that no operation gets, so that each always means one thing. -/
+def reserved : List String := [aboutTool, genericTool]
+
 /-- Whether a key can be the name of a tool as it is. -/
-def usable (key : String) : Bool := legalName key && key != aboutTool
+def usable (key : String) : Bool := legalName key && !reserved.contains key
 
 /-- The first of `base`, `base_2`, `base_3` and so on that is not taken. -/
 def freeName (taken : List String) (base : String) : String :=
@@ -169,10 +185,10 @@ def number (taken : List String) : List Operation → List (String × Operation)
 others are called. The rest are named after their paths, with a number when a name
 is taken. -/
 def named (operations : List Operation) : List (String × Operation) :=
-  number (aboutTool :: (operations.map (·.key)).filter usable) operations
+  number (reserved ++ (operations.map (·.key)).filter usable) operations
 
-/-- Whether every tool can have its name. `named` sees to it for unique keys; a
-contract that breaks this gets the generic tool. -/
+/-- Whether every tool can have its name, which `named_distinct` shows for the
+operations of a contract. Anything else gets the generic tool. -/
 def distinct (names : List String) : Bool :=
   decide (aboutTool :: names).Nodup && names.all legalName
 
@@ -198,6 +214,215 @@ theorem number_keeps_id (operations : List Operation) (taken : List String)
     · rcases List.mem_cons.mp mem with rfl | mem
       · simp_all
       · exact ih _ mem
+
+theorem not_mem_reserved (key : String) (h : usable key = true) : key ∉ reserved := by
+  simp only [usable, Bool.and_eq_true, Bool.not_eq_true', List.contains_eq_mem,
+    decide_eq_false_iff_not] at h
+  exact h.2
+
+theorem numbered_inj (base : String) (m n : Nat)
+    (eq : base ++ "_" ++ toString (m + 2) = base ++ "_" ++ toString (n + 2)) : m = n := by
+  have h := Nat.repr_injective ((String.append_right_inj _).mp eq)
+  omega
+
+theorem numbered_ne (base : String) (n : Nat) : base ≠ base ++ "_" ++ toString (n + 2) := by
+  intro eq
+  have h := congrArg (fun s => s.toList.length) eq
+  simp [String.toList_append] at h
+
+/-- There are more names to try than names that are taken. -/
+theorem freeName_spec (taken : List String) (base : String) :
+    freeName taken base ∉ taken ∧ (freeName taken base = base ∨
+      ∃ n, n ≤ taken.length ∧ freeName taken base = base ++ "_" ++ toString (n + 2)) := by
+  simp only [freeName]
+  generalize names_eq : (base :: (List.range (taken.length + 1)).map fun n =>
+    base ++ "_" ++ toString (n + 2)) = names
+  cases found : names.find? (fun name => !taken.contains name) with
+  | some name =>
+    have fresh := List.find?_some found
+    have mem := List.mem_of_find?_eq_some found
+    simp only [Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not] at fresh
+    refine ⟨fresh, ?_⟩
+    rw [← names_eq] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact .inl rfl
+    · obtain ⟨n, lt, rfl⟩ := List.mem_map.mp mem
+      exact .inr ⟨n, by have := List.mem_range.mp lt; omega, rfl⟩
+  | none =>
+    exfalso
+    have all : names ⊆ taken := by
+      intro name mem
+      simpa using List.find?_eq_none.mp found name mem
+    have nodup : names.Nodup := by
+      rw [← names_eq, List.nodup_cons]
+      constructor
+      · intro mem
+        obtain ⟨n, _, eq⟩ := List.mem_map.mp mem
+        exact numbered_ne base n eq.symm
+      · refine List.pairwise_map.mpr (List.nodup_range.imp ?_)
+        intro m n ne eq
+        exact ne (numbered_inj base m n eq)
+    have := nodup.length_le_of_subset all
+    rw [← names_eq] at this
+    simp at this
+    omega
+
+theorem addChar_legal (text : List Char) :
+    ∀ c ∈ text.foldr addChar [], (c.isAlphanum || c == '_' || c == '-') = true := by
+  induction text with
+  | nil => simp
+  | cons head tail ih =>
+    intro c mem
+    simp only [List.foldr_cons, addChar] at mem
+    split at mem
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · simp_all
+      · exact ih c mem
+    · split at mem
+      · exact ih c mem
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · decide
+        · exact ih c mem
+
+theorem slug_chars (operation : Operation) :
+    (slug operation).toList.length ≤ 56 ∧
+      ∀ c ∈ (slug operation).toList, (c.isAlphanum || c == '_' || c == '-') = true := by
+  simp only [slug, String.toList_ofList]
+  exact ⟨List.length_take_le .., fun c mem => addChar_legal _ c (List.mem_of_mem_take mem)⟩
+
+/-- A method that starts with a letter gives a name. -/
+theorem slug_nonempty (operation : Operation) (first : Char) (rest : List Char)
+    (method : operation.method.toLower.toList = first :: rest)
+    (letter : first.isAlphanum = true) : slug operation ≠ "" := by
+  intro eq
+  have h := congrArg String.toList eq
+  simp [slug, String.toList_append, method, addChar, letter] at h
+
+theorem freeName_legal (taken : List String) (operation : Operation)
+    (name : slug operation ≠ "") (few : taken.length + 2 < 10 ^ 7) :
+    legalName (freeName taken (slug operation)) = true := by
+  obtain ⟨length, chars⟩ := slug_chars operation
+  have nonempty : (slug operation).toList ≠ [] := fun h => name (String.toList_eq_nil_iff.mp h)
+  rcases (freeName_spec taken (slug operation)).2 with eq | ⟨n, le, eq⟩ <;> rw [eq]
+  · simp only [legalName, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
+    exact ⟨⟨by simpa using nonempty, by simp only [nameLimit]; omega⟩, chars⟩
+  · have digits : (n + 2).repr.length ≤ 7 :=
+      (Nat.length_repr_le_iff (by decide)).mpr (by omega)
+    simp only [legalName, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      String.toList_append]
+    refine ⟨⟨by simp, ?_⟩, ?_⟩
+    · simp only [nameLimit, List.length_append, String.length_toList]
+      simp only [String.length_toList] at length
+      have : (toString (n + 2)).length ≤ 7 := digits
+      have : "_".length = 1 := by decide
+      omega
+    · intro c mem
+      rcases List.mem_append.mp mem with mem | mem
+      · rcases List.mem_append.mp mem with mem | mem
+        · exact chars c mem
+        · have : c = '_' := by simpa using mem
+          subst this; decide
+      · have digit : c.isDigit = true := by
+          have mem : c ∈ (Nat.repr (n + 2)).toList := mem
+          rw [Nat.repr_eq_ofList_toDigits, String.toList_ofList] at mem
+          exact Nat.isDigit_of_mem_toDigits (by decide) (by decide) mem
+        simp [Char.isAlphanum, digit]
+
+/-- The names are distinct, and only an operation's own key is a name that was taken. -/
+theorem number_distinct (operations : List Operation) (taken : List String)
+    (unique : (operations.map (·.key)).Nodup)
+    (keys : ∀ operation ∈ operations, usable operation.key = true → operation.key ∈ taken) :
+    ((number taken operations).map (·.1)).Nodup ∧
+      ∀ tool ∈ number taken operations, tool.1 ∈ taken →
+        usable tool.2.key = true ∧ tool.1 = tool.2.key := by
+  induction operations generalizing taken with
+  | nil => simp [number]
+  | cons operation rest ih =>
+    simp only [List.map_cons, List.nodup_cons] at unique
+    have keys_rest := fun other mem => keys other (List.mem_cons_of_mem _ mem)
+    simp only [number]
+    split
+    · rename_i own
+      obtain ⟨nodup, only⟩ := ih taken unique.2 keys_rest
+      refine ⟨List.nodup_cons.mpr ⟨?_, nodup⟩, ?_⟩
+      · intro mem
+        obtain ⟨tool, tool_mem, eq⟩ := List.mem_map.mp mem
+        have same := (only tool tool_mem (eq ▸ keys operation (List.mem_cons_self ..) own)).2
+        have origin : tool.2 ∈ rest := by
+          rw [← number_operations rest taken]; exact List.mem_map.mpr ⟨tool, tool_mem, rfl⟩
+        exact unique.1 (List.mem_map.mpr ⟨tool.2, origin, same.symm.trans eq⟩)
+      · intro tool mem was
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact ⟨own, rfl⟩
+        · exact only tool mem was
+    · have fresh := (freeName_spec taken (slug operation)).1
+      generalize freeName taken (slug operation) = name at fresh
+      obtain ⟨nodup, only⟩ := ih (name :: taken) unique.2
+        fun other mem legal => List.mem_cons_of_mem _ (keys_rest other mem legal)
+      refine ⟨List.nodup_cons.mpr ⟨?_, nodup⟩, ?_⟩
+      · intro mem
+        obtain ⟨tool, tool_mem, eq⟩ := List.mem_map.mp mem
+        have own := only tool tool_mem (by rw [eq]; exact List.mem_cons_self ..)
+        have origin : tool.2 ∈ rest := by
+          rw [← number_operations rest (name :: taken)]
+          exact List.mem_map.mpr ⟨tool, tool_mem, rfl⟩
+        have taken_key := keys_rest tool.2 origin own.1
+        rw [← own.2] at taken_key
+        rw [show tool.1 = name from eq] at taken_key
+        exact fresh taken_key
+      · intro tool mem was
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact absurd was fresh
+        · exact only tool mem (List.mem_cons_of_mem _ was)
+
+theorem number_legal (operations : List Operation) (taken : List String)
+    (names : ∀ operation ∈ operations, slug operation ≠ "")
+    (few : taken.length + operations.length + 2 < 10 ^ 7) :
+    ∀ tool ∈ number taken operations, legalName tool.1 = true := by
+  induction operations generalizing taken with
+  | nil => simp [number]
+  | cons operation rest ih =>
+    have names_rest := fun other mem => names other (List.mem_cons_of_mem _ mem)
+    simp only [List.length_cons] at few
+    intro tool mem
+    simp only [number] at mem
+    split at mem
+    · rename_i own
+      rcases List.mem_cons.mp mem with rfl | mem
+      · simp only [usable, Bool.and_eq_true] at own; exact own.1
+      · exact ih taken names_rest (by omega) tool mem
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · exact freeName_legal _ _ (names operation (List.mem_cons_self ..)) (by omega)
+      · exact ih _ names_rest (by simp only [List.length_cons]; omega) tool mem
+
+/-- Unique keys and methods that give a name are enough for every tool to have its own.
+The bound is far above any contract. -/
+theorem named_distinct (operations : List Operation)
+    (unique : (operations.map (·.key)).Nodup)
+    (names : ∀ operation ∈ operations, slug operation ≠ "")
+    (few : operations.length ≤ 1000000) :
+    distinct ((named operations).map (·.1)) = true := by
+  have keys : ∀ operation ∈ operations, usable operation.key = true →
+      operation.key ∈ reserved ++ (operations.map (·.key)).filter usable :=
+    fun operation mem legal => List.mem_append_right _
+      (List.mem_filter.mpr ⟨List.mem_map.mpr ⟨operation, mem, rfl⟩, legal⟩)
+  obtain ⟨nodup, only⟩ := number_distinct operations _ unique keys
+  have length := List.length_filter_le usable (operations.map (·.key))
+  simp only [List.length_map] at length
+  simp only [distinct, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
+  refine ⟨List.nodup_cons.mpr ⟨?_, nodup⟩, ?_⟩
+  · intro mem
+    obtain ⟨tool, tool_mem, eq⟩ := List.mem_map.mp mem
+    have about : aboutTool ∈ reserved := List.mem_cons_self ..
+    have own := only tool tool_mem (by rw [eq]; exact List.mem_append_left _ about)
+    refine not_mem_reserved _ own.1 ?_
+    rw [← own.2, eq]
+    exact about
+  · intro name mem
+    obtain ⟨tool, tool_mem, rfl⟩ := List.mem_map.mp mem
+    refine number_legal operations _ names ?_ tool tool_mem
+    simp only [List.length_append, reserved, List.length_cons, List.length_nil]
+    omega
 
 /-! ## The surface -/
 
@@ -276,8 +501,8 @@ theorem withheld_iff (grant : Grant) (operations : List Operation) (operation : 
   cases operation.http <;> cases grant.mutations <;>
     by_cases get : operation.method = "GET" <;> simp [get]
 
-/-- The threshold is on what is offered, and nothing but the names can also ask for
-the generic tool. -/
+/-- The threshold is on what is offered. Names that are not distinct also lead to the
+generic tool, which `threshold_decides` rules out for a contract. -/
 theorem surface_tools_iff (threshold : Nat) (grant : Grant) (operations : List Operation) :
     (∃ tools, surface threshold grant operations = .tools tools) ↔
       (offered grant operations).length ≤ threshold ∧
@@ -321,6 +546,28 @@ theorem sorted_perm (first second : List Operation) (perm : first.Perm second)
   simp only [eq] at fa
   exact Option.some.inj (fa.symm.trans fb)
 
+theorem offered_keys (grant : Grant) (operations : List Operation)
+    (unique : (operations.map (·.key)).Nodup) :
+    ((offered grant operations).map (·.key)).Nodup := by
+  have sort : ((sorted operations).map (·.key)).Nodup :=
+    ((List.mergeSort_perm operations _).map _).nodup_iff.mpr unique
+  exact sort.sublist (List.filter_sublist.map _)
+
+/-- For a contract the threshold alone decides: there is one tool for each operation
+exactly when no more than that are offered. -/
+theorem threshold_decides (threshold : Nat) (grant : Grant) (operations : List Operation)
+    (unique : (operations.map (·.key)).Nodup)
+    (names : ∀ operation ∈ operations, slug operation ≠ "")
+    (few : operations.length ≤ 1000000) :
+    (∃ tools, surface threshold grant operations = .tools tools) ↔
+      (offered grant operations).length ≤ threshold := by
+  have shorter : (offered grant operations).length ≤ operations.length := by
+    have := List.length_filter_le (offers grant) (sorted operations)
+    simpa [offered, sorted] using this
+  rw [surface_tools_iff, named_distinct _ (offered_keys grant operations unique)
+    (fun operation mem => names operation ((mem_offered ..).mp mem).1) (by omega)]
+  simp
+
 /-- The same contract, opt-ins and threshold give the same tools with the same
 names, in whatever order the operations are read. -/
 theorem threshold_collapse_deterministic (threshold : Nat) (grant : Grant)
@@ -359,9 +606,6 @@ theorem operation_id_is_the_name (threshold : Nat) (grant : Grant)
   · cases eq
 
 /-! ## A call -/
-
-/-- The tool that calls any operation. -/
-def genericTool : String := "call_api"
 
 /-- What a call of `tool` leads to. `operation` is the key that `genericTool` takes. -/
 def resolve (surface : Surface) (tool : String) (operation : Option String) :
@@ -444,10 +688,7 @@ theorem offered_is_reachable (threshold : Nat) (grant : Grant) (operations : Lis
     rw [eq] at all
     simp only [Surface.operations] at all
     subst all
-    have keys : ((offered grant operations).map (·.key)).Nodup := by
-      have sort : ((sorted operations).map (·.key)).Nodup :=
-        ((List.mergeSort_perm operations _).map _).nodup_iff.mpr unique
-      exact sort.sublist (List.filter_sublist.map _)
+    have keys := offered_keys grant operations unique
     refine ⟨genericTool, some operation.key, ?_⟩
     simp [resolve, find_by_key (·.key) _ keys operation mem]
 

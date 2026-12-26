@@ -675,6 +675,17 @@ import NascaProofs.Serve
 #print axioms Nasca.Serve.fence_monotone
 #print axioms Nasca.Serve.number_operations
 #print axioms Nasca.Serve.number_keeps_id
+#print axioms Nasca.Serve.not_mem_reserved
+#print axioms Nasca.Serve.numbered_inj
+#print axioms Nasca.Serve.numbered_ne
+#print axioms Nasca.Serve.freeName_spec
+#print axioms Nasca.Serve.addChar_legal
+#print axioms Nasca.Serve.slug_chars
+#print axioms Nasca.Serve.slug_nonempty
+#print axioms Nasca.Serve.freeName_legal
+#print axioms Nasca.Serve.number_distinct
+#print axioms Nasca.Serve.number_legal
+#print axioms Nasca.Serve.named_distinct
 #print axioms Nasca.Serve.surface_operations
 #print axioms Nasca.Serve.mem_offered
 #print axioms Nasca.Serve.no_mutation_tool_without_opt_in
@@ -683,6 +694,8 @@ import NascaProofs.Serve
 #print axioms Nasca.Serve.surface_tools_iff
 #print axioms Nasca.Serve.find_by_key
 #print axioms Nasca.Serve.sorted_perm
+#print axioms Nasca.Serve.offered_keys
+#print axioms Nasca.Serve.threshold_decides
 #print axioms Nasca.Serve.threshold_collapse_deterministic
 #print axioms Nasca.Serve.tool_names_are_distinct
 #print axioms Nasca.Serve.operation_id_is_the_name
