@@ -58,6 +58,9 @@ use serde_json::{Value, json};
 use crate::app::{App, AppError, AssembleOptions};
 use crate::brief::{BriefManifest, operation_schema_closure};
 use crate::core::brief::manifest_contains;
+use crate::core::fingerprint::{
+    check_path_items, path_item_layers, path_item_member, path_item_place,
+};
 pub use crate::core::port_gate::{
     FingerprintSkew, PORT_EXIT_DRIFT, PORT_EXIT_EVIDENCE_MISSING, PORT_EXIT_SKEW, PortFailureClass,
     PortGrade, exit_code_class,
@@ -2624,10 +2627,13 @@ fn parse_spec(bytes: &[u8], source: &str) -> Result<Value, ChangesError> {
         source: source.to_owned(),
         message: format!("not UTF-8: {err}"),
     })?;
-    serde_yaml_ng::from_str(text).map_err(|err| ChangesError::Yaml {
+    let invalid = |message: String| ChangesError::Yaml {
         source: source.to_owned(),
-        message: err.to_string(),
-    })
+        message,
+    };
+    let spec = serde_yaml_ng::from_str(text).map_err(|err| invalid(err.to_string()))?;
+    check_path_items(&spec).map_err(invalid)?;
+    Ok(spec)
 }
 
 fn empty_spec() -> Value {
@@ -2931,17 +2937,16 @@ impl SpecView {
         let mut path_item_parameters = BTreeMap::new();
         if let Some(paths) = doc.get("paths").and_then(Value::as_object) {
             for (path, raw_item) in paths {
-                let (item, item_pointer) = resolve_path_item(doc, path, raw_item);
+                let item = path_item_layers(doc, raw_item);
                 let item_parameters = PathItemParameters {
-                    values: item
-                        .get("parameters")
+                    values: path_item_member(&item, "parameters")
                         .and_then(Value::as_array)
                         .cloned()
                         .unwrap_or_default(),
-                    pointer: item_pointer,
+                    pointer: parameters_owner(path, &item),
                 };
                 for method in HTTP_METHODS {
-                    if let Some(operation) = item.get(method) {
+                    if let Some(operation) = path_item_member(&item, method) {
                         let key = OperationKey {
                             method: method.to_ascii_uppercase(),
                             path: path.clone(),
@@ -2990,33 +2995,13 @@ impl SpecView {
     }
 }
 
-/// Resolve a local path-item `$ref` chain like the fingerprint extractor does,
-/// retaining the final pointer so parameter evidence joins the actual source
-/// element rather than a nonexistent `parameters` child of the alias.
-fn resolve_path_item<'a>(doc: &'a Value, path: &str, item: &'a Value) -> (&'a Value, String) {
-    let mut current = item;
-    let mut current_pointer = append_token("/paths", path);
-    let mut visited = BTreeSet::new();
-    for _ in 0..=8 {
-        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
-            break;
-        };
-        let Some(pointer) = reference.strip_prefix('#') else {
-            break;
-        };
-        if !visited.insert(pointer.to_owned()) {
-            break;
-        }
-        let Some(resolved) = resolve_pointer(doc, pointer) else {
-            break;
-        };
-        if std::ptr::eq(resolved, current) {
-            break;
-        }
-        current = resolved;
-        current_pointer = pointer.to_owned();
-    }
-    (current, current_pointer)
+/// The pointer of the layer of a path item that has its `parameters`, so that
+/// evidence joins the element itself and not a child that an alias lacks.
+fn parameters_owner(path: &str, layers: &[&Value]) -> String {
+    path_item_place(layers, "parameters")
+        .and_then(|(index, _)| layers.get(index.checked_sub(1)?))
+        .and_then(|referrer| referrer.get("$ref")?.as_str()?.strip_prefix('#'))
+        .map_or_else(|| append_token("/paths", path), str::to_owned)
 }
 
 /// Schema names reachable from `root` through local `$ref`s, following

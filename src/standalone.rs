@@ -52,7 +52,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::AdapterRegistry;
+use crate::core::bundle::member;
 use crate::core::evidence::{ElementKind, Evidence, is_admissible};
+use crate::core::fingerprint::{layers, long_path_item, too_many_layers};
 use crate::core::fragment::{Bound, Constraint, EnumValue, ParameterLocation};
 use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, MAX_SPAN_LINE_DIFF, identifier_anchor_matches_in,
@@ -319,6 +321,12 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
     let parsed = parse_evidence(&evidence_bytes, &options.evidence)?;
 
     let walk = walk_spec(&spec);
+    if let Some(path) = &walk.too_long {
+        return Err(StandaloneError::SpecYaml {
+            path: options.spec.clone(),
+            message: long_path_item(path),
+        });
+    }
 
     let head = {
         let head = git_head(&options.repo);
@@ -1323,6 +1331,8 @@ struct SpecWalk {
     allowed: BTreeMap<String, SpecElement>,
     /// Pointers of the examples of responses.
     examples: BTreeSet<String>,
+    /// A path whose item was not read to its end.
+    too_long: Option<String>,
 }
 
 impl SpecWalk {
@@ -1348,19 +1358,16 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
             let Some(path) = path_key.as_str() else {
                 continue;
             };
-            let Some(item) = item.as_mapping() else {
-                continue;
-            };
-            for (method_key, operation) in item {
-                let Some(method) = method_key.as_str() else {
-                    continue;
-                };
-                let method = method.to_ascii_uppercase();
-                if !HTTP_METHODS.contains(&method.to_ascii_lowercase().as_str()) {
-                    continue;
+            let layers = layers(item, |layer| local_ref_target(spec, layer));
+            if too_many_layers(&layers) {
+                walk.too_long = Some(path.to_owned());
+            }
+            for method in HTTP_METHODS {
+                let upper = method.to_ascii_uppercase();
+                let base = route_pointer(&upper, path);
+                for operation in operations_of(&layers, method) {
+                    walk_operation(&mut walk, &base, &upper, path, operation, &key_headers);
                 }
-                let base = route_pointer(&method, path);
-                walk_operation(&mut walk, &base, &method, path, operation, &key_headers);
             }
         }
     }
@@ -1433,6 +1440,71 @@ fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
         }
     }
     walk
+}
+
+/// The operations of a path item, given its layers, that a sidecar names with one
+/// method. A method in capitals is not OpenAPI and no other command reads it, but
+/// it needs evidence all the same. The operation that the others read is the last.
+fn operations_of<'a>(
+    layers: &[&'a serde_yaml_ng::Value],
+    method: &str,
+) -> Vec<&'a serde_yaml_ng::Value> {
+    let mut found: Vec<_> = layers
+        .iter()
+        .filter_map(|layer| layer.as_mapping())
+        .flatten()
+        .filter(|(key, _)| {
+            key.as_str()
+                .is_some_and(|key| key != method && key.eq_ignore_ascii_case(method))
+        })
+        .map(|(_, operation)| operation)
+        .collect();
+    // As `path_item_member` does.
+    found.extend(
+        member(layers, |layer| {
+            layer.get(method).filter(|value| value.is_mapping())
+        })
+        .or_else(|| member(layers, |layer| layer.get(method))),
+    );
+    found
+}
+
+/// The member of a mapping whose key is `name` in JSON, where the keys `1` and
+/// `true` are texts. Another spelling, such as `0x10`, counts as its value.
+fn json_member<'a>(
+    value: &'a serde_yaml_ng::Value,
+    name: &str,
+) -> Option<&'a serde_yaml_ng::Value> {
+    let named = |key: &serde_yaml_ng::Value| match key {
+        serde_yaml_ng::Value::Number(number) => number.to_string() == name,
+        serde_yaml_ng::Value::Bool(flag) => flag.to_string() == name,
+        _ => false,
+    };
+    value.get(name).or_else(|| {
+        let mut members = value.as_mapping()?.iter();
+        members.find_map(|(key, member)| named(key).then_some(member))
+    })
+}
+
+/// What the `$ref` of a value leads to in this document.
+fn local_ref_target<'a>(
+    spec: &'a serde_yaml_ng::Value,
+    value: &serde_yaml_ng::Value,
+) -> Option<&'a serde_yaml_ng::Value> {
+    let pointer = value.get("$ref")?.as_str()?.strip_prefix('#')?;
+    if pointer.is_empty() {
+        return Some(spec);
+    }
+    pointer
+        .strip_prefix('/')?
+        .split('/')
+        .try_fold(spec, |value, token| {
+            let token = unescape_token(token).ok()?;
+            match value {
+                serde_yaml_ng::Value::Sequence(items) => items.get(token.parse::<usize>().ok()?),
+                _ => json_member(value, &token),
+            }
+        })
 }
 
 /// The header of every declared API key that is sent in one, by scheme name.

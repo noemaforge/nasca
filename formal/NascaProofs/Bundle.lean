@@ -74,6 +74,13 @@ that it does not override. -/
 def effectiveParameters (operation path : List Parameter) : List Parameter :=
   operation ++ path.filter fun parameter => !operation.any (·.key == parameter.key)
 
+/-- What a path item says under `key`, such as `get` or `parameters`. Its layers are the
+item itself and then what its `$ref` leads to, one after the other: OpenAPI 3.1 lets an
+item have members beside its `$ref`. The first layer that has the key decides, and the
+whole value is taken: `parameters` beside a `$ref` replace those behind it. -/
+def member (layers : List (List Parameter)) (key : Nat) : Option Nat :=
+  layers.findSome? fun layer => (layer.find? (·.key == key)).map (·.value)
+
 /-- The security in force for an operation: its own, `[]` included, or else
 the document's. -/
 def effectiveSecurity (operation document : Option Nat) : Option Nat :=
@@ -215,6 +222,25 @@ theorem own_parameter_wins {operation path : List Parameter} {own found : Parame
   rcases mem_effectiveParameters.mp hfound with h | ⟨_, h⟩
   · exact h
   · exact absurd hkey.symm (h own hown)
+
+/-- Nothing in a path item is overlooked, neither beside its `$ref` nor behind it. -/
+theorem member_isSome_iff (layers : List (List Parameter)) (key : Nat) :
+    (member layers key).isSome ↔ ∃ layer ∈ layers, ∃ found ∈ layer, found.key = key := by
+  simp [member, List.findSome?_isSome_iff]
+
+/-- What stands beside a `$ref` wins over what is behind it. -/
+theorem first_layer_wins (layer : List Parameter) (rest : List (List Parameter))
+    (key : Nat) (first : Parameter) (h : layer.find? (·.key == key) = some first) :
+    member (layer :: rest) key = some first.value := by
+  simp [member, h]
+
+/-- What a layer does not have is decided by the next one that does. -/
+theorem next_layer_decides (layer : List Parameter) (rest : List (List Parameter))
+    (key : Nat) (h : ∀ found ∈ layer, found.key ≠ key) :
+    member (layer :: rest) key = member rest key := by
+  have hfind : layer.find? (·.key == key) = none :=
+    List.find?_eq_none.mpr fun found hmem => by simpa using h found hmem
+  simp [member, hfind]
 
 /-- `null` means that neither the operation nor the document states security. -/
 theorem effectiveSecurity_eq_none_iff (operation document : Option Nat) :

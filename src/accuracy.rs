@@ -34,6 +34,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::core::fingerprint::{path_item_layers, path_item_member};
 use crate::io::pointer::{append_token, route_pointer, schema_pointer};
 
 /// HTTP methods recognized in an OpenAPI path item, in canonical order.
@@ -331,9 +332,8 @@ fn cell(score: &MatchScore, rate: fn(&MatchScore) -> f64) -> String {
 struct Operation<'a> {
     method: &'a str,
     path: &'a str,
-    /// The path item owning this operation (path-item-level parameters apply
-    /// to every operation beneath it).
-    path_item: &'a Value,
+    /// The parameters of the path item, which apply to every operation of it.
+    path_parameters: Option<&'a Value>,
     operation: &'a Value,
 }
 
@@ -361,12 +361,13 @@ fn object(value: &Value) -> BTreeMap<&str, &Value> {
 fn operations(document: &Value) -> Vec<Operation<'_>> {
     let mut found = Vec::new();
     for (path, item) in object(document.get("paths").unwrap_or(&Value::Null)) {
+        let item = path_item_layers(document, item);
         for method in HTTP_METHODS {
-            if let Some(operation) = item.get(method) {
+            if let Some(operation) = path_item_member(&item, method) {
                 found.push(Operation {
                     method,
                     path,
-                    path_item: item,
+                    path_parameters: path_item_member(&item, "parameters"),
                     operation,
                 });
             }
@@ -424,7 +425,7 @@ fn pair_operations<'e, 'a>(
 fn merged_parameters<'a>(operation: &Operation<'a>) -> Vec<&'a Value> {
     let mut by_key: BTreeMap<(String, String), &'a Value> = BTreeMap::new();
     for source in [
-        operation.path_item.get("parameters"),
+        operation.path_parameters,
         operation.operation.get("parameters"),
     ] {
         for parameter in source.and_then(Value::as_array).into_iter().flatten() {
@@ -1401,6 +1402,31 @@ mod tests {
         assert_eq!(result.parameters.matched, 2);
         assert_eq!(result.parameter_types.checked, 2);
         assert_eq!(result.parameter_types.agreed, 1);
+    }
+
+    #[test]
+    fn operations_beside_and_behind_a_path_item_reference_count() {
+        let get = json!({"responses": {"200": {}}});
+        let actual = json!({
+            "paths": {"/runs": {"$ref": "#/components/pathItems/Runs", "get": get}},
+            "components": {"pathItems": {"Runs": {
+                "parameters": [{"name": "trace", "in": "header", "schema": {"type": "string"}}],
+                "post": get,
+            }}},
+        });
+        let item = json!({
+            "parameters": [{"name": "trace", "in": "header", "schema": {"type": "string"}}],
+            "get": get, "post": get,
+        });
+        let result = score(&actual, &json!({"paths": {"/runs": item}}), None);
+        assert_eq!(
+            (result.operations.expected, result.operations.matched),
+            (2, 2)
+        );
+        assert_eq!(
+            (result.parameters.expected, result.parameters.matched),
+            (2, 2)
+        );
     }
 
     #[test]

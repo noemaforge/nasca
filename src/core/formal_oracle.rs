@@ -15,8 +15,8 @@ mod tests {
         acceptance_checklist, closes_cycle, is_backedge, manifest_contains, reference_closure,
     };
     use crate::core::bundle::{
-        Element, Entry, Name, Row, effective_parameters, effective_security, gaps, operation_keys,
-        operation_pointers, orphans, source_map,
+        Element, Entry, Name, Row, effective_parameters, effective_security, gaps, member,
+        operation_keys, operation_pointers, orphans, source_map,
     };
     use crate::core::bundle_trust::{self as trust_core, Body, TrustedKey, Verdict, judge};
     use crate::core::citation::{
@@ -66,7 +66,7 @@ mod tests {
     use crate::core::probe::{
         Field, Mutation, NegativeOutcome, NegativeVerdict, Observation, ObservedPresence, Place,
         PrimType, ProbeOutcome, ProbeState, ProbeVerdict, Rule, Sent, apply_verdict, confirm,
-        emits_task, fuzz, fuzz_pattern, reconcile, reconcile_negative, verdict_of,
+        emits_task, fuzz, fuzz_pattern, reconcile, reconcile_negative, select_route, verdict_of,
     };
     use crate::core::probe_replay::{self as replay_core, Problem, Segment, plan_problems};
     use crate::core::repo_scope::{
@@ -2928,6 +2928,30 @@ mod tests {
                     |value| encode_probe_outcome(*value),
                 ),
 
+                ("Probe", "select_route") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "selectRoute input");
+                        let list = |value: &Value| {
+                            parse_vec(value, "selectRoute input", |value| {
+                                value.as_bool().expect("a truth value")
+                            })
+                        };
+                        let named = get(object, "named", "selectRoute input");
+                        (
+                            (!named.is_null()).then(|| list(named)),
+                            list(get(object, "calls", "selectRoute input")),
+                        )
+                    },
+                    |(named, calls)| {
+                        select_route(named.as_deref(), &calls)
+                            .map(|index| u64::try_from(index).expect("an index"))
+                    },
+                    |value| parse_opt_nat(value, "selectRoute output"),
+                    |value| json!(value),
+                ),
                 ("Probe", "reconcile_negative") => replay(
                     model,
                     rust_name,
@@ -4579,6 +4603,30 @@ mod tests {
                             .collect()
                     },
                 ),
+                ("Bundle", "member") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "member input");
+                        (
+                            parse_vec(
+                                get(object, "layers", "member input"),
+                                "member.layers",
+                                parse_parameters,
+                            ),
+                            expect_u64(get(object, "key", "member input"), "member.key"),
+                        )
+                    },
+                    |(layers, key)| {
+                        member(&layers, |layer| {
+                            let found = layer.iter().find(|(own, _)| *own == key);
+                            found.map(|(_, value)| *value)
+                        })
+                    },
+                    |value| parse_opt_nat(value, "member output"),
+                    |value| json!(value),
+                ),
                 ("Bundle", "effective_security") => replay(
                     model,
                     rust_name,
@@ -4787,7 +4835,7 @@ mod tests {
     #[test]
     fn replays_probe_oracle_vectors() {
         let (functions, cases) = replay_model("Probe", PROBE_JSON);
-        assert_eq!((functions, cases), (8, 6967));
+        assert_eq!((functions, cases), (9, 7339));
     }
 
     #[test]
@@ -4871,7 +4919,7 @@ mod tests {
     #[test]
     fn replays_bundle_oracle_vectors() {
         let (functions, cases) = replay_model("Bundle", BUNDLE_JSON);
-        assert_eq!((functions, cases), (7, 719));
+        assert_eq!((functions, cases), (8, 1755));
     }
 
     #[test]
@@ -4921,13 +4969,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_128_function_entries_and_77581_cases() {
+    fn oracle_files_contain_all_130_function_entries_and_78989_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
-            ("Probe", PROBE_JSON, 8, 6967),
+            ("Probe", PROBE_JSON, 9, 7339),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 10, 713),
@@ -4935,7 +4983,7 @@ mod tests {
             ("ClaimScan", CLAIM_SCAN_JSON, 8, 1233),
             ("Lexical", LEXICAL_JSON, 2, 4090),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
-            ("Bundle", BUNDLE_JSON, 7, 719),
+            ("Bundle", BUNDLE_JSON, 8, 1755),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
             ("ParamKey", PARAM_KEY_JSON, 4, 14921),
             ("Lock", LOCK_JSON, 4, 748),
@@ -4959,7 +5007,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 128);
-        assert_eq!(total_cases, 77581);
+        assert_eq!(total_functions, 130);
+        assert_eq!(total_cases, 78989);
     }
 }

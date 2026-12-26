@@ -370,6 +370,34 @@ pub struct NegativeOutcome {
     pub citation: Option<CitationToken>,
 }
 
+/// The places of `true`.
+fn places(fits: &[bool]) -> impl Iterator<Item = usize> {
+    fits.iter()
+        .enumerate()
+        .filter_map(|(index, fits)| fits.then_some(index))
+}
+
+/// The only route that fits. When several do, the step does not say which one it
+/// calls, and a response must not confirm the wrong one.
+fn only_one(fits: &[bool]) -> Option<usize> {
+    let mut places = places(fits);
+    places.next().filter(|_| places.next().is_none())
+}
+
+/// The stored route that a step confirms. `calls` says of each route whether it
+/// has the step's method and path; `named` says it of the operation that a
+/// negative step names, and decides when it names any.
+///
+/// Mirrors `selectRoute` in `formal/NascaProofs/Probe.lean`.
+#[must_use]
+pub fn select_route(named: Option<&[bool]>, calls: &[bool]) -> Option<usize> {
+    only_one(
+        named
+            .filter(|named| places(named).next().is_some())
+            .unwrap_or(calls),
+    )
+}
+
 /// The effect of a negative step on the element it is about. A pass proves
 /// that input is refused, not that an element is as drafted.
 ///

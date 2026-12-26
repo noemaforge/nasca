@@ -1358,8 +1358,12 @@ fn port_path_item_parameters_join_path_item_evidence_pointers() {
 
 #[test]
 fn port_referenced_path_item_parameters_join_target_evidence_pointers() {
-    for mode in modes() {
-        let spec = json!({
+    // An empty `parameters:` beside the reference is not the one that counts.
+    for (mode, empty) in modes()
+        .into_iter()
+        .flat_map(|mode| [(mode, false), (mode, true)])
+    {
+        let mut spec = json!({
             "openapi": "3.1.0",
             "info": { "title": "T", "version": "1" },
             "paths": { "/items": { "$ref": "#/components/pathItems/Item" } },
@@ -1373,6 +1377,9 @@ fn port_referenced_path_item_parameters_join_target_evidence_pointers() {
                 }
             } } }
         });
+        if empty {
+            spec["paths"]["/items"]["parameters"] = Value::Null;
+        }
         let mut changed = spec.clone();
         changed["components"]["pathItems"]["Item"]["parameters"][0]["schema"]["type"] =
             json!("integer");

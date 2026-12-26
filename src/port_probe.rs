@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::adapters::canonical_route_path;
+use crate::core::fingerprint::check_path_items;
 use crate::core::probe_replay::{
     Agreement, Operation, Problem, Segment, Step, compare, plan_problems, select_operation,
 };
 use crate::fingerprint::{FingerprintDocument, fingerprint};
 use crate::io::probe_runner::{
     BaseUrlPolicy, ElementObservation, ProbeError, ProbePlan, ProbeRunSummary, StepSummary,
-    canonical_step_path,
+    canonical_step_path, canonical_stored_path,
 };
 use crate::io::store::{Store, StoreError, backup_workspace_read_only, unix_now};
 
@@ -189,6 +189,7 @@ pub fn check_plan(plan: &Path, spec: &Path) -> Result<PlanCheck, PortProbeError>
     if !contract.get("paths").is_some_and(Value::is_object) {
         return Err(invalid("the document has no paths object".to_owned()));
     }
+    check_path_items(&contract).map_err(invalid)?;
     Ok(check_plan_against(&plan, &contract))
 }
 
@@ -303,7 +304,7 @@ fn declared_operations(
         .map(|operation| {
             let mut declared = Operation {
                 method: operation.method.clone(),
-                path: segments(&canonical_route_path(&operation.path)),
+                path: segments(&canonical_stored_path(&operation.path)),
                 params: api_keys.to_vec(),
                 statuses: Vec::new(),
                 classes: Vec::new(),
@@ -467,12 +468,16 @@ struct StoredSummary {
     run: ProbeRunSummary,
     /// Absent in runs recorded before issue #142.
     observations: Option<Vec<ElementObservation>>,
+    /// Steps that fitted several stored routes.
+    #[serde(default)]
+    ambiguous_steps: Vec<String>,
 }
 
 struct Side {
     info: ComparedRun,
     steps: Vec<StepSummary>,
     observations: Vec<ElementObservation>,
+    ambiguous_steps: Vec<String>,
     /// `(method, path)` of every verified route.
     operations: Vec<(String, String)>,
 }
@@ -572,6 +577,7 @@ fn load_side(repo: &Path, label: &str) -> Result<Side, PortProbeError> {
         },
         steps: summary.run.steps,
         observations,
+        ambiguous_steps: summary.ambiguous_steps,
         operations,
     })
 }
@@ -641,7 +647,7 @@ impl Side {
             .iter()
             .map(|(method, path)| Operation {
                 method: method.clone(),
-                path: segments(&canonical_route_path(path)),
+                path: segments(&canonical_stored_path(path)),
                 params: Vec::new(),
                 statuses: Vec::new(),
                 classes: Vec::new(),
@@ -654,6 +660,8 @@ impl Side {
             .iter()
             // A refusal of invalid input does not reach the operation's work.
             .filter(|step| step.status.is_some() && step.negative.is_none())
+            // Which operation answered is not known.
+            .filter(|step| !self.ambiguous_steps.contains(&step.name))
             .filter_map(|step| {
                 select_operation(
                     &table,
@@ -913,4 +921,46 @@ fn render_difference(
         side(original),
         side(port)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_ambiguous_step_reaches_no_operation() {
+        let reached = |ambiguous: Value| {
+            let step = json!({
+                "name": "one", "method": "GET", "path_template": "/c/{{v}}", "status": 200,
+                "status_matched": true, "expected_status": [200], "unauthenticated_status": null,
+                "saved_variables": [], "response_json_present": true,
+                "response_content_type": null, "error": null,
+            });
+            let summary: StoredSummary = serde_json::from_value(json!({
+                "base_url": "http://127.0.0.1", "auth_configured": false, "steps": [step],
+                "all_statuses_matched": true, "has_errors": false, "ambiguous_steps": ambiguous,
+            }))
+            .expect("summary");
+            let route = |path: &str| ("GET".to_owned(), path.to_owned());
+            let side = Side {
+                info: ComparedRun {
+                    repo: PathBuf::new(),
+                    run_id: 1,
+                    base_url: String::new(),
+                    finished_at: String::new(),
+                },
+                steps: summary.run.steps,
+                observations: Vec::new(),
+                ambiguous_steps: summary.ambiguous_steps,
+                operations: vec![route("/c/<int:id>"), route("/c/<uuid:u>")],
+            };
+            side.coverage()
+                .into_values()
+                .filter(|reached| *reached)
+                .count()
+        };
+        assert_eq!(reached(json!([])), 1);
+        assert_eq!(reached(json!(["one"])), 0);
+    }
 }

@@ -77,8 +77,8 @@ use crate::io::probe_plan::{
 };
 use crate::io::probe_runner::{
     BaseUrlPolicy, EvidenceUpdate, ExistingEvidence, ProbeError, ProbePlan, ProbeRequeue,
-    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, capturable, reconcile_run,
-    select_route, validate_base_url,
+    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepRoute, StepSummary, capturable,
+    reconcile_run, step_route, validate_base_url,
 };
 use crate::io::sha256::sha256_hex;
 use crate::io::store::{
@@ -2481,6 +2481,11 @@ pub struct ProbeAppResult {
     /// Response bodies kept in the workspace; absent when none were asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_examples: Option<usize>,
+    /// Names of the steps whose path is that of several stored routes, such as
+    /// `/x/{slug}` and `/x/{id:[0-9]+}`. They confirm neither and are part of
+    /// `skipped`; absent without such steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_steps: Vec<String>,
 }
 
 /// Negative steps of a probe run (issue #149).
@@ -4574,8 +4579,13 @@ impl App {
                 .map(|(name, schema)| (name.clone(), schema))
                 .collect();
             let mut targets: Vec<ProbeTarget<'_>> = Vec::new();
+            let mut ambiguous = Vec::new();
             for step in plan.steps() {
-                if let Some(index) = select_route(&routes, step) {
+                let choice = step_route(&routes, step);
+                if choice == StepRoute::Several {
+                    ambiguous.push(step.name.clone());
+                }
+                if let StepRoute::One(index) = choice {
                     let (task_id, route) = &routes[index];
                     targets.push(ProbeTarget {
                         step_name: &step.name,
@@ -4589,6 +4599,10 @@ impl App {
             // `nasca port compare-probes` reads these; requeue tasks keep only
             // one mismatch per target.
             summary_value["observations"] = serde_json::json!(reconciliation.observations);
+            if !ambiguous.is_empty() {
+                // `report`, `explain` and `port compare-probes` must not count these.
+                summary_value["ambiguous_steps"] = serde_json::json!(ambiguous);
+            }
             let summary_json = summary_value.to_string();
             let probe_run = ProbeRun {
                 id: None,
@@ -4634,6 +4648,7 @@ impl App {
                 reconciliation.mismatched,
                 reconciliation.skipped,
                 captured,
+                ambiguous,
             )))
         })?;
         let Some((
@@ -4645,6 +4660,7 @@ impl App {
             mismatched,
             skipped,
             captured,
+            ambiguous,
         )) = outcome
         else {
             return Err(fixture_error.unwrap_or_else(|| {
@@ -4666,6 +4682,7 @@ impl App {
             requeues_enqueued,
             base_url,
             captured_examples: options.capture_examples.then_some(captured),
+            ambiguous_steps: ambiguous,
         })
     }
 
@@ -20158,6 +20175,104 @@ mod probe_tests {
             .expect("row")
             .expect("exists");
         assert_eq!(stored.evidence_json, original_evidence);
+    }
+
+    /// Which routes the steps of a plan confirm when every answer is a 200. A step
+    /// before them saves `id` and is always skipped.
+    fn probed(stored: &[&str], steps: &str) -> (Vec<String>, ProbeAppResult) {
+        let dir = tempdir().expect("tempdir");
+        let server = TestServer::start(|_| (200, r#"{"id":"x"}"#.to_owned()));
+        let mut app = App::init(dir.path()).expect("init");
+        for path in stored {
+            let route =
+                route_fragment_at(Method::Get, path, None, &[("id", SchemaType::String, true)]);
+            let kept = route_kept_records(&route, &["id"]);
+            let draft = DraftFragment::Route(Box::new(route));
+            seed_row(
+                &mut app,
+                verified_row(&format!("route:GET {path}"), &draft, kept),
+            );
+        }
+        write_plan(
+            dir.path(),
+            "nasca.probe.toml",
+            &format!(
+                "version = 2\nbase_url = \"{}\"\n\
+                 [[steps]]\nname = \"seed\"\nmethod = \"GET\"\npath = \"/seed\"\nsave = {{ id = \"$.id\" }}\n{steps}",
+                server.base_url
+            ),
+        );
+        let result = app
+            .probe(Path::new("nasca.probe.toml"), &ProbeOptions::default())
+            .expect("probe");
+        let rows = app
+            .store()
+            .expect("store")
+            .list_verified_fragments()
+            .expect("rows");
+        let confirmed = rows
+            .into_iter()
+            .filter(|row| row.evidence_json.contains("observed:"))
+            .map(|row| row.task_id)
+            .collect();
+        // What `nasca explain` says must agree.
+        let runs = app.store().expect("store").list_probe_runs().expect("runs");
+        for path in stored {
+            let identity = [("GET".to_owned(), (*path).to_owned())];
+            for run in crate::explain::matching_probe_runs(&runs, &identity) {
+                let named = |name| run.steps.contains(name);
+                assert!(!result.ambiguous_steps.iter().any(named), "{path}");
+            }
+        }
+        (confirmed, result)
+    }
+
+    #[test]
+    fn a_step_confirms_a_route_with_a_constraint() {
+        let step = "[[steps]]\nname = \"one\"\nmethod = \"GET\"\npath = \"/x/{{id}}\"\n";
+        let (confirmed, result) = probed(&["/x/{id:[0-9]+}", "/x/me"], step);
+        assert_eq!(confirmed, ["route:GET /x/{id:[0-9]+}"]);
+        assert_eq!((result.skipped, result.ambiguous_steps.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_trailing_slash_counts_only_between_routes() {
+        let step = |path: &str| {
+            format!("[[steps]]\nname = \"one\"\nmethod = \"GET\"\npath = \"{path}\"\n")
+        };
+        let both = ["/x/{id}", "/x/{id}/"];
+        for (stored, path, expected) in [
+            (&both[..], "/x/{{id}}", "route:GET /x/{id}"),
+            (&both[..], "/x/{{id}}?a=/", "route:GET /x/{id}"),
+            (&both[..], "/x/{{id}}/", "route:GET /x/{id}/"),
+            (&both[..1], "/x/{{id}}/", "route:GET /x/{id}"),
+            (&both[1..], "/x/{{id}}", "route:GET /x/{id}/"),
+        ] {
+            let (confirmed, result) = probed(stored, &step(path));
+            assert_eq!(confirmed, [expected], "{path}");
+            assert!(result.ambiguous_steps.is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_step_that_fits_two_routes_confirms_neither() {
+        let stored = ["/x/{slug}", "/x/{id:[0-9]+}"];
+        let step = "[[steps]]\nname = \"one\"\nmethod = \"GET\"\npath = \"/x/{{id}}\"\n";
+        let (confirmed, result) = probed(&stored, step);
+        assert!(confirmed.is_empty(), "{confirmed:?}");
+        assert_eq!(result.skipped, 2);
+        assert_eq!(result.ambiguous_steps, ["one"]);
+
+        // The route of another step, which names it, is not taken instead.
+        let named = format!(
+            "{step}[[steps]]\nname = \"two\"\nmethod = \"GET\"\npath = \"/x/bad\"\nexpect_status = [422]\n\
+             negative = {{ operation = \"/x/{{slug}}\", in = \"path\", field = \"slug\", rule = \"type\" }}\n"
+        );
+        let (confirmed, result) = probed(&stored, &named);
+        assert!(confirmed.is_empty(), "{confirmed:?}");
+        assert_eq!(result.ambiguous_steps, ["one"]);
+        assert_eq!(result.skipped, 2);
+        assert_eq!(result.requeues_enqueued, 1);
     }
 
     #[test]

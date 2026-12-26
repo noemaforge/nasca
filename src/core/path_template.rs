@@ -140,7 +140,8 @@ impl PathTemplate {
 /// rejected by [`is_plausible_regex`], while subtler non-JavaScript regex may
 /// pass it. Parameter names scan Unicode letters/digits (`:café`), but only
 /// `:name` after a non-word character is treated as a parameter, so a literal
-/// colon after a letter or digit (`/time/12:30`) stays literal.
+/// colon after a letter or digit (`/time/12:30`) stays literal, and so does one
+/// directly after a parameter in braces (`/v1/{name}:cancel`).
 #[must_use]
 pub fn normalize_path_template(raw: &str) -> PathTemplate {
     let mut template = PathTemplate {
@@ -148,6 +149,7 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
         ..PathTemplate::default()
     };
     let mut i = 0usize;
+    let mut after_parameter = None;
     while i < raw.len() {
         let rest = &raw[i..];
         let Some(ch) = rest.chars().next() else {
@@ -196,6 +198,7 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
                         }
                     }
                     i = end + 1;
+                    after_parameter = Some(i);
                 } else {
                     template.unsupported.push(PathTemplateIssue {
                         form: rest.to_owned(),
@@ -205,7 +208,8 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
                     break;
                 }
             }
-            ':' if colon_starts_parameter(raw, i) => {
+            // Directly after a parameter it is literal, as in `/v1/{name}:cancel`.
+            ':' if after_parameter != Some(i) && colon_starts_parameter(raw, i) => {
                 let name_start = i + 1;
                 let end = scan_parameter_name(raw, name_start);
                 if end == name_start {
@@ -321,6 +325,7 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
                         template.path.push_str(form);
                     }
                     i = close + 1;
+                    after_parameter = Some(i);
                 }
                 None => {
                     template.unsupported.push(PathTemplateIssue {
@@ -721,6 +726,20 @@ mod tests {
         let word = normalize_path_template("/a:b");
         assert_eq!(word.path, "/a:b");
         assert!(word.parameters.is_empty());
+
+        // A custom method after a parameter is not a second parameter.
+        for raw in [
+            "/v1/{name}:cancel",
+            "/v1/{name:[a-z]+}:cancel",
+            "/v1/<name>:cancel",
+        ] {
+            let method = normalize_path_template(raw);
+            assert_eq!(method.path, "/v1/{name}:cancel", "{raw}");
+            assert_eq!(names(&method), ["name"], "{raw}");
+        }
+
+        let range = normalize_path_template("/range/:from->:to");
+        assert_eq!(range.path, "/range/{from}->{to}");
 
         // Express mixed segments still normalize when the colon follows a
         // separator rather than a word character.

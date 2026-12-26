@@ -20,10 +20,8 @@ use crate::core::bundle::Entry;
 use crate::core::context::{
     Block, Contract, Group, Line, citations, costs, markers, plan, smallest,
 };
-use crate::core::fingerprint::resolve_local_ref;
-use crate::export::{
-    Bundle, ExportError, ExportSource, SourceMapEntry, all_operations, path_item_layers,
-};
+use crate::core::fingerprint::{path_item_layers, resolve_local_ref};
+use crate::export::{Bundle, ExportError, ExportSource, SourceMapEntry, all_operations};
 use crate::io::pointer::{append_token, schema_pointer, unescape_token};
 use crate::io::store::{TaskKind, TaskStatus};
 use crate::signing::printable;

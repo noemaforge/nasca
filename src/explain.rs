@@ -42,7 +42,7 @@ use crate::io::pointer::{
     append_token, emitted_path, flatten_fragment, route_pointer, schema_pointer, stored_spellings,
     unescape_token,
 };
-use crate::io::probe_runner::ProbeRunSummary;
+use crate::io::probe_runner::{ProbeRunSummary, canonical_step_path, canonical_stored_path};
 use crate::io::store::{
     DropRecord, Meta, ProbeRun, Task, TaskKind, VerifiedFragment, timestamp_plus_secs,
 };
@@ -1345,20 +1345,29 @@ pub(crate) fn matching_probe_runs(
         let Some(raw) = run.summary_json.as_deref() else {
             continue;
         };
-        let Ok(summary) = serde_json::from_str::<ProbeRunSummary>(raw) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let ambiguous = value.get("ambiguous_steps").cloned();
+        let Ok(summary) = serde_json::from_value::<ProbeRunSummary>(value) else {
             continue;
         };
         let mut steps = Vec::new();
         for step in &summary.steps {
+            let name = serde_json::Value::from(step.name.as_str());
+            if crate::completeness::is_ambiguous(ambiguous.as_ref(), Some(&name)) {
+                continue;
+            }
             // A refusal of invalid input does not show that the route works.
             if !step.status_matched || step.negative.is_some() {
                 continue;
             }
-            let step_path =
-                crate::core::path_template::normalize_path_template(&step.path_template).path;
+            let template = step.path_template.split('?').next().unwrap_or_default();
+            let step_path = canonical_step_path(template);
             let matched = identities.iter().any(|(method, path)| {
                 method.eq_ignore_ascii_case(&step.method)
-                    && crate::core::path_template::normalize_path_template(path).path == step_path
+                    && canonical_stored_path(path) == step_path
+                    && path.ends_with('/') == template.ends_with('/')
             });
             if matched {
                 steps.push(step.name.clone());
@@ -1648,6 +1657,41 @@ mod tests {
             "/paths/GET ~1a",
             "/paths/GET ~1a/responses"
         ));
+    }
+
+    #[test]
+    fn a_probe_run_is_found_by_the_path_of_its_steps() {
+        let found = |template: &str, ambiguous: serde_json::Value, path: &str| {
+            let step = serde_json::json!({
+                "name": "one", "method": "GET", "path_template": template, "status": 200,
+                "status_matched": true, "expected_status": [200], "unauthenticated_status": null,
+                "saved_variables": [], "response_json_present": true,
+                "response_content_type": null, "error": null,
+            });
+            let summary = serde_json::json!({
+                "base_url": "http://127.0.0.1", "auth_configured": false, "steps": [step],
+                "all_statuses_matched": true, "has_errors": false, "ambiguous_steps": ambiguous,
+            });
+            let run = ProbeRun {
+                id: Some(1),
+                base_url: String::new(),
+                started_at: String::new(),
+                finished_at: None,
+                summary_json: Some(summary.to_string()),
+            };
+            !matching_probe_runs(&[run], &[("GET".to_owned(), path.to_owned())]).is_empty()
+        };
+        let none = serde_json::Value::Null;
+        for path in ["/x/{id}", "/x/:id", "/x/{id:[0-9]+}"] {
+            assert!(found("/x/{{v}}", none.clone(), path), "{path}");
+            assert!(found("/x/{{v}}?a=/", none.clone(), path), "{path}");
+            assert!(!found("/x/{{v}}/", none.clone(), path), "{path}");
+            assert!(!found("/y/{{v}}", none.clone(), path), "{path}");
+            assert!(
+                !found("/x/{{v}}", serde_json::json!(["one"]), path),
+                "{path}"
+            );
+        }
     }
 
     #[test]

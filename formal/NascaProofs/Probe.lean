@@ -42,7 +42,9 @@ Not modelled, so not guaranteed here: HTTP execution, variable capture, JSON
 parsing, `$ref` traversal across shared schemas, response sanitization, the
 contents of the emitted requeue task, and non-JSON routes verified on status
 and `Content-Type` only. Those belong to `src/io/probe_runner.rs` and the
-store; Lean proves only the finite verdict/evidence/requeue decision.
+store; Lean proves only the finite verdict/evidence/requeue decision. For the
+route of a step (`selectRoute`), which stored routes have the step's method and
+path is an argument: comparing the two spellings of a path is not modelled.
 
 ## Negative steps (issue #149)
 
@@ -347,6 +349,90 @@ theorem negative_requeue_iff (place : Place) (expected : List Nat)
         (reconcileNegative place expected status s).verdict ≠ .blocked := by
   simp only [reconcileNegative]
   cases negativeVerdict place expected status <;> simp [negativeFails]
+
+/-! ## Which route a step calls -/
+
+/-- The places of `true`. -/
+def places (fits : List Bool) : List Nat :=
+  (List.range fits.length).filter fun i => fits[i]? == some true
+
+/-- The only route that fits. When several do, as `{id:[0-9]+}` and `{slug:[a-z]+}` in
+the same place, the step does not say which one it calls, and a response must not
+confirm the wrong one. -/
+def onlyOne (fits : List Bool) : Option Nat :=
+  match places fits with
+  | [i] => some i
+  | _ => none
+
+/-- The stored route that a step confirms. `calls` has the routes of the step's method
+whose path, without constraints, is the step's operation path once every placeholder is
+`{}`; literal text must be equal, so `/users/{{id}}` is not `/users/me`. A `?query` and
+empty segments do not count, and a trailing slash only when it tells routes apart. A negative step
+also names its operation as the contract spells it, parameter names included: `named` has
+the routes of its method with that spelling, and it decides when it has any.
+
+How Rust computes both lists is not modelled. The path of a negative step here is that of
+the operation it names, not the one that is sent with the invalid value in it. -/
+def selectRoute (named : Option (List Bool)) (calls : List Bool) : Option Nat :=
+  match named with
+  | none => onlyOne calls
+  | some named => if places named = [] then onlyOne calls else onlyOne named
+
+theorem mem_places (fits : List Bool) (i : Nat) :
+    i ∈ places fits ↔ fits[i]? = some true := by
+  simp only [places, List.mem_filter, List.mem_range, beq_iff_eq, and_iff_right_iff_imp]
+  intro h
+  exact (List.getElem?_eq_some_iff.mp h).1
+
+/-- A route is chosen exactly when it fits and no other one does. -/
+theorem onlyOne_iff (fits : List Bool) (i : Nat) :
+    onlyOne fits = some i ↔
+      fits[i]? = some true ∧ ∀ j, fits[j]? = some true → j = i := by
+  have nodup : (places fits).Nodup := List.nodup_range.filter _
+  have mem := mem_places fits
+  unfold onlyOne
+  revert nodup mem
+  cases places fits with
+  | nil => intro _ mem; simp [← mem]
+  | cons a rest =>
+    cases rest with
+    | nil =>
+      intro _ mem
+      simp only [← mem, List.mem_singleton, Option.some.injEq]
+      constructor
+      · rintro rfl; exact ⟨rfl, fun _ h => h⟩
+      · rintro ⟨h, _⟩; exact h.symm
+    | cons b rest =>
+      intro nodup mem
+      simp only [← mem, reduceCtorEq, false_iff, not_and]
+      intro _ all
+      have ha := all a (by simp)
+      have hb := all b (by simp)
+      simp [ha, hb] at nodup
+
+/-- An ordinary step confirms a route only when no other one has the same template. -/
+theorem selected_route_is_the_only_one (calls : List Bool) (i : Nat) :
+    selectRoute none calls = some i ↔
+      calls[i]? = some true ∧ ∀ j, calls[j]? = some true → j = i :=
+  onlyOne_iff calls i
+
+/-- When a negative step names any stored route, it confirms the only one that it names,
+whatever else its path fits. -/
+theorem named_route_decides (named calls : List Bool) (k i : Nat)
+    (hk : named[k]? = some true) :
+    selectRoute (some named) calls = some i ↔
+      named[i]? = some true ∧ ∀ j, named[j]? = some true → j = i := by
+  have hne : places named ≠ [] := List.ne_nil_of_mem ((mem_places named k).mpr hk)
+  simp only [selectRoute, hne, ite_false]
+  exact onlyOne_iff named i
+
+/-- When it names none, it is treated as an ordinary step. -/
+theorem unnamed_route_is_ordinary (named calls : List Bool)
+    (h : ∀ k : Nat, named[k]? ≠ some true) :
+    selectRoute (some named) calls = selectRoute none calls := by
+  have hnil : places named = [] :=
+    List.eq_nil_iff_forall_not_mem.mpr fun k hk => h k ((mem_places named k).mp hk)
+  simp [selectRoute, hnil]
 
 /-! ## Invalid values -/
 
