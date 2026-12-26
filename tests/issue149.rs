@@ -403,3 +403,137 @@ fn plans_are_checked_when_loaded() {
         assert!(err.contains(reason), "{err}");
     }
 }
+
+const PATHS_APP: &str = r#"from fastapi import FastAPI, Header, Path
+
+app = FastAPI()
+
+
+@app.get("/items/{item_id:int}")
+def item(item_id: int):
+    return {}
+
+
+@app.get("/orders/{order-id}")
+def order(order_id: int = Path(alias="order-id")):
+    return {}
+
+
+@app.get("/users/{user_id:int}")
+def user(user_id: int):
+    return {}
+
+
+@app.get("/users/{name}")
+def named(name: str):
+    return {}
+
+
+@app.get("/files/{file_path:path}")
+def file(file_path: str):
+    return {}
+
+
+@app.get("/agent")
+def agent(agent: str = Header(alias="User-Agent")):
+    return {}
+"#;
+
+/// Routes with path parameters: a converter, a name that is no identifier, two
+/// routes that overlap, and a path that takes any text.
+fn paths_workspace() -> TempDir {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path();
+    fs::write(repo.join("requirements.txt"), "fastapi\n").expect("requirements");
+    fs::write(repo.join("main.py"), PATHS_APP).expect("source");
+    ok(repo, &["init", repo.to_str().expect("utf8")], None);
+    ok(repo, &["discover"], None);
+    let batch = ok(repo, &["next", "--kind", "route", "--batch", "9"], None);
+    let claim = batch["claim_id"].as_str().expect("claim");
+    let cite = |line: usize| {
+        let snippet = PATHS_APP.lines().nth(line - 1).expect("line");
+        json!({"file": "main.py", "start_line": line, "end_line": line, "snippet": snippet})
+    };
+    for (path, line, name, place, schema_type) in [
+        ("/items/{item_id:int}", 6, "item_id", "path", "integer"),
+        ("/orders/{order-id}", 11, "order-id", "path", "integer"),
+        ("/users/{user_id:int}", 16, "user_id", "path", "integer"),
+        ("/users/{name}", 21, "name", "path", "string"),
+        ("/files/{file_path:path}", 26, "file_path", "path", "string"),
+        ("/agent", 31, "User-Agent", "header", "string"),
+    ] {
+        let draft = json!({
+            "kind": "route",
+            "task_id": format!("route:GET {path}"),
+            "method": "GET",
+            "path": path,
+            "transport": "http",
+            "operation_citation": cite(line),
+            "handler_citation": cite(line + 1),
+            "parameters": [{
+                "name": name, "in": place, "required": true, "schema_type": schema_type,
+                "citation": cite(line + 1),
+            }],
+            "responses": {"200": {"description": "Found", "citation": cite(line + 2)}},
+        });
+        let result = ok(repo, &["submit", "-", "--claim-id", claim], Some(&draft));
+        assert_eq!(result["dropped"], 0, "{result}");
+    }
+    dir
+}
+
+#[test]
+fn path_parameters_get_steps_that_a_correct_server_passes() {
+    let dir = paths_workspace();
+    let repo = dir.path();
+    // As FastAPI answers: each path below exists for any text but the first two.
+    let url = serve(|_, target, _| {
+        let last = target.rsplit('/').next().unwrap_or_default();
+        let checked = target.starts_with("/items/") || target.starts_with("/orders/");
+        if checked && last.parse::<u64>().is_err() {
+            422
+        } else {
+            200
+        }
+    });
+    let plan = plan(repo, &url);
+    let result = ok(repo, &["probe"], None);
+    let verdicts = verdicts(&result);
+    assert_eq!(
+        verdicts.keys().collect::<Vec<_>>(),
+        ["type item_id", "type order-id"],
+        "{plan}"
+    );
+    assert_eq!(result["negative"]["passed"], 2, "{result}");
+    assert!(
+        plan.contains("`GET /users/{name}` can answer this path instead"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("# - GET /agent: header \\\"User-Agent\\\""),
+        "{plan}"
+    );
+
+    // A converter is no regular expression in the contract either.
+    ok(repo, &["assemble"], None);
+    let contract = fs::read_to_string(repo.join("openapi.yaml")).expect("contract");
+    assert!(!contract.contains("pattern"), "{contract}");
+}
+
+#[test]
+fn accepted_path_values_are_requeued_on_the_operation() {
+    let dir = paths_workspace();
+    let repo = dir.path();
+    plan(repo, &serve(|_, _, _| 200));
+    let result = ok(repo, &["probe"], None);
+    assert_eq!(result["negative"]["failed"], 2, "{result}");
+    assert_eq!(result["skipped"], 0, "{result}");
+    let tasks = text(
+        repo,
+        &["next", "--kind", "requeue", "--batch", "9", "--json"],
+        None,
+    );
+    for operation in ["GET /items/{item_id:int}", "GET /orders/{order-id}"] {
+        assert!(tasks.contains(&format!("requeue:{operation}")), "{tasks}");
+    }
+}

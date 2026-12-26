@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A converter in a path, such as FastAPI's `{file:path}` or `{id:int}`, no longer
+  becomes a `pattern` in the contract that accepts only the converter's name.
+
 - Completeness rows use the pointers of `openapi.yaml` and `evidence.json`, such as
   `/paths/GET ~1items~1{id}`, also where the source writes `/items/:id` (issue
   #158). The spelling that the workspace stores is in `stored_pointer`. `spec_pointer`

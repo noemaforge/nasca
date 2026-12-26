@@ -36,7 +36,7 @@ pub enum ConstraintKind {
     /// A regular expression (`{id:\d+}`, `:id(\d+)`): may become
     /// `schema.pattern` when it is plausible ECMA-262.
     Regex,
-    /// A framework converter name (`<int:id>`): metadata only, never a regex
+    /// A framework converter name (`<int:id>`, `{id:int}`): metadata only, never a regex
     /// pattern.
     Converter,
 }
@@ -128,7 +128,7 @@ impl PathTemplate {
 /// # Constraint kinds
 ///
 /// `{id:\d+}` and `:id(\d+)` record a [`ConstraintKind::Regex`];
-/// `<int:id>` records a [`ConstraintKind::Converter`]. Consumers that turn a
+/// `<int:id>` and `{id:int}` record a [`ConstraintKind::Converter`]. Consumers that turn a
 /// constraint into a JSON Schema `pattern` must only use regex constraints
 /// (and should check [`is_plausible_regex`] first).
 ///
@@ -183,10 +183,15 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
                         if let Some(constraint) = constraint
                             && !constraint.is_empty()
                         {
+                            let kind = if is_converter_name(&constraint) {
+                                ConstraintKind::Converter
+                            } else {
+                                ConstraintKind::Regex
+                            };
                             template
                                 .constraint_kinds
                                 .entry(name.clone())
-                                .or_insert(ConstraintKind::Regex);
+                                .or_insert(kind);
                             template.constraints.entry(name).or_insert(constraint);
                         }
                     }
@@ -333,6 +338,16 @@ pub fn normalize_path_template(raw: &str) -> PathTemplate {
         }
     }
     template
+}
+
+/// Whether the constraint of `{name:constraint}` is a converter name, as in
+/// Starlette's `{file:path}` and `{id:int}`. As a regular expression a bare
+/// word would accept only itself, so nobody writes one.
+fn is_converter_name(constraint: &str) -> bool {
+    constraint.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && constraint
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 impl PathTemplate {

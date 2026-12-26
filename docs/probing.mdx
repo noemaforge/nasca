@@ -79,12 +79,16 @@ One step breaks one stated rule of one parameter or top-level JSON body field:
 `required`, `type`, `enum`, `minimum`, `maximum`, `minLength`, `maxLength`,
 `minItems` or `pattern`. The values come from the seed (default `0`), which the
 plan records: the same contract and seed give the same plan. Rules for which no
-input could be made, such as a bound with a fraction or a pattern that the
-generator cannot read, are listed in a comment at the end of the plan.
+input could be made, such as a bound with a fraction, a pattern that the
+generator cannot read, or a header that Nasca itself sends, are listed in a comment at the end of the plan.
 
 - A `GET` step is ready to run when the operation has no other required
   parameter that the plan cannot fill in. Otherwise that parameter could be the
   reason for the refusal, so the step is commented out.
+- A step with an invalid path value is also commented out when another
+  discovered route, such as `/items/{slug}` next to `/items/{id}` or a catch-all,
+  can answer that path. Routes that Nasca did not discover are not taken into
+  account.
 - Steps with other methods are always commented out. A server that wrongly
   accepts the input can change data. To run them, make the rest of the request
   valid, uncomment them and set `allow_negative_mutations = true`.
@@ -401,7 +405,10 @@ answer is.
 | 1xx, 3xx, or one of these refusals when `expect_status` names others | `unexpected` | Failure, requeued as `invalidInputUnexpectedStatus`. |
 | Another 4xx, such as 401, 409 or 429 | `blocked` | Neither: the server did not judge the input. |
 
-The requeue names the broken rule in `expected` and points at the parameter or
+A negative step finds its route by the path in the contract, so
+`/items/{id}` is the stored route `/items/{id:[0-9]+}`. When several stored
+routes have that path, the step is counted as `skipped`. The requeue names the
+broken rule in `expected` and points at the parameter or
 the request body. `--check-unauthenticated` does not repeat negative steps.
 
 A refusal can have another reason than the broken rule. A 400 looks the same

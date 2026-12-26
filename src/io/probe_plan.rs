@@ -64,6 +64,7 @@ use crate::core::fragment::{
     ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
     SchemaFragment, SchemaType, SecurityDraft,
 };
+use crate::core::path_template::normalize_path_template;
 use crate::core::probe::Place;
 use crate::io::pointer::is_static_fallback_route;
 use crate::io::probe_negative::{BaseRequest, invalid_requests};
@@ -200,17 +201,83 @@ pub fn generate_probe_plan_with_base_url(
     schemas: &BTreeMap<String, SchemaFragment>,
     base_url: &str,
 ) -> Result<GeneratedProbePlan, ProbeError> {
-    generate_probe_plan_with_seed(routes, schemas, base_url, None)
+    generate_probe_plan_with_negatives(routes, schemas, base_url, None)
+}
+
+/// What negative steps are generated from.
+#[derive(Debug, Clone, Default)]
+pub struct NegativePlan {
+    /// Seed of the invalid values.
+    pub seed: u64,
+    /// Method and path of routes that the server has besides those of the
+    /// contract. A route that takes an invalid path value answers in place of
+    /// the operation, so such a step is not ready to run.
+    pub known_routes: Vec<(String, String)>,
+}
+
+/// Whether a route can answer a request for `sent`, in which `{{variable}}`
+/// stands for any segment. When in doubt, it can.
+fn route_takes(route_path: &str, sent: &str) -> bool {
+    let template = normalize_path_template(route_path);
+    // The parts from the first catch-all on match anything.
+    let open_end = template
+        .unsupported
+        .iter()
+        .filter(|issue| issue.form != "{$}")
+        .filter_map(|issue| template.path.find(&issue.form))
+        .chain(
+            template
+                .constraints
+                .iter()
+                .filter(|(_, constraint)| *constraint == "path")
+                .filter_map(|(name, _)| template.path.find(&format!("{{{name}}}"))),
+        )
+        .min();
+    let present = |segment: &&str| !segment.is_empty();
+    let sent: Vec<&str> = sent.split('/').filter(present).collect();
+    let fixed = open_end.map_or(template.path.as_str(), |end| {
+        let start = template.path[..end].rfind('/').unwrap_or(0);
+        &template.path[..start]
+    });
+    let fixed: Vec<&str> = fixed.split('/').filter(present).collect();
+    let length_fits = if open_end.is_some() {
+        sent.len() >= fixed.len()
+    } else {
+        sent.len() == fixed.len()
+    };
+    length_fits
+        && fixed.iter().zip(&sent).all(|(own, sent)| {
+            own == sent || sent.contains("{{") || (own.contains('{') && *own != "{$}")
+        })
+}
+
+const STANDARD_METHODS: [&str; 9] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
+];
+
+/// The route that can answer the invalid path in place of the operation.
+fn overlapping_route(op: &PendingOp<'_>, sent: &str, known: &[(String, String)]) -> Option<String> {
+    let own = normalize_path_template(&op.route.path).path;
+    known
+        .iter()
+        .find(|(method, path)| {
+            // An unknown method name can stand for all methods.
+            (method == op.route.method.as_str() || !STANDARD_METHODS.contains(&method.as_str()))
+                && normalize_path_template(path).path != own
+                && route_takes(path, sent)
+        })
+        .map(|(method, path)| format!("{method} {path}"))
 }
 
 /// Generate a probe plan, with negative steps when a seed for their invalid
-/// values is given. The same routes and seed give the same document.
-pub fn generate_probe_plan_with_seed(
+/// values is given. The same routes and options give the same document.
+pub fn generate_probe_plan_with_negatives(
     routes: &[RouteFragment],
     schemas: &BTreeMap<String, SchemaFragment>,
     base_url: &str,
-    negative_seed: Option<u64>,
+    negative: Option<&NegativePlan>,
 ) -> Result<GeneratedProbePlan, ProbeError> {
+    let negative_seed = negative.map(|options| options.seed);
     validate_base_url(base_url, BaseUrlPolicy::LOCAL_ONLY)?;
 
     let auth = verified_auth_block(routes)?;
@@ -426,7 +493,14 @@ pub fn generate_probe_plan_with_seed(
     }
 
     let mut uncovered = Vec::new();
-    if let Some(seed) = negative_seed {
+    if let Some(options) = negative {
+        let mut known = options.known_routes.clone();
+        known.extend(
+            routes
+                .iter()
+                .map(|route| (route.method.as_str().to_owned(), route.path.clone())),
+        );
+        known.sort();
         for (idx, op) in ops.iter().enumerate() {
             let (path, json) = (
                 rendered_steps[idx].path.clone(),
@@ -441,8 +515,9 @@ pub fn generate_probe_plan_with_seed(
                     .map(|placeholder| (placeholder.param_name.as_str(), placeholder.segment_index))
                     .collect(),
                 json: json.as_ref(),
+                auth_header: auth.as_ref().map(|auth| auth.header.as_str()),
             };
-            let made = invalid_requests(seed, &base, schemas);
+            let made = invalid_requests(options.seed, &base, schemas);
             let operation = format!("{} {}", op.route.method.as_str(), op.route.path);
             uncovered.extend(
                 made.uncovered
@@ -464,7 +539,15 @@ pub fn generate_probe_plan_with_seed(
                         None => unresolved.push(placeholder.param_name.as_str()),
                     }
                 }
-                let comments = negative_comments(op, &negative, &unresolved);
+                let mut comments = negative_comments(op, &negative, &unresolved);
+                if negative.place == Place::Path
+                    && let Some(other) = overlapping_route(op, &request.path, &known)
+                {
+                    comments.push(format!(
+                        "TODO: `{other}` can answer this path instead. Check that the server \
+                         refuses it before uncommenting."
+                    ));
+                }
                 let name = names.next_name(&format!(
                     "{}-invalid-{}-{}",
                     step_slug(op.route.method, &op.route.path),
@@ -1370,6 +1453,8 @@ fn topological_order(provider_edges: &[Vec<usize>], steps: &[RenderedStep]) -> V
 fn render_step(step: &RenderedStep) -> String {
     let mut lines = Vec::new();
     for comment in &step.comments {
+        // A name from the contract can have a line break.
+        let comment = comment.replace(char::is_control, " ");
         lines.push(format!("# {comment}"));
     }
     let mut body = vec![
@@ -1605,6 +1690,27 @@ mod tests {
 
     fn plan_from(generated: &GeneratedProbePlan) -> ProbePlan {
         ProbePlan::from_toml_str(&generated.toml).expect("generated plan parses")
+    }
+
+    #[test]
+    fn overlapping_routes_are_recognised() {
+        for (route, takes) in [
+            ("/items/{slug}", true),
+            ("/items/:slug", true),
+            ("/items/xabcd", true),
+            ("/items/new", false),
+            ("/items", false),
+            ("/items/{a}/{b}", false),
+            ("/*", true),
+            ("/{*rest}", true),
+            ("/items/{rest...}", true),
+            ("/other/{*rest}", false),
+            ("/{file:path}", true),
+            ("/{$}", false),
+        ] {
+            assert_eq!(super::route_takes(route, "/items/xabcd"), takes, "{route}");
+        }
+        assert!(super::route_takes("/users/me/{x}", "/users/{{id}}/xabcd"));
     }
 
     #[test]

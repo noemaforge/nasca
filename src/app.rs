@@ -71,11 +71,12 @@ use crate::io::pointer::{
     schema_pointer, unescape_token,
 };
 use crate::io::probe_plan::{
-    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, generate_probe_plan_with_seed,
+    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, NegativePlan,
+    generate_probe_plan_with_negatives,
 };
 use crate::io::probe_runner::{
     BaseUrlPolicy, EvidenceUpdate, ExistingEvidence, ProbeError, ProbePlan, ProbeRequeue,
-    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run,
+    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run, select_route,
     validate_base_url,
 };
 use crate::io::sha256::sha256_hex;
@@ -4549,18 +4550,8 @@ impl App {
                 .collect();
             let mut targets: Vec<ProbeTarget<'_>> = Vec::new();
             for step in plan.steps() {
-                if let Some((task_id, route)) = routes.iter().find(|(task_id, route)| {
-                    // Route-only match: never use the step-name shortcut when
-                    // selecting a stored route, or the first route would match
-                    // every step with the same name.
-                    ProbeTarget {
-                        step_name: &step.name,
-                        route_task_id: task_id.as_str(),
-                        route,
-                        schemas: BTreeMap::new(),
-                    }
-                    .matches_route(step.method.as_str(), step.operation_path())
-                }) {
+                if let Some(index) = select_route(&routes, step) {
+                    let (task_id, route) = &routes[index];
                     targets.push(ProbeTarget {
                         step_name: &step.name,
                         route_task_id: task_id.as_str(),
@@ -4692,8 +4683,24 @@ impl App {
             .base_url
             .clone()
             .unwrap_or_else(|| DEFAULT_PROBE_BASE_URL.to_owned());
+        // Discovered routes that the contract leaves out, such as catch-alls,
+        // still answer requests.
+        let negative = match options.negative_seed {
+            Some(seed) => Some(NegativePlan {
+                seed,
+                known_routes: store
+                    .list_tasks(Some(TaskKind::Route), None)?
+                    .into_iter()
+                    .filter_map(|task| {
+                        let (method, path) = task.target_key.split_once(' ')?;
+                        Some((method.to_owned(), path.to_owned()))
+                    })
+                    .collect(),
+            }),
+            None => None,
+        };
         let generated =
-            generate_probe_plan_with_seed(&routes, &schema_map, &base_url, options.negative_seed)
+            generate_probe_plan_with_negatives(&routes, &schema_map, &base_url, negative.as_ref())
                 .map_err(AppError::Probe)?;
         let overwritten = write_probe_plan_atomic(&out_path, &generated.toml, options.force)?;
 

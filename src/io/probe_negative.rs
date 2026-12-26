@@ -18,14 +18,17 @@ use crate::core::path_template::{ConstraintKind, normalize_path_template};
 use crate::core::probe::{Field, Mutation, Place, Rule, Sent, fuzz, fuzz_pattern};
 use crate::io::probe_runner::NegativeSpec;
 
-/// Headers that OpenAPI does not describe as parameters, or that the runner
-/// sets itself.
-const RESERVED_HEADERS: [&str; 5] = [
+/// Headers that OpenAPI does not describe as parameters, or that the runner or
+/// its HTTP client sets, so that a step cannot leave them out.
+const RESERVED_HEADERS: [&str; 8] = [
     "accept",
+    "accept-encoding",
     "authorization",
+    "connection",
     "content-length",
     "content-type",
     "host",
+    "user-agent",
 ];
 
 /// The valid request that an invalid one is made from.
@@ -36,6 +39,8 @@ pub(crate) struct BaseRequest<'a> {
     /// Index of the path segment of each path parameter.
     pub(crate) segments: BTreeMap<&'a str, usize>,
     pub(crate) json: Option<&'a JsonValue>,
+    /// The header that the plan's `[auth]` table adds to each step.
+    pub(crate) auth_header: Option<&'a str>,
 }
 
 /// A request that breaks one rule.
@@ -76,8 +81,8 @@ pub(crate) fn invalid_requests(
                 continue;
             }
         };
-        let reserved = RESERVED_HEADERS.contains(&parameter.name.to_ascii_lowercase().as_str());
-        if place == Place::Header && reserved {
+        if place == Place::Header && !base.can_vary_header(&parameter.name) {
+            out.uncovered.push(format!("header {:?}", parameter.name));
             continue;
         }
         let in_source = || {
@@ -106,14 +111,28 @@ pub(crate) fn invalid_requests(
         );
         index += 1;
     }
-    if base.json.is_some() {
-        for (name, property) in body_properties(route, schemas) {
+    if route.request_body.is_some() {
+        let mut fields = body_properties(route, schemas)
+            .filter(|_| base.json.is_some())
+            .peekable();
+        if fields.peek().is_none() {
+            out.uncovered.push("request body".to_owned());
+        }
+        for (name, property) in fields {
             let field = field(
                 Place::Body,
                 property.schema_type.to_prim_type(),
                 property.required,
                 &property.constraints,
             );
+            if property.schema_ref.is_some() {
+                // The shared schema states the rules, not this property.
+                out.uncovered.push(format!("schema of body field {name:?}"));
+                if property.required {
+                    out.push(base, &field, name, Rule::Required, &Sent::Omitted);
+                }
+                continue;
+            }
             let pattern = property
                 .pattern
                 .as_deref()
@@ -214,15 +233,65 @@ fn stated(constraints: &Constraints, pattern: Option<&str>) -> BTreeSet<&'static
         .collect()
 }
 
+/// Whether the regex engine gives character classes their ECMA-262 meaning. In
+/// this engine a class can contain another class and set operators.
+fn reads_as_ecma(pattern: &str) -> bool {
+    let mut chars = pattern.chars().peekable();
+    let mut in_class = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '[' if in_class => return false,
+            '[' => {
+                in_class = true;
+                chars.next_if_eq(&'^');
+                if chars.peek() == Some(&']') {
+                    return false;
+                }
+            }
+            ']' => in_class = false,
+            '&' | '-' | '~' if in_class && chars.peek() == Some(&ch) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// A text that the pattern does not accept. The candidates are ASCII, so
 /// matching bytes gives `\d` and `\w` their ECMA-262 meaning. A pattern that
 /// the engine cannot read gives nothing.
 fn pattern_mutation(seed: u64, index: u64, pattern: &str) -> Option<Mutation> {
+    if !reads_as_ecma(pattern) {
+        return None;
+    }
     let regex = RegexBuilder::new(pattern).unicode(false).build().ok()?;
     fuzz_pattern(seed, index, |text| regex.is_match(text.as_bytes()))
 }
 
 impl InvalidRequests {
+    /// Add the request that breaks `rule`, unless it cannot be written.
+    fn push(
+        &mut self,
+        base: &BaseRequest<'_>,
+        field: &Field,
+        name: &str,
+        rule: Rule,
+        sent: &Sent,
+    ) -> bool {
+        let negative = NegativeSpec {
+            operation: base.route.path.clone(),
+            place: field.place,
+            field: name.to_owned(),
+            rule,
+        };
+        let request = base.with(negative, sent);
+        let made = request.is_some();
+        self.requests.extend(request);
+        made
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
@@ -239,15 +308,8 @@ impl InvalidRequests {
             .into_iter()
             .chain(pattern.and_then(|pattern| pattern_mutation(seed, index, pattern)));
         for mutation in mutations {
-            let negative = NegativeSpec {
-                operation: base.route.path.clone(),
-                place: field.place,
-                field: name.to_owned(),
-                rule: mutation.rule,
-            };
-            if let Some(request) = base.with(negative, &mutation.sent) {
+            if self.push(base, field, name, mutation.rule, &mutation.sent) {
                 missing.remove(mutation.rule.as_str());
-                self.requests.push(request);
             }
         }
         self.uncovered
@@ -270,6 +332,20 @@ fn wire(sent: &Sent) -> Option<String> {
 }
 
 impl BaseRequest<'_> {
+    /// Whether a step decides what this header has.
+    fn can_vary_header(&self, name: &str) -> bool {
+        let is_token = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
+        is_token
+            && !RESERVED_HEADERS
+                .iter()
+                .copied()
+                .chain(self.auth_header)
+                .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    }
+
     /// This request with one field replaced or left out; none when the value
     /// cannot be written.
     fn with(&self, negative: NegativeSpec, sent: &Sent) -> Option<InvalidRequest> {
@@ -318,5 +394,25 @@ impl BaseRequest<'_> {
             headers,
             json,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reads_as_ecma;
+
+    #[test]
+    fn patterns_with_another_meaning_here_are_skipped() {
+        for same in [
+            r"^[a-z0-9_-]+$",
+            r"^[^\]\[]+$",
+            r"\d{2}--&&",
+            r"^(?:[0-9]+)$",
+        ] {
+            assert!(reads_as_ecma(same), "{same}");
+        }
+        for other in ["^[a-z&&~]+$", "[a--b]", "[[a-z]", "[]a]", "[^]]"] {
+            assert!(!reads_as_ecma(other), "{other}");
+        }
     }
 }

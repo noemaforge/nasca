@@ -53,6 +53,7 @@ use crate::core::fragment::{
     Citation, ParameterLocation, PropertyDraft, ResponseDraft, RouteFragment, SchemaFragment,
     SchemaType,
 };
+use crate::core::path_template::normalize_path_template;
 use crate::core::probe::{
     NegativeVerdict, Observation, ObservedPresence, Place, PrimType, ProbeState, ProbeVerdict,
     Rule, confirm, negative_allowed, negative_verdict, reconcile_negative, verdict_of,
@@ -2008,13 +2009,16 @@ fn validate_negative(raw: &RawStep, negative: &NegativeSpec) -> Result<(), Strin
     if !negative.operation.starts_with('/') {
         return Err("negative.operation must start with '/'".to_owned());
     }
-    let operation = crate::adapters::canonical_route_path(&negative.operation);
+    let operation = normalize_path_template(&negative.operation).path;
     let path = canonical_step_path(&raw.path);
-    let (operation_segments, segments) = (operation.split('/'), path.split('/'));
-    if operation_segments.clone().count() != segments.clone().count()
-        || !operation_segments
-            .zip(segments)
-            .all(|(expected, sent)| expected == sent || (expected == "{}" && !sent.is_empty()))
+    let present = |segment: &&str| !segment.is_empty();
+    let operation_segments: Vec<&str> = operation.split('/').filter(present).collect();
+    let segments: Vec<&str> = path.split('/').filter(present).collect();
+    let fits = |(expected, sent): (&&str, &&str)| {
+        expected == sent || (expected.starts_with('{') && expected.ends_with('}'))
+    };
+    if operation_segments.len() != segments.len()
+        || !operation_segments.iter().zip(&segments).all(fits)
     {
         return Err(format!(
             "path {:?} does not call negative.operation {:?}",
@@ -2431,6 +2435,42 @@ impl ProbeTarget<'_> {
             return true;
         }
         self.matches_route(step.method.as_str(), step.operation_path())
+    }
+}
+
+/// The index of the stored route that a step calls.
+///
+/// An ordinary step takes the first route that [`ProbeTarget::matches_route`]
+/// accepts. A negative step names its operation as the contract does, so it
+/// finds a route by its contract spelling (`{id}` for a stored `{id:[0-9]+}`),
+/// and none when several routes have the same one.
+pub(crate) fn select_route(routes: &[(String, RouteFragment)], step: &Step) -> Option<usize> {
+    let first = || {
+        routes.iter().position(|(task_id, route)| {
+            // Never use the step-name shortcut here, or the first route would
+            // match every step.
+            ProbeTarget {
+                step_name: &step.name,
+                route_task_id: task_id,
+                route,
+                schemas: BTreeMap::new(),
+            }
+            .matches_route(step.method.as_str(), step.operation_path())
+        })
+    };
+    let Some(negative) = &step.negative else {
+        return first();
+    };
+    let operation = normalize_path_template(&negative.operation).path;
+    let mut named = (0..routes.len()).filter(|index| {
+        let route = &routes[*index].1;
+        route.method.as_str() == step.method.as_str()
+            && normalize_path_template(&route.path).path == operation
+    });
+    match (named.next(), named.next()) {
+        (None, _) => first(),
+        (found, None) => found,
+        _ => None,
     }
 }
 
