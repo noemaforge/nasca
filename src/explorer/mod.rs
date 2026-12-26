@@ -963,6 +963,7 @@ mod tests {
             response_json_present: true,
             response_content_type: Some("application/json".to_owned()),
             error: None,
+            negative: None,
         }
     }
 

@@ -69,6 +69,36 @@ nasca probe --plan-from-spec --force         # overwrite an existing plan
 nasca probe --plan-from-spec --out plans/probe.toml
 ```
 
+### Negative steps
+
+`nasca probe --plan-from-spec --negative [--seed N]` (MCP: `negative`, `seed`)
+also writes steps that send input which breaks the contract, and expect the
+server to refuse it. Without `--negative` the plan is the same as before.
+
+One step breaks one stated rule of one parameter or top-level JSON body field:
+`required`, `type`, `enum`, `minimum`, `maximum`, `minLength`, `maxLength`,
+`minItems` or `pattern`. The values come from the seed (default `0`), which the
+plan records: the same contract and seed give the same plan. Rules for which no
+input could be made, such as a bound with a fraction, a pattern that the
+generator cannot read, or a header that Nasca itself sends, are listed in a comment at the end of the plan.
+
+- A `GET` step is ready to run when the operation has no other required
+  parameter that the plan cannot fill in. Otherwise that parameter could be the
+  reason for the refusal, so the step is commented out.
+- A step with an invalid path value is also commented out when another
+  discovered route, such as `/items/{slug}` next to `/items/{id}` or a catch-all,
+  can answer that path. When it is not clear which paths a route takes, Nasca
+  assumes that it takes this one. A route whose path the source computes can take
+  any path, so it makes all these steps for its method inactive. Routes that Nasca did not discover are not
+  taken into account.
+- Steps with other methods are always commented out. A server that wrongly
+  accepts the input can change data. To run them, make the rest of the request
+  valid, uncomment them and set `allow_negative_mutations = true`.
+
+```bash
+nasca probe --plan-from-spec --negative --seed 7
+```
+
 ## Probe plan TOML schema
 
 The plan parser (`src/io/probe_runner.rs`) rejects unknown fields at every
@@ -79,6 +109,9 @@ Top-level fields:
 | Field | Required | Meaning |
 |---|---|---|
 | `base_url` | yes | Absolute `http` or `https` origin (empty path or `/` only); validated against the localhost policy. |
+| `version` | no | Plan format, `1` (default) or `2`. The fields for negative steps need `2`. |
+| `seed` | no | Seed that the invalid values were generated from. Recorded only; it does not change what is sent. |
+| `allow_negative_mutations` | no | Allow negative steps with methods other than `GET`; defaults to `false`. |
 | `[auth]` | no | Optional header table with both `header` and `value`. `value` must be a template referencing at least one `${ENV_VAR}`. |
 | `[[steps]]` | yes | At least one ordered step table. |
 
@@ -92,7 +125,8 @@ Step fields:
 | `headers` | no | Map of extra request headers (valid HTTP token names, values with no control characters); values may contain `{{var}}` placeholders. |
 | `json` | no | JSON request body value; string values may contain `{{var}}` placeholders (object keys may not contain placeholder braces). Mutually exclusive with `body`. |
 | `body` | no | Raw UTF-8 request body string; may contain `{{var}}` placeholders. Mutually exclusive with `json`. |
-| `expect_status` | no | Non-empty array of status codes in `100..=599`; defaults to `[200]`. |
+| `expect_status` | no | Non-empty array of status codes in `100..=599`; defaults to `[200]`. On a negative step only 4xx codes are allowed, and the default is any 4xx that judges the input. |
+| `negative` | no | Marks a step that sends invalid input: `{ operation = "/items/{id}", in = "path", field = "id", rule = "type" }`. `operation` is the path in the contract, `in` is `path`, `query`, `header` or `body`. Such a step must not have `save`. |
 | `save` | no | Map of variable name (identifier `[A-Za-z_][A-Za-z0-9_]*`) to JSON path (`$.field`, dotted fields, optional `[index]` segments). Captured from the response JSON. |
 
 A full annotated plan using headers, JSON and raw bodies, status expectations,
@@ -359,6 +393,30 @@ tags, so a JSON integer observed against a drafted `number` is `typeMismatch`
   `undocumentedField` (`element_kind: "statusCode"`); no phantom status update
   is emitted.
 
+#### Negative steps
+
+A negative step passes only when the server refuses the input. It never upgrades
+evidence and never counts as a check that the operation works, whatever the
+answer is.
+
+| Answer | Verdict | Result |
+|---|---|---|
+| 400, 413, 414, 422, 431, a 404 for a path parameter, or a 4xx in `expect_status` | `rejected` | Pass. |
+| 2xx | `accepted` | Failure, requeued as `invalidInputAccepted`. |
+| 5xx | `server_error` | Failure, requeued as `invalidInputServerError`. |
+| 1xx, 3xx, or one of these refusals when `expect_status` names others | `unexpected` | Failure, requeued as `invalidInputUnexpectedStatus`. |
+| Another 4xx, such as 401, 409 or 429 | `blocked` | Neither: the server did not judge the input. |
+
+A negative step finds its route by the path in the contract, so
+`/items/{id}` is the stored route `/items/{id:[0-9]+}`. When several stored
+routes have that path, the step is counted as `skipped`. The requeue names the
+broken rule in `expected` and points at the parameter or
+the request body. `--check-unauthenticated` does not repeat negative steps.
+
+A refusal can have another reason than the broken rule. A 400 looks the same
+whatever caused it, and a server that looks up an invalid ID without checking it
+also answers 404. A redirect to a login page is reported as `unexpected`.
+
 #### Mixed verdicts on one response
 
 Verdicts are per element, not per response, so one probed response can both
@@ -574,7 +632,7 @@ errors) with the shared structured error envelope.
 ## Safety rules
 
 Live probing sends real HTTP requests. Treat it as an explicit, controlled
-activity:
+activity. The localhost lock is the same for ordinary and negative steps:
 
 - **Localhost by default; never production.** Keep `base_url` on
   `127.0.0.1`, `localhost`, or `[::1]`. Remote probing requires both

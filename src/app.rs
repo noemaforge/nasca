@@ -52,6 +52,7 @@ use crate::core::fragment::{
 use crate::core::path_template::{
     ConstraintKind, PathTemplate, is_plausible_regex, normalize_path_template,
 };
+use crate::core::probe::NegativeVerdict;
 use crate::explain::{ExplainInputs, ExplainQuery, Explanation};
 use crate::explorer::ExplorerData;
 use crate::io::citation_reader::{
@@ -70,11 +71,12 @@ use crate::io::pointer::{
     schema_pointer, unescape_token,
 };
 use crate::io::probe_plan::{
-    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, generate_probe_plan_with_base_url,
+    DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, KnownRoute, NegativePlan,
+    generate_probe_plan_with_negatives,
 };
 use crate::io::probe_runner::{
     BaseUrlPolicy, EvidenceUpdate, ExistingEvidence, ProbeError, ProbePlan, ProbeRequeue,
-    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run,
+    ProbeRunError, ProbeRunner, ProbeTarget, RunOptions, StepSummary, reconcile_run, select_route,
     validate_base_url,
 };
 use crate::io::sha256::sha256_hex;
@@ -2461,6 +2463,43 @@ pub struct ProbeAppResult {
     pub requeues_enqueued: usize,
     /// Validated probe plan `base_url`.
     pub base_url: String,
+    /// Negative steps by what their answers show; absent without such steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative: Option<NegativeCounts>,
+}
+
+/// Negative steps of a probe run (issue #149).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NegativeCounts {
+    /// The server refused the invalid input.
+    pub passed: usize,
+    /// The server accepted it, failed on it, or did neither.
+    pub failed: usize,
+    /// Refused before the input was judged, such as a 401. Shows nothing.
+    pub blocked: usize,
+    /// No answer.
+    pub unanswered: usize,
+}
+
+impl NegativeCounts {
+    fn of(steps: &[StepSummary]) -> Option<Self> {
+        let mut counts = Self::default();
+        let mut any = false;
+        for negative in steps.iter().filter_map(|step| step.negative.as_ref()) {
+            any = true;
+            *match negative.verdict {
+                None => &mut counts.unanswered,
+                Some(NegativeVerdict::Rejected) => &mut counts.passed,
+                Some(NegativeVerdict::Blocked) => &mut counts.blocked,
+                Some(
+                    NegativeVerdict::Accepted
+                    | NegativeVerdict::ServerError
+                    | NegativeVerdict::Unexpected,
+                ) => &mut counts.failed,
+            } += 1;
+        }
+        any.then_some(counts)
+    }
 }
 
 /// Options for [`App::probe_plan_from_spec`].
@@ -2474,6 +2513,8 @@ pub struct ProbePlanOptions {
     /// Optional base_url override (defaults to `http://127.0.0.1:8080`);
     /// validated against the localhost-only safety lock.
     pub base_url: Option<String>,
+    /// Add negative steps, with invalid values generated from this seed.
+    pub negative_seed: Option<u64>,
 }
 
 impl ProbePlanOptions {
@@ -2505,6 +2546,14 @@ pub struct ProbePlanResult {
     pub auth_configured: bool,
     /// Whether an existing output file was overwritten.
     pub overwritten: bool,
+    /// Negative steps among [`Self::steps`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub negative_steps: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Result status of [`App::check`].
@@ -4501,18 +4550,8 @@ impl App {
                 .collect();
             let mut targets: Vec<ProbeTarget<'_>> = Vec::new();
             for step in plan.steps() {
-                if let Some((task_id, route)) = routes.iter().find(|(task_id, route)| {
-                    // Route-only match: never use the step-name shortcut when
-                    // selecting a stored route, or the first route would match
-                    // every step with the same name.
-                    ProbeTarget {
-                        step_name: &step.name,
-                        route_task_id: task_id.as_str(),
-                        route,
-                        schemas: BTreeMap::new(),
-                    }
-                    .matches_route(step.method.as_str(), &step.path)
-                }) {
+                if let Some(index) = select_route(&routes, step) {
+                    let (task_id, route) = &routes[index];
                     targets.push(ProbeTarget {
                         step_name: &step.name,
                         route_task_id: task_id.as_str(),
@@ -4570,6 +4609,7 @@ impl App {
         };
 
         Ok(ProbeAppResult {
+            negative: NegativeCounts::of(&summary.steps),
             probe_run_id,
             steps: summary.steps,
             confirmed,
@@ -4643,8 +4683,34 @@ impl App {
             .base_url
             .clone()
             .unwrap_or_else(|| DEFAULT_PROBE_BASE_URL.to_owned());
-        let generated = generate_probe_plan_with_base_url(&routes, &schema_map, &base_url)
-            .map_err(AppError::Probe)?;
+        // Discovered routes that the contract leaves out, such as catch-alls,
+        // still answer requests.
+        let negative = match options.negative_seed {
+            Some(seed) => Some(NegativePlan {
+                seed,
+                known_routes: store
+                    .list_tasks(None, None)?
+                    .into_iter()
+                    .filter(|task| {
+                        task_excluded_reason(task).as_deref() != Some(REASON_REMOVED_SINCE)
+                    })
+                    .filter_map(|task| {
+                        let excluded = task.id.starts_with("exclude:");
+                        let (method, path) = task.target_key.split_once(' ')?;
+                        let is_route = task.kind == TaskKind::Route || excluded;
+                        (is_route && path.starts_with('/')).then(|| KnownRoute {
+                            method: method.to_owned(),
+                            path: path.to_owned(),
+                            excluded,
+                        })
+                    })
+                    .collect(),
+            }),
+            None => None,
+        };
+        let generated =
+            generate_probe_plan_with_negatives(&routes, &schema_map, &base_url, negative.as_ref())
+                .map_err(AppError::Probe)?;
         let overwritten = write_probe_plan_atomic(&out_path, &generated.toml, options.force)?;
 
         Ok(ProbePlanResult {
@@ -4656,6 +4722,7 @@ impl App {
             commented_steps: generated.commented_steps,
             auth_configured: generated.auth_configured,
             overwritten,
+            negative_steps: generated.negative_steps,
         })
     }
 
@@ -19047,6 +19114,7 @@ async fn static_fallback() -> Response { Response::default() }
                 out: Some(PathBuf::from("plans/generated.probe.toml")),
                 force: false,
                 base_url: None,
+                negative_seed: None,
             })
             .expect("nested output path");
         assert_eq!(custom.path, repo.join("plans/generated.probe.toml"));
@@ -19064,6 +19132,7 @@ async fn static_fallback() -> Response { Response::default() }
                 out: Some(PathBuf::from("plan-dir")),
                 force: true,
                 base_url: None,
+                negative_seed: None,
             })
             .expect_err("directory output path");
         assert!(matches!(dir_err, AppError::Io(_)), "{dir_err:?}");

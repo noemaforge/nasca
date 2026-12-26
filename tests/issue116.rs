@@ -197,6 +197,7 @@ fn seeded_workspace() -> (tempfile::TempDir, PathBuf) {
                     response_json_present: true,
                     response_content_type: Some("application/json".to_owned()),
                     error: None,
+                    negative: None,
                 }],
                 all_statuses_matched: true,
                 has_errors: false,

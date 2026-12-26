@@ -100,8 +100,10 @@ use crate::completeness::CompletenessSummary;
 use crate::core::discovery::Transport;
 use crate::core::evidence::ElementKind;
 use crate::core::fragment::Citation;
+use crate::core::probe::NegativeVerdict;
 use crate::doctor::{DoctorOptions, DoctorReport};
 use crate::explain::{ExplainQuery, Explanation};
+use crate::io::probe_runner::NegativeSummary;
 use crate::io::probe_runner::{BaseUrlPolicy, RunOptions};
 use crate::io::store::{
     DEFAULT_LEASE_TTL_SECS, MAX_LEASE_TTL_SECS, MIN_LEASE_TTL_SECS, StoreError, TaskKind,
@@ -1253,6 +1255,21 @@ pub struct ProbeArgs {
     /// Overwrite an existing probe plan file with --plan-from-spec.
     #[arg(long = "force", requires = "plan_from_spec")]
     pub force: bool,
+
+    /// With --plan-from-spec, also write steps that send invalid input and
+    /// expect the server to refuse it.
+    #[arg(long = "negative", requires = "plan_from_spec")]
+    pub negative: bool,
+
+    /// Seed for the invalid values of --negative (default: 0). The same
+    /// contract and seed give the same plan.
+    #[arg(
+        long = "seed",
+        value_name = "N",
+        requires = "negative",
+        value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64)
+    )]
+    pub seed: Option<u64>,
 }
 
 /// Arguments for `nasca completions <SHELL>`.
@@ -2157,6 +2174,7 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     out: args.out,
                     force: args.force,
                     base_url: None,
+                    negative_seed: args.negative.then(|| args.seed.unwrap_or(0)),
                 };
                 let result = run_probe_plan_from_spec(&repo, &options)?;
                 if json {
@@ -3691,6 +3709,9 @@ fn print_probe_plan_human(result: &ProbePlanResult) -> Result<(), CliError> {
         result.commented_steps,
         if result.auth_configured { "yes" } else { "no" },
     );
+    if result.negative_steps > 0 {
+        out.push_str(&format!("negative steps: {}\n", result.negative_steps));
+    }
     if result.overwritten {
         out.push_str("overwritten: yes\n");
     }
@@ -3710,10 +3731,10 @@ fn print_probe_human(result: &ProbeAppResult) -> Result<(), CliError> {
             (Some(status), None) => format!("status {status}"),
             (None, None) => "no response".to_owned(),
         };
-        let matched = if step.status_matched {
-            "matched"
-        } else {
-            "unmatched"
+        let matched = match &step.negative {
+            Some(negative) => negative_result(negative),
+            None if step.status_matched => "matched".to_owned(),
+            None => "unmatched".to_owned(),
         };
         out.push_str(&format!(
             "  - {}: {} {} -> {} ({matched})\n",
@@ -3729,7 +3750,32 @@ fn print_probe_human(result: &ProbeAppResult) -> Result<(), CliError> {
         result.updates_skipped,
         result.requeues_enqueued,
     ));
+    if let Some(counts) = &result.negative {
+        out.push_str(&format!(
+            "negative steps: passed={} failed={} blocked={} unanswered={}\n",
+            counts.passed, counts.failed, counts.blocked, counts.unanswered
+        ));
+    }
     write_stdout(&out)
+}
+
+/// What a negative step showed, with the broken rule.
+fn negative_result(negative: &NegativeSummary) -> String {
+    let spec = &negative.spec;
+    match negative.verdict {
+        Some(NegativeVerdict::Rejected) => format!("refused, breaks {spec}"),
+        Some(NegativeVerdict::Accepted) => format!("FAILED: accepted input that breaks {spec}"),
+        Some(NegativeVerdict::ServerError) => {
+            format!("FAILED: server error on input that breaks {spec}")
+        }
+        Some(NegativeVerdict::Unexpected) => {
+            format!("FAILED: not an expected refusal of input that breaks {spec}")
+        }
+        Some(NegativeVerdict::Blocked) => {
+            format!("blocked before the input was judged, breaks {spec}")
+        }
+        None => format!("unanswered, breaks {spec}"),
+    }
 }
 
 fn format_breakdown(breakdown: &std::collections::BTreeMap<String, usize>) -> String {

@@ -50,10 +50,13 @@ use std::path::{Path, PathBuf};
 use crate::core::discovery::Transport;
 use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{
-    Citation, PropertyDraft, ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
+    Citation, ParameterLocation, PropertyDraft, ResponseDraft, RouteFragment, SchemaFragment,
+    SchemaType,
 };
+use crate::core::path_template::normalize_path_template;
 use crate::core::probe::{
-    Observation, ObservedPresence, PrimType, ProbeVerdict, confirm, verdict_of,
+    NegativeVerdict, Observation, ObservedPresence, Place, PrimType, ProbeState, ProbeVerdict,
+    Rule, confirm, negative_allowed, negative_verdict, reconcile_negative, verdict_of,
 };
 use crate::io::pointer::{append_token, route_fragment_pointer, schema_pointer};
 use serde::{Deserialize, Serialize};
@@ -501,10 +504,51 @@ pub struct Step {
     /// JSON request body when `json` was supplied; string values support
     /// `{{var}}`.
     pub json: Option<serde_json::Value>,
-    /// Accepted HTTP status codes; defaults to `[200]`.
+    /// Accepted HTTP status codes; defaults to `[200]`. Empty on a negative
+    /// step means any 4xx.
     pub expect_status: Vec<u16>,
     /// Variables to capture from the response, keyed by variable name.
     pub save: BTreeMap<String, SaveSpec>,
+    /// Set when the step sends invalid input and expects a refusal.
+    pub negative: Option<NegativeSpec>,
+}
+
+impl Step {
+    /// The path that names the operation this step calls. A negative step can
+    /// have an invalid value where the operation has a parameter.
+    #[must_use]
+    pub fn operation_path(&self) -> &str {
+        self.negative
+            .as_ref()
+            .map_or(&self.path, |negative| &negative.operation)
+    }
+}
+
+/// Which rule of the contract a negative step breaks (issue #149).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NegativeSpec {
+    /// Path of the operation as the contract spells it.
+    pub operation: String,
+    /// Where the invalid input is.
+    #[serde(rename = "in")]
+    pub place: Place,
+    /// Name of the parameter or of the body field.
+    pub field: String,
+    /// The broken rule.
+    pub rule: Rule,
+}
+
+impl fmt::Display for NegativeSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let place = match self.place {
+            Place::Path => "path parameter",
+            Place::Query => "query parameter",
+            Place::Header => "header",
+            Place::Body => "body field",
+        };
+        write!(f, "{} of {place} {:?}", self.rule.as_str(), self.field)
+    }
 }
 
 /// A fully parsed and validated `nasca.probe.toml` plan.
@@ -522,6 +566,8 @@ pub struct ProbePlan {
     auth: Option<AuthConfig>,
     steps: Vec<Step>,
     policy: BaseUrlPolicy,
+    seed: Option<u64>,
+    allow_negative_mutations: bool,
 }
 
 impl ProbePlan {
@@ -556,6 +602,30 @@ impl ProbePlan {
             auth,
             steps,
             policy,
+            seed: None,
+            allow_negative_mutations: false,
+        })
+    }
+
+    /// Let negative steps use methods other than `GET`. Without this,
+    /// [`run_plan`] refuses a plan that has such a step.
+    #[must_use]
+    pub const fn with_negative_mutations(mut self, allow: bool) -> Self {
+        self.allow_negative_mutations = allow;
+        self
+    }
+
+    /// The seed that the invalid values were generated from, when recorded.
+    #[must_use]
+    pub const fn seed(&self) -> Option<u64> {
+        self.seed
+    }
+
+    /// The first negative step that needs an opt-in which the plan lacks.
+    fn refused_mutation(&self) -> Option<&Step> {
+        self.steps.iter().find(|step| {
+            step.negative.is_some()
+                && !negative_allowed(step.method == Method::Get, self.allow_negative_mutations)
         })
     }
 
@@ -636,8 +706,56 @@ impl ProbePlan {
     }
 
     fn from_raw(raw: RawProbePlan, policy: BaseUrlPolicy) -> Result<Self, ProbeError> {
+        let (seed, allow) = (raw.seed, raw.allow_negative_mutations.unwrap_or(false));
         let (base_url, auth, steps) = validate_plan_parts(raw, policy, true)?;
-        Self::new(base_url, auth, steps, policy)
+        let plan = Self::new(base_url, auth, steps, policy)?;
+        let plan = Self { seed, ..plan }.with_negative_mutations(allow);
+        match plan.refused_mutation() {
+            Some(step) => Err(ProbeError::InvalidPlan {
+                message: refused_mutation_message(step),
+            }),
+            None => Ok(plan),
+        }
+    }
+}
+
+fn refused_mutation_message(step: &Step) -> String {
+    format!(
+        "negative step {:?} sends invalid input with {}, which can change data when the server \
+         accepts it; set `allow_negative_mutations = true` in the plan to allow this",
+        step.name,
+        step.method.as_str()
+    )
+}
+
+/// Refuse an unknown plan version, and negative steps in a plan that does not
+/// say it is version 2. A plan without a version is version 1.
+fn validate_plan_version(raw: &RawProbePlan) -> Result<(), ProbeError> {
+    let version = raw.version.unwrap_or(1);
+    if !(1..=PROBE_PLAN_VERSION).contains(&version) {
+        return Err(ProbeError::InvalidPlan {
+            message: format!(
+                "unsupported plan version {version}; this Nasca reads versions 1 to \
+                 {PROBE_PLAN_VERSION}"
+            ),
+        });
+    }
+    let newer = [
+        ("seed", raw.seed.is_some()),
+        (
+            "allow_negative_mutations",
+            raw.allow_negative_mutations.is_some(),
+        ),
+        (
+            "negative",
+            raw.steps.iter().any(|step| step.negative.is_some()),
+        ),
+    ];
+    match newer.iter().find(|(_, used)| *used) {
+        Some((name, _)) if version < 2 => Err(ProbeError::InvalidPlan {
+            message: format!("`{name}` needs `version = 2` at the top of the plan"),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -648,6 +766,7 @@ fn validate_plan_parts(
     policy: BaseUrlPolicy,
     require_steps: bool,
 ) -> Result<(String, Option<AuthConfig>, Vec<Step>), ProbeError> {
+    validate_plan_version(&raw)?;
     validate_base_url(&raw.base_url, policy)?;
     let auth = raw.auth.map(validate_auth).transpose()?;
 
@@ -686,6 +805,9 @@ fn validate_plan_parts(
 
 /// Default timeout for one HTTP exchange (connect, response headers, and body).
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The newest plan version. Version 2 adds negative steps (issue #149).
+pub const PROBE_PLAN_VERSION: u32 = 2;
 
 /// Default probe-plan filename used by `nasca probe` and `nasca doctor`.
 pub const DEFAULT_PROBE_PLAN_FILE: &str = "nasca.probe.toml";
@@ -981,6 +1103,17 @@ pub struct StepOutcome {
     pub response_content_type: Option<String>,
     /// Structured error for this step, if any.
     pub error: Option<ProbeRunError>,
+    /// The broken rule, on a negative step.
+    pub negative: Option<NegativeSpec>,
+}
+
+/// A negative step in a run summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NegativeSummary {
+    /// The broken rule.
+    pub spec: NegativeSpec,
+    /// What the answer shows; none when the server did not answer.
+    pub verdict: Option<NegativeVerdict>,
 }
 
 /// Sanitized serializable summary of one step outcome.
@@ -1011,9 +1144,27 @@ pub struct StepSummary {
     pub response_content_type: Option<String>,
     /// Step error, if any.
     pub error: Option<ProbeRunError>,
+    /// Set on a negative step. Such a step never shows that the operation
+    /// works, whatever [`Self::status_matched`] says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative: Option<NegativeSummary>,
 }
 
 impl StepOutcome {
+    /// What the answer to a negative step shows.
+    #[must_use]
+    pub fn negative_verdict(&self) -> Option<NegativeVerdict> {
+        let place = self.negative.as_ref()?.place;
+        Some(negative_verdict(place, &self.expected_status, self.status?))
+    }
+
+    /// The path that names the operation this step called.
+    fn operation_path(&self) -> &str {
+        self.negative
+            .as_ref()
+            .map_or(&self.path_template, |negative| &negative.operation)
+    }
+
     /// Produce the sanitized summary view of this step.
     #[must_use]
     pub fn summary(&self) -> StepSummary {
@@ -1029,6 +1180,10 @@ impl StepOutcome {
             response_json_present: self.response_json.is_some(),
             response_content_type: self.response_content_type.clone(),
             error: self.error.clone(),
+            negative: self.negative.clone().map(|spec| NegativeSummary {
+                spec,
+                verdict: self.negative_verdict(),
+            }),
         }
     }
 }
@@ -1225,6 +1380,12 @@ pub fn run_plan(
         });
     }
 
+    if let Some(step) = plan.refused_mutation() {
+        return Err(ProbeRunError::InvalidPlan {
+            reason: refused_mutation_message(step),
+        });
+    }
+
     let auth = plan
         .auth()
         .map(|config| expand_auth(config, env))
@@ -1345,6 +1506,7 @@ fn execute_step(
         response_json: None,
         response_content_type: None,
         error: None,
+        negative: step.negative.clone(),
     };
     if let Err(error) = execute_step_inner(
         agent,
@@ -1473,7 +1635,9 @@ fn execute_step_inner(
         body,
     };
 
+    // A refusal without credentials says nothing about invalid input.
     if options.check_unauthenticated
+        && step.negative.is_none()
         && let Some(auth) = auth
     {
         let mut unauthenticated = prepared.clone();
@@ -1488,7 +1652,10 @@ fn execute_step_inner(
     let response = send_request(agent, &prepared, &step.name)?;
     let status = response.status().as_u16();
     outcome.status = Some(status);
-    outcome.status_matched = step.expect_status.contains(&status);
+    outcome.status_matched = match outcome.negative_verdict() {
+        Some(verdict) => verdict == NegativeVerdict::Rejected,
+        None => step.expect_status.contains(&status),
+    };
     outcome.response_content_type = response
         .headers()
         .get(ureq::http::header::CONTENT_TYPE)
@@ -1791,6 +1958,12 @@ fn map_ureq_error(step: &str, err: ureq::Error) -> ProbeRunError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProbePlan {
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    allow_negative_mutations: Option<bool>,
     base_url: String,
     #[serde(default)]
     auth: Option<RawAuth>,
@@ -1823,6 +1996,50 @@ struct RawStep {
     expect_status: Option<Vec<i64>>,
     #[serde(default)]
     save: BTreeMap<String, String>,
+    #[serde(default)]
+    negative: Option<NegativeSpec>,
+}
+
+/// Check a negative step: it calls the operation it names, saves nothing, and
+/// expects only refusals.
+fn validate_negative(raw: &RawStep, negative: &NegativeSpec) -> Result<(), String> {
+    if negative.field.is_empty() {
+        return Err("negative.field must not be empty".to_owned());
+    }
+    if !negative.operation.starts_with('/') {
+        return Err("negative.operation must start with '/'".to_owned());
+    }
+    let operation = normalize_path_template(&negative.operation).path;
+    let path = canonical_step_path(&raw.path);
+    let present = |segment: &&str| !segment.is_empty();
+    let operation_segments: Vec<&str> = operation.split('/').filter(present).collect();
+    let segments: Vec<&str> = path.split('/').filter(present).collect();
+    let fits = |(expected, sent): (&&str, &&str)| {
+        expected == sent || (expected.starts_with('{') && expected.ends_with('}'))
+    };
+    if operation_segments.len() != segments.len()
+        || !operation_segments.iter().zip(&segments).all(fits)
+    {
+        return Err(format!(
+            "path {:?} does not call negative.operation {:?}",
+            raw.path, negative.operation
+        ));
+    }
+    if !raw.save.is_empty() {
+        return Err("a negative step must not save variables".to_owned());
+    }
+    if let Some(status) = raw
+        .expect_status
+        .iter()
+        .flatten()
+        .find(|status| !(400..=499).contains(*status))
+    {
+        return Err(format!(
+            "a negative step expects a refusal, so expect_status can only have 4xx codes, not \
+             {status}"
+        ));
+    }
+    Ok(())
 }
 
 /// Validate one step into its typed form.
@@ -1876,6 +2093,9 @@ fn validate_step(
         return Err("path must not contain control characters or whitespace".to_string());
     }
     validate_placeholders(&raw.path, saved_vars, "path")?;
+    if let Some(negative) = &raw.negative {
+        validate_negative(&raw, negative)?;
+    }
 
     let mut headers = BTreeMap::new();
     for (name, value) in raw.headers {
@@ -1897,8 +2117,13 @@ fn validate_step(
         validate_json_placeholders(json, saved_vars)?;
     }
 
-    let statuses = raw.expect_status.unwrap_or_else(|| vec![200]);
-    if statuses.is_empty() {
+    let any_refusal = raw.negative.is_some() && raw.expect_status.is_none();
+    let statuses = match raw.expect_status {
+        Some(statuses) => statuses,
+        None if any_refusal => Vec::new(),
+        None => vec![200],
+    };
+    if statuses.is_empty() && !any_refusal {
         return Err("expect_status must not be empty".to_string());
     }
     let mut expect_status = Vec::with_capacity(statuses.len());
@@ -1931,6 +2156,7 @@ fn validate_step(
         json: raw.json,
         expect_status,
         save,
+        negative: raw.negative,
     })
 }
 
@@ -2202,13 +2428,54 @@ impl ProbeTarget<'_> {
     /// A step-name match takes precedence over method/path matching; callers
     /// should construct one target per step so the name uniquely identifies
     /// the intended target. Otherwise this delegates to
-    /// [`Self::matches_route`].
+    /// [`Self::matches_route`], except for a negative step, which only matches
+    /// by name.
     #[must_use]
     pub fn matches_step(&self, step: &StepOutcome) -> bool {
         if self.step_name == step.name.as_str() {
             return true;
         }
-        self.matches_route(step.method.as_str(), &step.path_template)
+        // [`select_route`] decides for a negative step, also that none fits.
+        if step.negative.is_some() {
+            return false;
+        }
+        self.matches_route(step.method.as_str(), step.operation_path())
+    }
+}
+
+/// The index of the stored route that a step calls.
+///
+/// An ordinary step takes the first route that [`ProbeTarget::matches_route`]
+/// accepts. A negative step names its operation as the contract does, so it
+/// finds a route by its contract spelling (`{id}` for a stored `{id:[0-9]+}`),
+/// and none when several routes have the same one.
+pub(crate) fn select_route(routes: &[(String, RouteFragment)], step: &Step) -> Option<usize> {
+    let first = || {
+        routes.iter().position(|(task_id, route)| {
+            // Never use the step-name shortcut here, or the first route would
+            // match every step.
+            ProbeTarget {
+                step_name: &step.name,
+                route_task_id: task_id,
+                route,
+                schemas: BTreeMap::new(),
+            }
+            .matches_route(step.method.as_str(), step.operation_path())
+        })
+    };
+    let Some(negative) = &step.negative else {
+        return first();
+    };
+    let operation = normalize_path_template(&negative.operation).path;
+    let mut named = (0..routes.len()).filter(|index| {
+        let route = &routes[*index].1;
+        route.method.as_str() == step.method.as_str()
+            && normalize_path_template(&route.path).path == operation
+    });
+    match (named.next(), named.next()) {
+        (None, _) => first(),
+        (found, None) => found,
+        _ => None,
     }
 }
 
@@ -2284,7 +2551,9 @@ pub struct EvidenceUpdate {
 /// - `RequeuePayload.target_key` = [`Self::target_key`];
 /// - `RequeuePayload.reason` = [`Self::verdict`] — the verdict spelling maps
 ///   directly to the stable `RequeuePayload.reason` code: `typeMismatch`,
-///   `missingRequired`, `undocumentedField`, or `unexpectedStatus`;
+///   `missingRequired`, `undocumentedField`, `unexpectedStatus`, or for a
+///   negative step `invalidInputAccepted`, `invalidInputServerError` or
+///   `invalidInputUnexpectedStatus`;
 /// - `RequeuePayload.http_status` = [`Self::http_status`];
 /// - `RequeuePayload.response_json` = [`Self::response_json_string`];
 /// - `RequeuePayload.pointer` = [`Self::pointer`];
@@ -2513,6 +2782,10 @@ pub fn reconcile_run(
     }
     let mut observations = reconciler.observations;
     observations.extend(reconciler.requeues.iter().filter_map(|requeue| {
+        if is_negative_reason(&requeue.verdict) {
+            // Recorded with its rule by `reconcile_negative_step`.
+            return None;
+        }
         Some(ElementObservation {
             pointer: requeue.pointer.clone()?,
             element_kind: requeue.element_kind.clone().unwrap_or_default(),
@@ -2540,6 +2813,57 @@ pub fn reconcile_run(
     }
 }
 
+/// Requeue reason and observation spelling of a judged negative step.
+const fn negative_reason(verdict: NegativeVerdict) -> Option<&'static str> {
+    match verdict {
+        NegativeVerdict::Rejected => Some("invalidInputRejected"),
+        NegativeVerdict::Accepted => Some("invalidInputAccepted"),
+        NegativeVerdict::ServerError => Some("invalidInputServerError"),
+        NegativeVerdict::Unexpected => Some("invalidInputUnexpectedStatus"),
+        NegativeVerdict::Blocked => None,
+    }
+}
+
+fn is_negative_reason(reason: &str) -> bool {
+    reason.starts_with("invalidInput")
+}
+
+/// Pointer and kind of the element that a negative step is about. A body field
+/// is reported at the request body, because its schema can be shared.
+fn negative_element(route: &RouteFragment, negative: &NegativeSpec) -> (String, ElementKind) {
+    let base = route_fragment_pointer(route);
+    let location = match negative.place {
+        Place::Body => {
+            return if route.request_body.is_some() {
+                (
+                    append_token(&base, "requestBody"),
+                    ElementKind::RequestField,
+                )
+            } else {
+                (base, ElementKind::Operation)
+            };
+        }
+        Place::Path => ParameterLocation::Path,
+        Place::Query => ParameterLocation::Query,
+        Place::Header => ParameterLocation::Header,
+    };
+    let same_name = |name: &str| match negative.place {
+        Place::Header => name.eq_ignore_ascii_case(&negative.field),
+        _ => name == negative.field,
+    };
+    match route
+        .parameters
+        .iter()
+        .position(|parameter| parameter.location == location && same_name(&parameter.name))
+    {
+        Some(index) => (
+            append_token(&append_token(&base, "parameters"), &index.to_string()),
+            ElementKind::Param,
+        ),
+        None => (base, ElementKind::Operation),
+    }
+}
+
 struct Reconciler {
     /// Mutable working evidence grade map seeded from `existing`, so repeated
     /// confirmations within one run accumulate rather than overwrite.
@@ -2561,6 +2885,60 @@ struct Reconciler {
 }
 
 impl Reconciler {
+    /// A negative step never changes evidence: a refusal does not show that an
+    /// element is as drafted.
+    fn reconcile_negative_step(
+        &mut self,
+        step: &StepOutcome,
+        negative: &NegativeSpec,
+        status: u16,
+        target: &ProbeTarget<'_>,
+    ) {
+        let (pointer, kind) = negative_element(target.route, negative);
+        let state = ProbeState {
+            evidence: self
+                .working
+                .get(&pointer)
+                .copied()
+                .unwrap_or(Evidence::Cited),
+            citation: None,
+        };
+        let outcome = reconcile_negative(negative.place, &step.expected_status, status, state);
+        let Some(reason) = negative_reason(outcome.verdict) else {
+            return;
+        };
+        self.observations.insert(ElementObservation {
+            pointer: pointer.clone(),
+            element_kind: kind.as_str().to_owned(),
+            verdict: reason.to_owned(),
+            observed: Some(negative.to_string()),
+        });
+        if !outcome.requeue {
+            return;
+        }
+        self.mismatched += 1;
+        let expected = if step.expected_status.is_empty() {
+            "4xx".to_owned()
+        } else {
+            step.expected_status
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        self.requeues.push(ProbeRequeue {
+            task_id: target.route_task_id.to_owned(),
+            target_key: target.route.target_key(),
+            pointer: Some(pointer),
+            element_kind: Some(kind.as_str().to_owned()),
+            verdict: reason.to_owned(),
+            expected: Some(format!("{expected} for input that breaks {negative}")),
+            observed: Some(status.to_string()),
+            http_status: Some(status),
+            response_json: self.sanitized_response.clone(),
+        });
+    }
+
     fn reconcile_step(&mut self, step: &StepOutcome, target: &ProbeTarget<'_>) {
         self.step_status = step.status;
         self.sanitized_response = step.response_json.as_ref().map(sanitize_response_json);
@@ -2568,6 +2946,10 @@ impl Reconciler {
             self.skipped += 1;
             return;
         };
+        if let Some(negative) = &step.negative {
+            self.reconcile_negative_step(step, negative, status, target);
+            return;
+        }
         if !step.status_matched {
             self.mismatched += 1;
             self.requeues.push(ProbeRequeue {
@@ -4720,6 +5102,7 @@ expect_status = [200]
                 json: None,
                 expect_status: vec![200],
                 save: BTreeMap::new(),
+                negative: None,
             }],
             BaseUrlPolicy::LOCAL_ONLY,
         )
@@ -5115,6 +5498,7 @@ expect_status = [200]
             json: None,
             expect_status: vec![200],
             save: BTreeMap::new(),
+            negative: None,
         };
 
         // The public constructor itself enforces the policy boundary.
@@ -5137,6 +5521,8 @@ expect_status = [200]
             auth: None,
             steps: vec![step],
             policy: BaseUrlPolicy::LOCAL_ONLY,
+            seed: None,
+            allow_negative_mutations: false,
         };
         let err = run_plan(&plan, &RunOptions::default(), &no_env()).unwrap_err();
         match err {
@@ -5159,6 +5545,7 @@ expect_status = [200]
                 json: None,
                 expect_status: vec![200],
                 save: BTreeMap::new(),
+                negative: None,
             }],
             BaseUrlPolicy::new(true, true),
         )
@@ -5286,6 +5673,7 @@ expect_status = [200]
             response_json: response,
             response_content_type,
             error: None,
+            negative: None,
         }
     }
 

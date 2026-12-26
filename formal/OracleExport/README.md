@@ -72,6 +72,9 @@ T2.7 decoder must map:
   `unexpectedStatus`→`UnexpectedStatus`.
 - Probe `citation` is an opaque numeric `Option Nat` token (`null`, `0`, `7`,
   `42`); the Rust mirror uses the same numeric token abstraction.
+- Probe `Sent` is `"omitted"`, `"emptyArray"`, `"emptyObject"`,
+  `["text", String]`, `["int", Int]` or `["bool", Bool]`; `Mutation` is
+  `[Rule, Sent]`.
 - Fingerprint `deltaClass` is `"added"` / `"missing"` / `"changed"`; `Shape`
   is `[[fieldId, valueId]]`; `likelyRename` is `null` or
   `{"fromName": Nat, "toName": Nat}`.
@@ -103,7 +106,10 @@ T2.7 decoder must map:
 - **Probe**: `verdictOf` (all 256 observation combinations), `emitsTask`,
   `confirm`, `applyVerdict` (5 verdicts x 7 evidence x 3 citation tokens),
   and `reconcile` (all 256 observations against a fixed state plus every
-  verdict x 21 states).
+  verdict x 21 states). For negative steps: `reconcileNegative` (4 places x
+  statuses 100 to 599, plus named statuses and every state),
+  `negativeAllowed`, `fuzz` (4 places x 7 types x 26 sets of constraints x 5
+  seeds), and `fuzzPattern`.
 - **Brief**: `closure` (cyclic/acyclic fixed points), `checklist`,
   `manifestContains`, `closesCycle`, and `isBackedge`.
 - **Fingerprint**: `isStructuralField` / `isProseField` (field ids 0..50),

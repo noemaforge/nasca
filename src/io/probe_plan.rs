@@ -64,8 +64,13 @@ use crate::core::fragment::{
     ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
     SchemaFragment, SchemaType, SecurityDraft,
 };
+use crate::core::path_template::{ConstraintKind, normalize_path_template};
+use crate::core::probe::Place;
 use crate::io::pointer::is_static_fallback_route;
-use crate::io::probe_runner::{BaseUrlPolicy, ProbeError, ProbePlan, validate_base_url};
+use crate::io::probe_negative::{BaseRequest, invalid_requests};
+use crate::io::probe_runner::{
+    BaseUrlPolicy, NegativeSpec, PROBE_PLAN_VERSION, ProbeError, ProbePlan, validate_base_url,
+};
 
 /// Default probe plan `base_url` (localhost safety lock unchanged).
 pub const DEFAULT_PROBE_BASE_URL: &str = "http://127.0.0.1:8080";
@@ -97,6 +102,9 @@ pub struct GeneratedProbeStep {
     pub comments: Vec<String>,
     /// Exact TOML fragment for this step, including comments.
     pub toml: String,
+    /// The broken rule, on a negative step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative: Option<NegativeSpec>,
 }
 
 /// Result of generating a probe plan skeleton.
@@ -116,6 +124,8 @@ pub struct GeneratedProbePlan {
     pub commented_steps: usize,
     /// Whether an `[auth]` block was emitted.
     pub auth_configured: bool,
+    /// Negative steps among [`Self::steps`].
+    pub negative_steps: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +179,9 @@ struct RenderedStep {
     expect_status: Vec<u16>,
     save: BTreeMap<String, String>,
     comments: Vec<String>,
+    operation_path: String,
+    headers: BTreeMap<String, String>,
+    negative: Option<NegativeSpec>,
 }
 
 /// Generate a probe plan using [`DEFAULT_PROBE_BASE_URL`].
@@ -188,6 +201,182 @@ pub fn generate_probe_plan_with_base_url(
     schemas: &BTreeMap<String, SchemaFragment>,
     base_url: &str,
 ) -> Result<GeneratedProbePlan, ProbeError> {
+    generate_probe_plan_with_negatives(routes, schemas, base_url, None)
+}
+
+/// What negative steps are generated from.
+#[derive(Debug, Clone, Default)]
+pub struct NegativePlan {
+    /// Seed of the invalid values.
+    pub seed: u64,
+    /// Every discovered route as the source spells it, in the contract or not.
+    /// A route that takes an invalid path value answers in place of the
+    /// operation, so such a step is not ready to run.
+    pub known_routes: Vec<KnownRoute>,
+}
+
+/// A route that the server has.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KnownRoute {
+    /// Method, or another name for a route that takes several.
+    pub method: String,
+    /// Path as the source spells it.
+    pub path: String,
+    /// Discovery could not describe the route, such as a catch-all or a mounted
+    /// router. Its path is only known up to the first segment with a parameter.
+    pub excluded: bool,
+}
+
+/// Converters that take one path segment. Any other can take several.
+const SEGMENT_CONVERTERS: [&str; 8] = [
+    "decimal", "float", "int", "slug", "str", "string", "uint", "uuid",
+];
+
+/// Whether a path parameter with this constraint can take a `/`. When in doubt,
+/// it can.
+fn can_span_segments(kind: Option<ConstraintKind>, constraint: &str) -> bool {
+    if kind != Some(ConstraintKind::Regex) {
+        return !SEGMENT_CONVERTERS.contains(&constraint);
+    }
+    let mut chars = constraint.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if !escape_is_slash_free(chars.next()) => return true,
+            '.' | '/' => return true,
+            '[' if class_can_have_slash(&mut chars) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the escape `\x` stands for something other than a `/`.
+fn escape_is_slash_free(escaped: Option<char>) -> bool {
+    escaped.is_some_and(|ch| match ch {
+        'd' | 'w' | 's' | 'b' | 'B' | 'n' | 'r' | 't' => true,
+        _ => ch.is_ascii_punctuation() && ch != '/',
+    })
+}
+
+/// Read a character class after its `[`, and tell whether it can have a `/`.
+fn class_can_have_slash(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let negated = chars.next_if_eq(&'^').is_some();
+    let mut has_slash = false;
+    let mut unclear = false;
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        match ch {
+            ']' => return unclear || has_slash != negated,
+            '\\' => {
+                let escaped = chars.next();
+                has_slash |= escaped == Some('/');
+                unclear |= escaped != Some('/') && !escape_is_slash_free(escaped);
+                // `\w-/` is no range: the dash and the slash are literal.
+                previous = escaped.filter(|ch| !ch.is_ascii_alphabetic());
+            }
+            // A range: its ends are the characters around the dash.
+            '-' if previous.is_some() && chars.peek().is_some_and(|next| *next != ']') => {
+                let end = chars.next();
+                unclear |= end == Some('\\');
+                has_slash |= previous <= Some('/') && Some('/') <= end;
+                previous = None;
+            }
+            '[' => unclear = true,
+            _ => {
+                has_slash |= ch == '/';
+                previous = Some(ch);
+            }
+        }
+    }
+    true
+}
+
+/// Whether a route can answer a request for `sent`, in which `{{variable}}`
+/// stands for any segment. When in doubt, it can.
+fn route_takes(route: &KnownRoute, sent: &str) -> bool {
+    let template = normalize_path_template(&route.path);
+    // From the first part that can take several segments on, anything fits.
+    let open_end = template
+        .unsupported
+        .iter()
+        .filter(|issue| issue.form != "{$}")
+        .filter_map(|issue| template.path.find(&issue.form))
+        .chain(
+            template
+                .constraints
+                .iter()
+                .filter(|(name, constraint)| {
+                    can_span_segments(template.constraint_kind(name), constraint)
+                })
+                .filter_map(|(name, _)| template.path.find(&format!("{{{name}}}"))),
+        )
+        .chain(template.path.find('{').filter(|_| route.excluded))
+        .min();
+    let present = |segment: &&str| !segment.is_empty();
+    let sent: Vec<&str> = sent.split('/').filter(present).collect();
+    let fixed = open_end.map_or(template.path.as_str(), |end| {
+        let start = template.path[..end].rfind('/').unwrap_or(0);
+        &template.path[..start]
+    });
+    let fixed: Vec<&str> = fixed.split('/').filter(present).collect();
+    let length_fits = if open_end.is_some() {
+        sent.len() >= fixed.len()
+    } else {
+        sent.len() == fixed.len()
+    };
+    length_fits
+        && fixed.iter().zip(&sent).all(|(own, sent)| {
+            own == sent || sent.contains("{{") || (own.contains('{') && *own != "{$}")
+        })
+}
+
+const STANDARD_METHODS: [&str; 9] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
+];
+
+/// The route that can answer the invalid path in place of the operation.
+fn overlapping_route(
+    op: &PendingOp<'_>,
+    sent: &str,
+    known: &BTreeSet<KnownRoute>,
+) -> Option<String> {
+    let own = normalize_path_template(&op.route.path).path;
+    let (same, others): (Vec<&KnownRoute>, Vec<&KnownRoute>) = known
+        .iter()
+        // An unknown method name can stand for all methods.
+        .filter(|route| {
+            route.method == op.route.method.as_str()
+                || !STANDARD_METHODS.contains(&route.method.as_str())
+        })
+        .partition(|route| normalize_path_template(&route.path).path == own);
+    // A route that was excluded and then registered by hand is in the list twice.
+    let same: Vec<&KnownRoute> = same
+        .iter()
+        .copied()
+        .filter(|route| {
+            !route.excluded
+                || !same
+                    .iter()
+                    .any(|other| !other.excluded && other.path == route.path)
+        })
+        .collect();
+    // One of the routes with the operation's own path is the operation. Others
+    // differ in their constraints, as `/a/{id:[0-9]+}` and `/a/{id:[a-z]+}` do.
+    let sibling = if same.len() > 1 { same.last() } else { None };
+    sibling
+        .or_else(|| others.iter().find(|route| route_takes(route, sent)))
+        .map(|route| format!("{} {}", route.method, route.path))
+}
+
+/// Generate a probe plan, with negative steps when a seed for their invalid
+/// values is given. The same routes and options give the same document.
+pub fn generate_probe_plan_with_negatives(
+    routes: &[RouteFragment],
+    schemas: &BTreeMap<String, SchemaFragment>,
+    base_url: &str,
+    negative: Option<&NegativePlan>,
+) -> Result<GeneratedProbePlan, ProbeError> {
+    let negative_seed = negative.map(|options| options.seed);
     validate_base_url(base_url, BaseUrlPolicy::LOCAL_ONLY)?;
 
     let auth = verified_auth_block(routes)?;
@@ -396,7 +585,99 @@ pub fn generate_probe_plan_with_base_url(
             expect_status: op.expect_status.clone(),
             save,
             comments,
+            operation_path: op.route.path.clone(),
+            headers: BTreeMap::new(),
+            negative: None,
         });
+    }
+
+    let mut uncovered = Vec::new();
+    if let Some(options) = negative {
+        let mut known: BTreeSet<KnownRoute> = options.known_routes.iter().cloned().collect();
+        for route in routes {
+            // The contract spells a route without its constraints. Add it only
+            // when the source spelling is not known.
+            let method = route.method.as_str();
+            let is_known = known.iter().any(|known| {
+                known.method == method && normalize_path_template(&known.path).path == route.path
+            });
+            if !is_known {
+                known.insert(KnownRoute {
+                    method: method.to_owned(),
+                    path: route.path.clone(),
+                    excluded: false,
+                });
+            }
+        }
+        for (idx, op) in ops.iter().enumerate() {
+            let (path, json) = (
+                rendered_steps[idx].path.clone(),
+                rendered_steps[idx].json.clone(),
+            );
+            let base = BaseRequest {
+                route: op.route,
+                path: &path,
+                segments: op
+                    .placeholders
+                    .iter()
+                    .map(|placeholder| (placeholder.param_name.as_str(), placeholder.segment_index))
+                    .collect(),
+                json: json.as_ref(),
+                auth_header: auth.as_ref().map(|auth| auth.header.as_str()),
+            };
+            let made = invalid_requests(options.seed, &base, schemas);
+            let operation = format!("{} {}", op.route.method.as_str(), op.route.path);
+            uncovered.extend(
+                made.uncovered
+                    .iter()
+                    .map(|what| format!("{operation}: {what}")),
+            );
+            for request in made.requests {
+                let negative = request.negative;
+                let replaced = |placeholder: &Placeholder| {
+                    negative.place == Place::Path && placeholder.param_name == negative.field
+                };
+                let mut edges = Vec::new();
+                let mut unresolved = Vec::new();
+                for (placeholder, provider) in op.placeholders.iter().zip(&resolved_providers[idx])
+                {
+                    match provider {
+                        _ if replaced(placeholder) => {}
+                        Some(provider) => edges.push(*provider),
+                        None => unresolved.push(placeholder.param_name.as_str()),
+                    }
+                }
+                let mut comments = negative_comments(op, &negative, &unresolved);
+                if negative.place == Place::Path
+                    && let Some(other) = overlapping_route(op, &request.path, &known)
+                {
+                    comments.push(format!(
+                        "TODO: `{other}` can answer this path instead. Check that the server \
+                         refuses it before uncommenting."
+                    ));
+                }
+                let name = names.next_name(&format!(
+                    "{}-invalid-{}-{}",
+                    step_slug(op.route.method, &op.route.path),
+                    slug(&negative.field),
+                    negative.rule.as_str().to_ascii_lowercase(),
+                ));
+                provider_edges.push(edges);
+                rendered_steps.push(RenderedStep {
+                    active: comments.is_empty(),
+                    name,
+                    method: op.route.method.as_str().to_owned(),
+                    path: request.path,
+                    json: request.json,
+                    expect_status: Vec::new(),
+                    save: BTreeMap::new(),
+                    comments,
+                    operation_path: op.route.path.clone(),
+                    headers: request.headers,
+                    negative: Some(negative),
+                });
+            }
+        }
     }
 
     let order = topological_order(&provider_edges, &rendered_steps);
@@ -407,7 +688,7 @@ pub fn generate_probe_plan_with_base_url(
             GeneratedProbeStep {
                 name: step.name.clone(),
                 method: step.method.clone(),
-                operation_path: ops[*idx].route.path.clone(),
+                operation_path: step.operation_path.clone(),
                 path: step.path.clone(),
                 json: step.json.clone(),
                 expect_status: step.expect_status.clone(),
@@ -415,6 +696,7 @@ pub fn generate_probe_plan_with_base_url(
                 active: step.active,
                 comments: step.comments.clone(),
                 toml: render_step(step),
+                negative: step.negative.clone(),
             }
         })
         .collect();
@@ -425,6 +707,19 @@ pub fn generate_probe_plan_with_base_url(
          # Review before running. Only localhost (127.0.0.1, localhost, [::1]) is\n\
          # allowed by default; remote hosts require --allow-remote and --confirm-remote.\n",
     );
+    if let Some(seed) = negative_seed {
+        // TOML integers are signed.
+        let seed = i64::try_from(seed)
+            .map_err(|_| invalid_plan(format!("the seed must be at most {}", i64::MAX)))?;
+        document.push_str(&format!(
+            "version = {PROBE_PLAN_VERSION}\n\
+             # Negative steps send invalid input and expect a refusal. Their values were\n\
+             # generated from this seed.\n\
+             seed = {seed}\n\
+             # Negative steps other than GET can change data when the server accepts them.\n\
+             allow_negative_mutations = false\n"
+        ));
+    }
     document.push_str(&format!("base_url = {}\n", toml_quote(base_url)));
     if let Some(auth) = &auth {
         document.push_str("\n[auth]\n");
@@ -435,6 +730,13 @@ pub fn generate_probe_plan_with_base_url(
         document.push('\n');
         document.push_str(&render_step(&rendered_steps[idx]));
         document.push('\n');
+    }
+
+    if !uncovered.is_empty() {
+        document.push_str("\n# No negative step was generated for:\n");
+        for what in &uncovered {
+            document.push_str(&format!("# - {}\n", what.escape_debug()));
+        }
     }
 
     let ready_steps = rendered_steps.iter().filter(|step| step.active).count();
@@ -453,7 +755,60 @@ pub fn generate_probe_plan_with_base_url(
         ready_steps,
         commented_steps,
         auth_configured: auth.is_some(),
+        negative_steps: rendered_steps
+            .iter()
+            .filter(|step| step.negative.is_some())
+            .count(),
     })
+}
+
+/// Why a negative step is not ready to run; empty when it is.
+fn negative_comments(
+    op: &PendingOp<'_>,
+    negative: &NegativeSpec,
+    unresolved: &[&str],
+) -> Vec<String> {
+    let mut comments = Vec::new();
+    if op.route.method != Method::Get {
+        comments.push(format!(
+            "Inactive by default: {} can change server state when the server accepts the input. \
+             Make the rest of the request valid, set `allow_negative_mutations = true`, and \
+             review before uncommenting.",
+            op.route.method.as_str()
+        ));
+    }
+    if op.route.transport != Transport::Http {
+        comments.push(format!(
+            "TODO: transport `{}` is not supported by the HTTP probe runner.",
+            op.route.transport.as_str()
+        ));
+    }
+    for placeholder in &op.placeholders {
+        if let Some(segment) = &placeholder.unsupported {
+            comments.push(format!("TODO: unsupported path placeholder `{segment}`."));
+        }
+    }
+    // Another missing parameter would explain the refusal.
+    let this = format!("{} ({})", negative.field, negative.place.as_str());
+    let mut others: Vec<String> = op
+        .required_non_path
+        .iter()
+        .filter(|name| **name != this)
+        .cloned()
+        .collect();
+    others.extend(
+        op.unmatched_declared_path
+            .iter()
+            .map(|name| format!("{name} (path)")),
+    );
+    others.extend(unresolved.iter().map(|name| format!("{name} (path)")));
+    if !others.is_empty() {
+        comments.push(format!(
+            "TODO: supply the other parameters before uncommenting: {}.",
+            others.join(", ")
+        ));
+    }
+    comments
 }
 
 fn invalid_plan(message: impl Into<String>) -> ProbeError {
@@ -1127,26 +1482,32 @@ impl StepNames {
     }
 }
 
+/// Lowercase ASCII letters and digits, with one dash for each other run.
+fn slug(text: &str) -> String {
+    let mut part = String::new();
+    let mut last_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            part.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !part.is_empty() {
+            part.push('-');
+            last_dash = true;
+        }
+    }
+    while part.ends_with('-') {
+        part.pop();
+    }
+    part
+}
+
 fn step_slug(method: Method, path: &str) -> String {
     let mut parts = vec![method.as_str().to_ascii_lowercase()];
     for segment in path.split('/') {
         if segment.is_empty() {
             continue;
         }
-        let mut part = String::new();
-        let mut last_dash = false;
-        for ch in segment.chars() {
-            if ch.is_ascii_alphanumeric() {
-                part.push(ch.to_ascii_lowercase());
-                last_dash = false;
-            } else if !last_dash && !part.is_empty() {
-                part.push('-');
-                last_dash = true;
-            }
-        }
-        while part.ends_with('-') {
-            part.pop();
-        }
+        let part = slug(segment);
         if !part.is_empty() {
             parts.push(part);
         }
@@ -1200,6 +1561,8 @@ fn topological_order(provider_edges: &[Vec<usize>], steps: &[RenderedStep]) -> V
 fn render_step(step: &RenderedStep) -> String {
     let mut lines = Vec::new();
     for comment in &step.comments {
+        // A name from the contract can have a line break.
+        let comment = comment.replace(char::is_control, " ");
         lines.push(format!("# {comment}"));
     }
     let mut body = vec![
@@ -1208,17 +1571,37 @@ fn render_step(step: &RenderedStep) -> String {
         format!("method = {}", toml_quote(&step.method)),
         format!("path = {}", toml_quote(&step.path)),
     ];
+    if let Some(negative) = &step.negative {
+        body.push(format!(
+            "negative = {{ operation = {}, in = {}, field = {}, rule = {} }}",
+            toml_quote(&negative.operation),
+            toml_quote(negative.place.as_str()),
+            toml_quote(&negative.field),
+            toml_quote(negative.rule.as_str()),
+        ));
+    }
+    if !step.headers.is_empty() {
+        let entries = step
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{} = {}", render_toml_key(name), toml_quote(value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        body.push(format!("headers = {{ {entries} }}"));
+    }
     if let Some(json) = &step.json {
         body.push(format!("json = {}", render_toml_value(json)));
     }
-    body.push(format!(
-        "expect_status = [{}]",
-        step.expect_status
-            .iter()
-            .map(u16::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
+    if !step.expect_status.is_empty() {
+        body.push(format!(
+            "expect_status = [{}]",
+            step.expect_status
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if !step.save.is_empty() {
         let entries = step
             .save
@@ -1415,6 +1798,122 @@ mod tests {
 
     fn plan_from(generated: &GeneratedProbePlan) -> ProbePlan {
         ProbePlan::from_toml_str(&generated.toml).expect("generated plan parses")
+    }
+
+    #[test]
+    fn a_route_does_not_overlap_with_itself() {
+        let id = ParameterDraft {
+            schema_type: SchemaType::Integer,
+            ..path_parameter("id")
+        };
+        let item = route(Method::Get, "/items/{id}", vec![id], None, BTreeMap::new());
+        let known = |path: &str, excluded| KnownRoute {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            excluded,
+        };
+        let ready = |known_routes: Vec<KnownRoute>| {
+            let options = NegativePlan {
+                seed: 0,
+                known_routes,
+            };
+            let routes = [item.clone()];
+            let base_url = DEFAULT_PROBE_BASE_URL;
+            generate_probe_plan_with_negatives(&routes, &BTreeMap::new(), base_url, Some(&options))
+                .expect("plan")
+                .ready_steps
+        };
+        let own = r"/items/:id(\d+)";
+        assert_eq!(ready(vec![known(own, false)]), 1);
+        assert_eq!(ready(vec![known(own, true), known(own, false)]), 1);
+        assert_eq!(ready(vec![known(own, false), known("/items/:id", true)]), 0);
+    }
+
+    #[test]
+    fn headers_that_the_plan_sends_get_no_negative_step() {
+        let header = |name: &str| ParameterDraft {
+            name: name.to_owned(),
+            location: ParameterLocation::Header,
+            required: true,
+            schema_type: SchemaType::String,
+            format: None,
+            description: None,
+            pattern: None,
+            constraints: crate::core::fragment::Constraints::default(),
+            citation: citation(),
+        };
+        let mut secured = route(
+            Method::Get,
+            "/items",
+            vec![header("x-api-key"), header("X-Trace")],
+            None,
+            BTreeMap::new(),
+        );
+        secured.security = Some(crate::core::fragment::SecurityDraft {
+            scheme: "api_key".to_owned(),
+            name: "key".to_owned(),
+            header_name: Some("X-API-Key".to_owned()),
+            citation: citation(),
+        });
+        let plan = generate_probe_plan_with_negatives(
+            &[secured],
+            &BTreeMap::new(),
+            DEFAULT_PROBE_BASE_URL,
+            Some(&NegativePlan::default()),
+        )
+        .expect("plan");
+        let fields: BTreeSet<&str> = plan
+            .probe_steps
+            .iter()
+            .filter_map(|step| Some(step.negative.as_ref()?.field.as_str()))
+            .collect();
+        assert_eq!(fields, BTreeSet::from(["X-Trace"]), "{}", plan.toml);
+    }
+
+    #[test]
+    fn overlapping_routes_are_recognised() {
+        let known = |path: &str, excluded| super::KnownRoute {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            excluded,
+        };
+        for (route, takes) in [
+            ("/items/{slug}", true),
+            ("/items/:slug", true),
+            ("/items/xabcd", true),
+            ("/items/new", false),
+            ("/items", false),
+            ("/items/{a}/{b}", false),
+            ("/*", true),
+            ("/{*rest}", true),
+            ("/items/{rest...}", true),
+            ("/other/{*rest}", false),
+            ("/{file:path}", true),
+            ("/{$}", false),
+            ("/{rest:.*}", true),
+            ("/{rest:[^{}]+}", true),
+            ("/{rest:[!-z]+}", true),
+            ("/{rest:\\S+}", true),
+            ("/{custom:thing}", true),
+            ("/{rest:[\\w-/]+}", true),
+            ("/{one:[^/]+}", false),
+            ("/{one:[a-z0-9_-]+\\.x}", false),
+            ("/{one:int}", false),
+        ] {
+            let route = known(route, false);
+            assert_eq!(
+                super::route_takes(&route, "/items/xabcd"),
+                takes,
+                "{route:?}"
+            );
+        }
+        let nested = known("/users/me/{x}", false);
+        assert!(super::route_takes(&nested, "/users/{{id}}/xabcd"));
+        // A mounted router that could not be resolved.
+        for (excluded, takes) in [(true, true), (false, false)] {
+            let mount = known("/items/<mounted-router-unresolved>", excluded);
+            assert_eq!(super::route_takes(&mount, "/items/a/b"), takes);
+        }
     }
 
     #[test]

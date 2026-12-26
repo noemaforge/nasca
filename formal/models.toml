@@ -57,8 +57,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Probe.lean"
-read_against = "c48f27a6fb85"
-read_digest = "v1:sha256:0b5b7c6b4edaac8b7609761b9983d6a6e0908173930450b2dc79b3816e3ddbaa"
+read_against = "1166226fcdbd"
+read_digest = "v1:sha256:31ffc0b0a5acbe88b5435bc85dbc78259b205ed264777801a2ca89f34f89a1ef"
 rust = [
   "src/core/probe.rs",
 ]

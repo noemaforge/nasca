@@ -935,6 +935,14 @@ pub struct ProbeArgs {
     /// Overwrite an existing probe plan file with `plan_from_spec`.
     #[serde(default)]
     pub force: bool,
+    /// With `plan_from_spec`, also write steps that send invalid input and
+    /// expect the server to refuse it.
+    #[serde(default)]
+    pub negative: bool,
+    /// Seed for the invalid values of `negative` (default: 0).
+    #[serde(default)]
+    #[schemars(range(max = 9_223_372_036_854_775_807_i64))]
+    pub seed: Option<u64>,
 }
 
 impl Default for ProbeArgs {
@@ -948,6 +956,8 @@ impl Default for ProbeArgs {
             plan_from_spec: false,
             out: None,
             force: false,
+            negative: false,
+            seed: None,
         }
     }
 }
@@ -1395,6 +1405,12 @@ pub fn run_probe(
             "timeout_secs must be at least 1",
         ));
     }
+    if (args.negative && !args.plan_from_spec) || (args.seed.is_some() && !args.negative) {
+        return Err(ToolError::new(
+            "invalid_arguments",
+            "negative needs plan_from_spec, and seed needs negative",
+        ));
+    }
     if args.plan_from_spec {
         if args.allow_remote
             || args.confirm_remote
@@ -1428,6 +1444,7 @@ pub fn run_probe(
                 out,
                 force: args.force,
                 base_url: None,
+                negative_seed: args.negative.then(|| args.seed.unwrap_or(0)),
             })
             .map_err(ToolError::from)?;
         return Ok(ProbeToolResult::Plan(result));
