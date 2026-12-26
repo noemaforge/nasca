@@ -1582,6 +1582,54 @@ fn deletion(syntax: Syntax, word: &str, next: Option<&Raw<'_>>) -> bool {
     }
 }
 
+/// Whether the word at `at` is a request that belongs to something else, such as
+/// the `request` of `resp.request`.
+fn foreign_request(syntax: Syntax, tokens: &[Raw<'_>], at: usize) -> bool {
+    let Raw::Word(word) = tokens[at] else {
+        return false;
+    };
+    let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+    if !["r", "req", "request"].contains(&word.to_ascii_lowercase().as_str())
+        || before(1) != Some(Raw::Scope)
+    {
+        return false;
+    }
+    let Some(Raw::Word(owner)) = before(2) else {
+        return true;
+    };
+    if syntax == Syntax::Blood {
+        // `r.req`: the parameter of a mounted handler, `r: http.At<R>`, has the
+        // request as a field, and no response of `pkg/http` has such a field.
+        if owner == "r" && word == "req" {
+            return before(3) == Some(Raw::Scope);
+        }
+        // `http.Request.header(req, "X")`: a type, so its argument tells.
+        if owner == WRITTEN_OUT && word == "Request" {
+            return foreign_argument(syntax, tokens, at + 1);
+        }
+    }
+    !REQUEST_OWNERS.contains(&owner.to_ascii_lowercase().as_str())
+}
+
+/// Whether the next call after `from` is given a request that belongs to
+/// something else.
+fn foreign_argument(syntax: Syntax, tokens: &[Raw<'_>], from: usize) -> bool {
+    let mut depth = 0usize;
+    for at in from..tokens.len().min(from + LOOKAHEAD) {
+        match tokens[at] {
+            Raw::Opener(_) => depth += 1,
+            Raw::Closer(_) if depth <= 1 => return false,
+            Raw::Closer(_) => depth -= 1,
+            // A type in an argument is not looked into.
+            Raw::Word(word) if word != "Request" && foreign_request(syntax, tokens, at) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Leaves out what reads no header of the handler's request: an assignment to a
 /// header, a deletion, and any request that belongs to something else.
 fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
@@ -1613,12 +1661,7 @@ fn leave_out_other_requests(syntax: Syntax, tokens: &mut [Raw<'_>]) {
             Raw::Word("headers") if syntax == Syntax::Rust => {
                 member && after(1) == Some(&Raw::Scope) && owner != "parts"
             }
-            Raw::Word(word)
-                if ["r", "req", "request"].contains(&word.to_ascii_lowercase().as_str()) =>
-            {
-                member && !REQUEST_OWNERS.contains(&owner.as_str())
-            }
-            _ => false,
+            _ => foreign_request(syntax, tokens, at),
         };
         if leave_out || deletes {
             tokens[at] = Raw::Symbol;

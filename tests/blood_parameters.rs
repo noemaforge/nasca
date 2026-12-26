@@ -188,6 +188,9 @@ const NOT_READ: &[&str] = &[
     r#"http.cookie_str("X-Max", rx, name)"#,
     r#"http.header_str("X-Max")"#,
     r#"http.header_str(req, rx, name, "X-Max")"#,
+    r#"http.header_str(req, rx, "X-Max" + suffix)"#,
+    r#"http.header_str(req, rx, "X-Max".to_lower())"#,
+    r#"http.request_header(req, rx, "X-Max", v)"#,
     r#"http.query_str(find("X-Max"), name)"#,
     r#"http.path_str(hit, pick("X-Max"))"#,
     r#"http.Cookie.get("X-Max", name)"#,
@@ -275,6 +278,44 @@ fn an_api_key_may_be_bound_by_an_attribute() {
     assert!(reads(r#"@http.headers(key: "X-Passcode")"#));
     assert!(!reads(r#"@http.cookies(key: "X-Passcode")"#));
     assert!(!reads(r#"res.header("X-Passcode")"#));
+}
+
+#[test]
+fn an_api_key_may_be_read_through_the_type_or_a_mounted_request() {
+    let target = AnchorTarget::api_key("X-Key");
+    let wrong = |cases: &[&'static str], expected: bool| {
+        let read = |text: &&&str| matches(&target, ElementKind::Security, text) != expected;
+        cases.iter().filter(read).copied().collect::<Vec<_>>()
+    };
+    let reads = [
+        r#"req.header("X-Key")"#,
+        r#"http.Request.header(req, "X-Key")"#,
+        "http.Request.header(\n    req,\n    \"X-Key\",\n)",
+        r#"http.Request.header(r.req, "X-Key")"#,
+        r#"http.At.header(r, "X-Key")"#,
+        // `At`, the parameter of a mounted handler, has the request as a field.
+        r#"r.req.header("X-Key")"#,
+        r#"if r.req.header("X-Key") ?? "" != key { fail .Denied }"#,
+    ];
+    assert_eq!(wrong(&reads, true), [""; 0]);
+    let others = [
+        r#"resp.req.header("X-Key")"#,
+        r#"res.request.header("X-Key")"#,
+        r#"client.req.header("X-Key")"#,
+        r#"resp.r.req.header("X-Key")"#,
+        r#"send(url).r.req.header("X-Key")"#,
+        r#"R.req.header("X-Key")"#,
+        r#"r.request.header("X-Key")"#,
+        r#"r.Request.header("X-Key")"#,
+        r#"http.Request.header(resp.req, "X-Key")"#,
+        r#"http.Request.header(client.request, "X-Key")"#,
+        r#"http.Request.header(resp.r.req, "X-Key")"#,
+        r#"my.http.Request.header(req, "X-Key")"#,
+        r#"client.Request.header(req, "X-Key")"#,
+        r#"http.Request.header(req, "X-Key", value)"#,
+        r#"r.req.header("X-Key", value)"#,
+    ];
+    assert_eq!(wrong(&others, false), [""; 0]);
 }
 
 /// Text that is cut or unbalanced must give an answer, in time.

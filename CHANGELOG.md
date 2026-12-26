@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variable that holds the value no longer does: an existing contract that names a
   parameter after it now fails `nasca verify` with `anchorMismatch`.** A call with a
   value, `req.header("X-Key", value)`, sets a header and is no longer evidence that a
-  route reads an API key.
+  route reads an API key. `http.Request.header(req, "X-Key")` is such evidence, and so
+  is `r.req.header("X-Key")` in a mounted handler.
 
 - Blood's `r"..."` strings are read as raw text. The backslash in `r"C:\"` was taken
   for an escape, so the string ran on to the next quote and code and text changed

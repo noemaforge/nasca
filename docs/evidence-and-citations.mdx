@@ -650,8 +650,9 @@ For an `api_key` scheme, a call that reads the key's header from the request is
 evidence too. The header is the draft's `header_name`, or its `name` without one.
 In a guard called `hasPasscode`, cite the line
 `return r.Header.Get("X-Passcode") == key`. The calls are the header lookups of
-[parameters](#field-parameter-header-and-ref-identifiers), and in Blood
-`req.header("...")`. A read from another service's response, such as
+[parameters](#field-parameter-header-and-ref-identifiers). In Blood, the request of
+a mounted handler counts as `r.req.header("...")` only when the handler's parameter
+is called `r`. A read from another service's response, such as
 `resp.Header.Get(...)`, does not count. Neither does a read from a request that
 the code sent (`resp.request.headers[...]`), an assignment to the header or its
 deletion. In Rust, `headers.get(...)` and `parts.headers.get(...)` count, and
