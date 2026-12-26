@@ -106,7 +106,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/ClaimScan.lean"
-read_against = "7ec77fb81264"
+read_against = "4fc7d4d3e779"
 read_digest = "v1:sha256:06ecf2d2060ca04ec04a4f7f297b4ef75831bfa3c0b8cda66aaebb6b073923bc"
 # `symbol_scan_eligible` is called by production
 # (`PendingRepoSymbol::may_hit`). `first_symbol_hit` is the per-symbol
