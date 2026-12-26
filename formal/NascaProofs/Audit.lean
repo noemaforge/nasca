@@ -27,6 +27,7 @@ import NascaProofs.Context
 import NascaProofs.SchemaInline
 import NascaProofs.Constraint
 import NascaProofs.GapSummary
+import NascaProofs.Security
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -601,3 +602,31 @@ import NascaProofs.GapSummary
 #print axioms Nasca.GapSummary.rebase_elsewhere
 #print axioms Nasca.GapSummary.rebase_injective
 #print axioms Nasca.GapSummary.rebase_back
+#print axioms Nasca.Security.flush_flatten
+#print axioms Nasca.Security.flush_nonempty
+#print axioms Nasca.Security.splitFrom_flatten
+#print axioms Nasca.Security.words_flatten
+#print axioms Nasca.Security.splitFrom_nonempty
+#print axioms Nasca.Security.words_nonempty
+#print axioms Nasca.Security.afterRun_spells
+#print axioms Nasca.Security.mem_suffixes
+#print axioms Nasca.Security.run_in_name
+#print axioms Nasca.Security.no_run_without_name
+#print axioms Nasca.Security.surest_mem
+#print axioms Nasca.Security.surest_max
+#print axioms Nasca.Security.surest_none_iff
+#print axioms Nasca.Security.classify_from_rule
+#print axioms Nasca.Security.unclassified_iff
+#print axioms Nasca.Security.flag_is_not_sensitive
+#print axioms Nasca.Security.classification_deterministic
+#print axioms Nasca.Security.override_dominates
+#print axioms Nasca.Security.override_applies_iff
+#print axioms Nasca.Security.pointer_override_first
+#print axioms Nasca.Security.no_override_no_change
+#print axioms Nasca.Security.no_finding_without_element
+#print axioms Nasca.Security.sensitive_is_reported
+#print axioms Nasca.Security.dismissal_is_reported
+#print axioms Nasca.Security.unused_iff
+#print axioms Nasca.Security.dictionary_well_formed
+#print axioms Nasca.Security.benign_names
+#print axioms Nasca.Security.sensitive_names

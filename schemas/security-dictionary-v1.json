@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "benign_heads": ["count", "counts", "limit", "limits", "length", "size", "type", "kind", "status", "policy", "expiry", "expiration", "expires", "in", "at", "ttl", "lifetime", "verified", "enabled", "required", "valid", "template", "endpoint", "format", "version", "schema"],
+  "rules": [
+    {"id": "password", "category": "secret", "confidence": "high", "names": ["password", "passwd", "pwd", "passphrase", "passcode"], "except": [], "formats": ["password"]},
+    {"id": "secret", "category": "secret", "confidence": "high", "names": ["secret"], "except": [], "formats": []},
+    {"id": "token", "category": "secret", "confidence": "high", "names": ["token", "jwt"], "except": ["pagetoken", "nexttoken", "previoustoken", "prevtoken", "continuationtoken", "cursortoken", "synctoken", "designtoken"], "formats": []},
+    {"id": "api-key", "category": "secret", "confidence": "high", "names": ["apikey", "accesskey", "secretkey", "privatekey", "signingkey", "encryptionkey", "sshkey"], "except": [], "formats": []},
+    {"id": "authorization", "category": "secret", "confidence": "high", "names": ["authorization", "cookie", "credential"], "except": [], "formats": []},
+    {"id": "one-time-code", "category": "secret", "confidence": "high", "names": ["otp", "totp", "mfacode", "verificationcode", "recoverycode", "backupcode"], "except": [], "formats": []},
+    {"id": "session", "category": "secret", "confidence": "medium", "names": ["sessionid", "sessionkey"], "except": [], "formats": []},
+    {"id": "pin", "category": "secret", "confidence": "medium", "names": ["pin"], "except": ["pincode"], "formats": []},
+    {"id": "card-number", "category": "financial", "confidence": "high", "names": ["cardnumber", "creditcard", "debitcard", "ccnumber"], "except": [], "formats": []},
+    {"id": "card-security-code", "category": "financial", "confidence": "high", "names": ["cvv", "cvc", "securitycode"], "except": [], "formats": []},
+    {"id": "bank-account", "category": "financial", "confidence": "high", "names": ["iban", "bankaccount", "accountnumber", "routingnumber", "sortcode"], "except": [], "formats": []},
+    {"id": "income", "category": "financial", "confidence": "medium", "names": ["salary", "income"], "except": [], "formats": []},
+    {"id": "health", "category": "health", "confidence": "high", "names": ["diagnosis", "medicalrecord", "bloodtype"], "except": [], "formats": []},
+    {"id": "national-id", "category": "pii", "confidence": "high", "names": ["ssn", "socialsecurity", "nationalid", "taxid", "passport", "driverlicense", "driverslicense", "aadhaar"], "except": [], "formats": []},
+    {"id": "birth-date", "category": "pii", "confidence": "high", "names": ["dob", "birthdate", "dateofbirth", "birthday"], "except": [], "formats": []},
+    {"id": "email", "category": "pii", "confidence": "high", "names": ["email", "emailaddress"], "except": [], "formats": ["email", "idn-email"]},
+    {"id": "phone", "category": "pii", "confidence": "high", "names": ["phone", "phonenumber", "telephone", "mobilenumber", "msisdn"], "except": [], "formats": []},
+    {"id": "person-name", "category": "pii", "confidence": "medium", "names": ["firstname", "lastname", "fullname", "middlename", "surname", "maidenname", "givenname", "familyname"], "except": [], "formats": []},
+    {"id": "postal-address", "category": "pii", "confidence": "medium", "names": ["streetaddress", "homeaddress", "postaladdress", "mailingaddress", "billingaddress", "shippingaddress", "addressline"], "except": [], "formats": []},
+    {"id": "location", "category": "pii", "confidence": "medium", "names": ["latitude", "longitude", "geolocation"], "except": [], "formats": []},
+    {"id": "demographic", "category": "pii", "confidence": "medium", "names": ["gender", "ethnicity", "religion", "nationality"], "except": [], "formats": []},
+    {"id": "username", "category": "pii", "confidence": "low", "names": ["username"], "except": [], "formats": []},
+    {"id": "postal-code", "category": "pii", "confidence": "low", "names": ["postalcode", "postcode", "zipcode", "pincode"], "except": [], "formats": []},
+    {"id": "ip-address", "category": "pii", "confidence": "low", "names": ["ipaddress", "clientip", "remoteip"], "except": [], "formats": ["ipv4", "ipv6"]}
+  ]
+}

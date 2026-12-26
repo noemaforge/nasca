@@ -19,4 +19,5 @@ import NascaProofs.Context
 import NascaProofs.SchemaInline
 import NascaProofs.Constraint
 import NascaProofs.GapSummary
+import NascaProofs.Security
 import NascaProofs.Audit

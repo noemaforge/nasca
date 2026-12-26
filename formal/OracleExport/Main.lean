@@ -29,6 +29,7 @@ import OracleExport.ContextVectors
 import OracleExport.SchemaInlineVectors
 import OracleExport.ConstraintVectors
 import OracleExport.GapSummaryVectors
+import OracleExport.SecurityVectors
 
 open Nasca.Oracle
 
@@ -53,7 +54,8 @@ def allVectors : List Vectors := [
   ContextVectors.vectors,
   SchemaInlineVectors.vectors,
   ConstraintVectors.vectors,
-  GapSummaryVectors.vectors
+  GapSummaryVectors.vectors,
+  SecurityVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do
