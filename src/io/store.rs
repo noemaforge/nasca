@@ -1620,6 +1620,23 @@ impl StoreTx<'_> {
         Ok(())
     }
 
+    /// Delete the response excerpts that probe mismatches left in requeue tasks,
+    /// and return how many there were. The tasks stay as they are otherwise,
+    /// with their status and lease.
+    pub fn delete_response_excerpts(&mut self) -> StoreResult<usize> {
+        // SQLite may test the conditions in any order, and `json_type` fails on
+        // text that is not JSON.
+        let deleted = self.tx.execute(
+            "UPDATE tasks SET payload_json = json_remove(payload_json, '$.response_json')
+             WHERE kind = 'requeue'
+               AND CASE WHEN json_valid(payload_json)
+                        THEN json_type(payload_json, '$.response_json') IS NOT NULL
+                        ELSE 0 END",
+            [],
+        )?;
+        Ok(deleted)
+    }
+
     /// Read the workspace metadata row inside the transaction, if initialized.
     pub fn get_meta(&self) -> StoreResult<Option<Meta>> {
         read_meta_on(&self.tx)

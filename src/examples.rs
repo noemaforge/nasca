@@ -148,6 +148,9 @@ pub struct ExamplesReport {
     pub mode: Option<ExamplesMode>,
     /// Captured responses in the workspace; for `drop`, those that were deleted.
     pub captured: usize,
+    /// For `drop`, the response excerpts that were deleted from requeue tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpts: Option<usize>,
     /// Examples in the contract.
     pub merged: usize,
     /// Captured responses that a filter kept out.
@@ -187,6 +190,7 @@ impl ExamplesReport {
         Some(Self {
             mode,
             captured,
+            excerpts: None,
             merged,
             skipped: decisions.len() - merged,
             decisions,

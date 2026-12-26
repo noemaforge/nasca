@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not name are left out, and the result lists every decision. The sidecar
   (format version `1.2`) records each example as `observed-example`, which is not an
   evidence grade. The fingerprint does not change. The bodies are stored unfiltered in
-  `.nasca/state.db`, and `--examples drop` deletes them. The workspace schema is now
+  `.nasca/state.db`, and `--examples drop` deletes them, together with the response
+  excerpts that probe mismatches leave in requeue tasks. The workspace schema is now
   version 6. The filter is modelled and proved in `formal/NascaProofs/Evidence.lean`.
 
 - `nasca export --out DIR` writes a self-contained contract bundle (issue #136):

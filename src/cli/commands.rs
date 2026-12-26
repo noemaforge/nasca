@@ -981,7 +981,7 @@ pub struct AssembleArgs {
     /// Show responses captured by `nasca probe --capture-examples`: `redact`
     /// puts a placeholder in place of what the security review flags, `skip`
     /// leaves out every response with something flagged in it, and `drop` shows
-    /// none and deletes them. Persisted and reused by later assemblies.
+    /// none and deletes them and the excerpts in requeue tasks. Persisted and reused by later assemblies.
     #[arg(long = "examples", value_name = "MODE")]
     pub examples: Option<crate::examples::ExamplesMode>,
 }
@@ -3436,7 +3436,11 @@ fn example_lines(report: &crate::examples::ExamplesReport) -> String {
             );
         }
         Some(ExamplesMode::Drop) => {
-            return format!("captured examples: {} deleted\n", report.captured);
+            return format!(
+                "captured examples: {} deleted, and {} response excerpts in requeue tasks\n",
+                report.captured,
+                report.excerpts.unwrap_or_default()
+            );
         }
         Some(ExamplesMode::Redact | ExamplesMode::Skip) => {}
     }

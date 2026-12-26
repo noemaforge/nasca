@@ -566,7 +566,7 @@ sensitive values. Nasca keeps the choice, and later assemblies follow it:
 |---|---|---|
 | `redact` | is replaced, for example by `"[redacted:pii]"` | is shown |
 | `skip` | | is not shown |
-| `drop` | | no response is shown, and all captured bodies are deleted |
+| `drop` | | no response is shown, and all captured bodies and the [excerpts in requeue tasks](#sanitization-and-requeue-payloads) are deleted |
 
 If another Nasca process has the workspace open during `drop`, deleted bodies can
 stay in the files of `.nasca/` until it closes.
@@ -602,8 +602,10 @@ add an override for it.
 Whole response bodies are kept only on request, see
 [Captured examples](#captured-examples). Without a request, a mismatch still keeps an
 excerpt of the body in its requeue task. Only values with secret-looking names are
-redacted there, so it can hold personal data, and
-`nasca assemble --examples drop` does not delete it.
+redacted there, so it can hold personal data. `nasca assemble --examples drop`
+deletes these excerpts, also when nothing was captured. The tasks stay open with
+their pointer, status and reason. A pointer can name a field that only the response
+has. The next probe that finds a mismatch keeps an excerpt again.
 
 Probe summaries are sanitized: `ProbeRunResult` serializes and debugs
 only its `ProbeRunSummary`, which contains `base_url`, `auth_configured`,
@@ -723,7 +725,8 @@ tool calls of `nasca serve`:
   after joining every path.
 - **Capture made-up data.** `--capture-examples` stores whole response bodies in
   the workspace. Run it against test data where you can, and delete the bodies
-  with `nasca assemble --examples drop` when you are done.
+  and the excerpts in requeue tasks with `nasca assemble --examples drop` when you
+  are done.
 - **Inspect sanitized output.** Summaries and errors omit auth values,
   response bodies, saved variable values, and resolved paths; requeue response
   excerpts are redacted and truncated, but still treat workspace state as
