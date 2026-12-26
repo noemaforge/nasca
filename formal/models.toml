@@ -218,3 +218,13 @@ read_digest = "v1:sha256:84a9ef6ffa3b46c9c3727aa61778dec11783656e95295065cb31971
 rust = [
   "src/core/constraint.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/GapSummary.lean"
+read_against = "b77d2431be9e"
+read_digest = "v1:sha256:047699a552d45e2c8afac51b807359bb71f0e2a07a57964f6627e15c8edcdb48"
+# Classifying an element (`src/completeness.rs`) and splitting a pointer into
+# tokens are outside the model.
+rust = [
+  "src/core/gap_summary.rs",
+]
