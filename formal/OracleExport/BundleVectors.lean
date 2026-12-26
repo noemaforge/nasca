@@ -4,7 +4,7 @@
 Every pairing of the element lists and the entry lists below: complete and
 incomplete evidence, optional elements, uncited entries, orphaned evidence,
 duplicate pointers, and elements of two operations and of none. Also every
-pairing of parameter lists and of security values, and operation names whose
+pairing of parameter lists, path items of up to three layers, security values, and operation names whose
 ids are missing, unique, shared, or equal to a route.
 -/
 import NascaProofs.Bundle
@@ -68,6 +68,13 @@ def pairs (f : List Element → List Entry → Json) : List Json :=
 def parameterLists : List (List Parameter) :=
   [[], [⟨1, 10⟩], [⟨1, 11⟩], [⟨2, 20⟩], [⟨1, 12⟩, ⟨2, 21⟩], [⟨3, 30⟩, ⟨1, 13⟩, ⟨2, 22⟩]]
 
+/-- Path items of up to three layers. -/
+def layerLists : List (List (List Parameter)) :=
+  [[]] ++ parameterLists.map (fun a => [a]) ++
+    (parameterLists.flatMap fun a => parameterLists.map fun b => [a, b]) ++
+    parameterLists.flatMap fun a => parameterLists.flatMap fun b =>
+      parameterLists.map fun c => [a, b, c]
+
 def parametersJson (parameters : List Parameter) : Json :=
   arr (parameters.map fun p => Json.mkObj [("key", toJson p.key), ("value", toJson p.value)])
 
@@ -98,6 +105,10 @@ def vectors : Vectors := {
       cases := parameterLists.flatMap fun operation => parameterLists.map fun path =>
         case (Json.mkObj [("operation", parametersJson operation), ("path", parametersJson path)])
           (parametersJson (effectiveParameters operation path)) },
+    { lean := "member", rust := "member",
+      cases := layerLists.flatMap fun layers => [1, 2, 3, 4].map fun key =>
+        case (Json.mkObj [("layers", arr (layers.map parametersJson)), ("key", toJson key)])
+          (optionJson (member layers key)) },
     { lean := "effectiveSecurity", rust := "effective_security",
       cases := [none, some 1].flatMap fun operation => [none, some 2].map fun document =>
         case (Json.mkObj [("operation", optionJson operation), ("document", optionJson document)])

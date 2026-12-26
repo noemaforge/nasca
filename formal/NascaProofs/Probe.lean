@@ -348,6 +348,73 @@ theorem negative_requeue_iff (place : Place) (expected : List Nat)
   simp only [reconcileNegative]
   cases negativeVerdict place expected status <;> simp [negativeFails]
 
+/-! ## Which route a step calls -/
+
+/-- The places of `true`. -/
+def places (fits : List Bool) : List Nat :=
+  (List.range fits.length).filter fun i => fits[i]? == some true
+
+/-- The only route that fits. When several do, as `{id:[0-9]+}` and `{slug:[a-z]+}` in
+the same place, the step does not say which one it calls, and a response must not
+confirm the wrong one. -/
+def onlyOne (fits : List Bool) : Option Nat :=
+  match places fits with
+  | [i] => some i
+  | _ => none
+
+/-- The route that a step calls. `calls` says which routes fit the path that is sent. A
+negative step also names its operation as the contract does (`named`), and that decides
+when it names any route. -/
+def selectRoute (named : Option (List Bool)) (calls : List Bool) : Option Nat :=
+  match named with
+  | none => onlyOne calls
+  | some named => if places named = [] then onlyOne calls else onlyOne named
+
+theorem mem_places (fits : List Bool) (i : Nat) :
+    i ∈ places fits ↔ fits[i]? = some true := by
+  simp only [places, List.mem_filter, List.mem_range, beq_iff_eq, and_iff_right_iff_imp]
+  intro h
+  exact (List.getElem?_eq_some_iff.mp h).1
+
+/-- A route is chosen exactly when it fits and no other one does. -/
+theorem onlyOne_iff (fits : List Bool) (i : Nat) :
+    onlyOne fits = some i ↔
+      fits[i]? = some true ∧ ∀ j, fits[j]? = some true → j = i := by
+  have nodup : (places fits).Nodup := List.nodup_range.filter _
+  have mem := mem_places fits
+  unfold onlyOne
+  revert nodup mem
+  cases places fits with
+  | nil => intro _ mem; simp [← mem]
+  | cons a rest =>
+    cases rest with
+    | nil =>
+      intro _ mem
+      simp only [← mem, List.mem_singleton, Option.some.injEq]
+      constructor
+      · rintro rfl; exact ⟨rfl, fun _ h => h⟩
+      · rintro ⟨h, _⟩; exact h.symm
+    | cons b rest =>
+      intro nodup mem
+      simp only [← mem, reduceCtorEq, false_iff, not_and]
+      intro _ all
+      have ha := all a (by simp)
+      have hb := all b (by simp)
+      simp [ha, hb] at nodup
+
+/-- An ordinary step confirms a route only when it can have called no other. -/
+theorem selected_route_is_the_only_one (calls : List Bool) (i j : Nat)
+    (h : selectRoute none calls = some i) (hj : calls[j]? = some true) : j = i :=
+  ((onlyOne_iff calls i).mp h).2 j hj
+
+/-- A negative step never falls back to another route than those it names. -/
+theorem named_route_decides (named calls : List Bool) (i k : Nat)
+    (h : selectRoute (some named) calls = some i) (hk : named[k]? = some true) :
+    named[i]? = some true := by
+  have hne : places named ≠ [] := List.ne_nil_of_mem ((mem_places named k).mpr hk)
+  simp only [selectRoute, hne, ite_false] at h
+  exact ((onlyOne_iff named i).mp h).1
+
 /-! ## Invalid values -/
 
 /-- The rule of the contract that a value breaks. -/

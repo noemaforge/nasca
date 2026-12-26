@@ -152,6 +152,10 @@ import NascaProofs.Serve
 #print axioms Nasca.Probe.unjudged_needs_naming
 #print axioms Nasca.Probe.named_statuses_are_exact
 #print axioms Nasca.Probe.negative_requeue_iff
+#print axioms Nasca.Probe.mem_places
+#print axioms Nasca.Probe.onlyOne_iff
+#print axioms Nasca.Probe.selected_route_is_the_only_one
+#print axioms Nasca.Probe.named_route_decides
 #print axioms Nasca.Probe.word_unreadable
 #print axioms Nasca.Probe.wrongValues_wrong
 #print axioms Nasca.Probe.length_le_longest
@@ -446,6 +450,8 @@ import NascaProofs.Serve
 #print axioms Nasca.Bundle.mem_effectiveParameters
 #print axioms Nasca.Bundle.path_parameter_in_force
 #print axioms Nasca.Bundle.own_parameter_wins
+#print axioms Nasca.Bundle.member_isSome_iff
+#print axioms Nasca.Bundle.first_layer_wins
 #print axioms Nasca.Bundle.effectiveSecurity_eq_none_iff
 #print axioms Nasca.Bundle.filter_length_one_unique
 #print axioms Nasca.Bundle.operationKey_injective

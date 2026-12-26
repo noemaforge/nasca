@@ -252,6 +252,21 @@ def patternCases : List (Nat × Nat × List Char) :=
 def startsIn (starts text : List Char) : Bool :=
   text.head?.any starts.contains
 
+/-- Every list of up to four truth values. -/
+def boolLists : List (List Bool) :=
+  let longer := fun (lists : List (List Bool)) =>
+    lists.flatMap fun list => [false :: list, true :: list]
+  let one := longer [[]]
+  let two := longer one
+  let three := longer two
+  [[]] ++ one ++ two ++ three ++ longer three
+
+def routeCases : List (Option (List Bool) × List Bool) :=
+  boolLists.map (fun calls => (none, calls)) ++
+    boolLists.flatMap fun (named : List Bool) =>
+      (boolLists.filter fun calls => calls.length == named.length).map fun calls =>
+        (some named, calls)
+
 def vectors : Vectors := {
   model := "Probe"
   leanFile := "Probe"
@@ -290,6 +305,10 @@ def vectors : Vectors := {
           ("observation", observationJson o),
           ("state", stateJson s)
         ]) (outcomeJson (reconcile o s)) },
+    { lean := "selectRoute", rust := "select_route",
+      cases := routeCases.map fun (named, calls) =>
+        case (Json.mkObj [("named", (named.map toJson).getD Json.null), ("calls", toJson calls)])
+          (((selectRoute named calls).map toJson).getD Json.null) },
     { lean := "reconcileNegative", rust := "reconcile_negative",
       cases := negativeCases.map fun (place, expected, status, s) =>
         case (Json.mkObj [
