@@ -1646,8 +1646,9 @@ fn leave_out_foreign_arguments(tokens: &mut [Raw<'_>]) {
     }
 }
 
-/// The end of the argument at `at` when it is the handler's own request or a part
-/// of it: `req`, `req.wire()`, `self.req.head`, `r.req.rx.view_of()`. `mounted`
+/// Where the handler's own request, or a part of it, that starts at `at` ends:
+/// `req`, `req.wire()`, `self.req.head`, `r.req.rx.view_of()`. Anything after it
+/// but the end of the argument makes it something else. `mounted`
 /// allows the whole of `r: http.At<R>`.
 fn own_request(tokens: &[Raw<'_>], at: usize, mounted: bool) -> Option<usize> {
     let mut at = skip_newlines(tokens, at);
@@ -1676,8 +1677,7 @@ fn own_request(tokens: &[Raw<'_>], at: usize, mounted: bool) -> Option<usize> {
         at = skip_newlines(tokens, at);
         match member(at) {
             Some("wire" | "head" | "rx" | "view_of") => at += 2,
-            Some(_) => return None,
-            None => return Some(at),
+            _ => return Some(at),
         }
         if tokens.get(at..at + 2) == Some(&[Raw::Opener(PAREN), Raw::Closer(PAREN)]) {
             at += 2;

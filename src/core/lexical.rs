@@ -1971,6 +1971,9 @@ mod tests {
             contents(Family::Blood, "\"$${\" + \"n\" + \"}\""),
             ["$${", "n", "}"]
         );
+        // The brackets in an expression are its own.
+        let line = r#"f("${g({}, "a")}", "n")"#;
+        assert_eq!(contents(Family::Blood, line), [r#"${g({}, "a")}"#, "n"]);
     }
 
     /// Nested and unclosed forms must give an answer, in time.
