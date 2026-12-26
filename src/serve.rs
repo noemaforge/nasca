@@ -324,7 +324,6 @@ struct Endpoint {
 }
 
 /// A contract that is being served.
-#[derive(Debug)]
 pub struct Api {
     base: Url,
     grant: Grant,
@@ -346,6 +345,15 @@ struct AboutArgs {
     text: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
+}
+
+/// Without the token.
+impl fmt::Debug for Api {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Api")
+            .field("summary", &self.summary())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Api {
