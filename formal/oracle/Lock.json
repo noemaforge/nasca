@@ -1,6 +1,6 @@
 {
 "model": "Lock",
-"lean": "formal/NascaProofs/formal/NascaProofs/Lock.lean.lean",
+"lean": "formal/NascaProofs/Lock.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

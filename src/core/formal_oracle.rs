@@ -42,6 +42,7 @@ mod tests {
         model_diff_fingerprints, model_field_value, model_fingerprint, model_is_prose_field,
         model_is_structural_field,
     };
+    use crate::core::gap_summary::{self as gap_core, Status, Tally, rebase};
     use crate::core::lexical::{Family, family_of, scan_text};
     use crate::core::lock::{
         self as lock_core, Drift, Lock, LockState, Outcome, Working, check_lock, combined_exit,
@@ -83,6 +84,7 @@ mod tests {
     const CLAIM_SCAN_JSON: &str = include_str!("../../formal/oracle/ClaimScan.json");
     const LEXICAL_JSON: &str = include_str!("../../formal/oracle/Lexical.json");
     const ROUTE_ANCHOR_JSON: &str = include_str!("../../formal/oracle/RouteAnchor.json");
+    const GAP_SUMMARY_JSON: &str = include_str!("../../formal/oracle/GapSummary.json");
     const PROBE_REPLAY_JSON: &str = include_str!("../../formal/oracle/ProbeReplay.json");
     const SCHEMA_INLINE_JSON: &str = include_str!("../../formal/oracle/SchemaInline.json");
     const CONSTRAINT_JSON: &str = include_str!("../../formal/oracle/Constraint.json");
@@ -3459,6 +3461,63 @@ mod tests {
                     Value::clone,
                 ),
 
+                // GapSummary
+                ("GapSummary", "summarize") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "summarize input";
+                        let object = expect_object(value, context);
+                        let rows = parse_vec(get(object, "rows", context), context, |row| {
+                            let row = expect_object(row, "summarize row");
+                            let status = match get(row, "status", context).as_str() {
+                                Some("known") => Status::Known,
+                                Some("absent") => Status::Absent,
+                                Some("unknown") => Status::Unknown,
+                                Some("notApplicable") => Status::NotApplicable,
+                                other => panic!("{context}: status {other:?}"),
+                            };
+                            (expect_u64(get(row, "capability", context), context), status)
+                        });
+                        (expect_u64(get(object, "probe", context), context), rows)
+                    },
+                    |(probe, rows)| {
+                        let summary = gap_core::summarize(rows, &probe);
+                        let tally =
+                            |tally: Tally| json!({"known": tally.known, "unknown": tally.unknown});
+                        let gaps: Value = summary
+                            .gaps
+                            .iter()
+                            .map(|(capability, unknown)| {
+                                json!({"capability": capability, "unknown": unknown})
+                            })
+                            .collect();
+                        json!({
+                            "documented": tally(summary.documented),
+                            "probed": tally(summary.probed),
+                            "gaps": gaps,
+                        })
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("GapSummary", "rebase") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "rebase input");
+                        ["old", "new", "pointer"]
+                            .map(|key| pointer_text(get(object, key, "rebase input")))
+                    },
+                    |[old, new, pointer]| {
+                        pointer_tokens(&rebase(&old, &new, &pointer).unwrap_or(pointer))
+                    },
+                    parse_u64s,
+                    |value| json!(value),
+                ),
+
                 // Bundle
                 ("Bundle", "gaps") => replay(
                     model,
@@ -3841,13 +3900,41 @@ mod tests {
     }
 
     #[test]
+    fn replays_gap_summary_oracle_vectors() {
+        let (functions, cases) = replay_model("GapSummary", GAP_SUMMARY_JSON);
+        assert_eq!((functions, cases), (2, 2625));
+    }
+
+    /// Tokens such as `1` and `12` where one starts another, to show that only
+    /// whole tokens match.
+    fn pointer_text(value: &Value) -> String {
+        parse_u64s(value)
+            .iter()
+            .map(|token| "/1".to_owned() + &"2".repeat(expect_index(*token)))
+            .collect()
+    }
+
+    /// The tokens that [`pointer_text`] wrote.
+    fn pointer_tokens(pointer: &str) -> Vec<u64> {
+        pointer
+            .split('/')
+            .skip(1)
+            .map(|token| u64::try_from(token.len()).expect("token"))
+            .collect()
+    }
+
+    fn expect_index(token: u64) -> usize {
+        usize::try_from(token).expect("token") - 1
+    }
+
+    #[test]
     fn replays_probe_replay_oracle_vectors() {
         let (functions, cases) = replay_model("ProbeReplay", PROBE_REPLAY_JSON);
         assert_eq!((functions, cases), (3, 614));
     }
 
     #[test]
-    fn oracle_files_contain_all_105_function_entries_and_53093_cases() {
+    fn oracle_files_contain_all_107_function_entries_and_55718_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -3869,6 +3956,7 @@ mod tests {
             ("Context", CONTEXT_JSON, 6, 4132),
             ("SchemaInline", SCHEMA_INLINE_JSON, 3, 4850),
             ("Constraint", CONSTRAINT_JSON, 5, 9972),
+            ("GapSummary", GAP_SUMMARY_JSON, 2, 2625),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -3882,7 +3970,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 105);
-        assert_eq!(total_cases, 53093);
+        assert_eq!(total_functions, 107);
+        assert_eq!(total_cases, 55718);
     }
 }

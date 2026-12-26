@@ -1,6 +1,6 @@
 {
 "model": "ProbeReplay",
-"lean": "formal/NascaProofs/formal/NascaProofs/ProbeReplay.lean.lean",
+"lean": "formal/NascaProofs/ProbeReplay.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

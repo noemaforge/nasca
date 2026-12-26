@@ -1,6 +1,6 @@
 {
 "model": "ParamKey",
-"lean": "formal/NascaProofs/formal/NascaProofs/ParamKey.lean.lean",
+"lean": "formal/NascaProofs/ParamKey.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

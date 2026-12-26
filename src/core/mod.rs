@@ -19,6 +19,7 @@ pub mod evidence;
 pub mod fingerprint;
 pub mod formal_oracle;
 pub mod fragment;
+pub mod gap_summary;
 pub mod lexical;
 pub mod lock;
 pub mod merge;

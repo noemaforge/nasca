@@ -1,6 +1,6 @@
 {
 "model": "SchemaInline",
-"lean": "formal/NascaProofs/formal/NascaProofs/SchemaInline.lean.lean",
+"lean": "formal/NascaProofs/SchemaInline.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

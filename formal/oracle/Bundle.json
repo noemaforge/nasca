@@ -1,6 +1,6 @@
 {
 "model": "Bundle",
-"lean": "formal/NascaProofs/formal/NascaProofs/Bundle.lean.lean",
+"lean": "formal/NascaProofs/Bundle.lean",
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [

@@ -184,7 +184,7 @@ def wrapped : List (List Token) :=
 
 def vectors : Vectors := {
   model := "RouteAnchor"
-  leanFile := "formal/NascaProofs/RouteAnchor.lean"
+  leanFile := "RouteAnchor"
   notes := ["Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."]
   fns := [
     { lean := "anchorMatches", rust := "anchor_matches",

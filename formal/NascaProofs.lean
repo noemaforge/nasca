@@ -18,4 +18,5 @@ import NascaProofs.BundleTrust
 import NascaProofs.Context
 import NascaProofs.SchemaInline
 import NascaProofs.Constraint
+import NascaProofs.GapSummary
 import NascaProofs.Audit

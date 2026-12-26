@@ -64,7 +64,7 @@ def pairs (f : List File → List File → List Nat) : List Json :=
 
 def vectors : Vectors := {
   model := "BundleTrust"
-  leanFile := "formal/NascaProofs/BundleTrust.lean"
+  leanFile := "BundleTrust"
   notes := ["Names, digests, key ids, keys and signatures are opaque natural numbers. A null signature is an unsigned manifest. A signature is valid when its value equals key + rest + the sum of name * digest over files. Verdicts with fields are arrays, [\"contents\", keyId, mismatched, extra] among them."]
   fns := [
     { lean := "mismatched", rust := "mismatched", cases := pairs mismatched },

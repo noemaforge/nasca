@@ -75,7 +75,7 @@ def contracts : List Contract :=
 
 def vectors : Vectors := {
   model := "SchemaInline"
-  leanFile := "formal/NascaProofs/SchemaInline.lean"
+  leanFile := "SchemaInline"
   notes := ["A schema is {\"ref\": name} or {\"label\": label, \"fields\": [[key, schema], ...]}. Names, labels and keys are opaque natural numbers. An alignment is a pair, or null when it gives up. In a list of replaced references `false` marks the original."]
   fns := [
     { lean := "align", rust := "align",

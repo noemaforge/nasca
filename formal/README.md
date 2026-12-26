@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, and Constraint. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, Constraint, and GapSummary. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -65,6 +65,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Context.lean` | What a budgeted contract view shows and counts as left out (issue #147) — mirrors `src/core/context.rs`. |
 | `NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to (issue #190) — mirrors `src/core/schema_inline.rs`. |
 | `NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails (issues #159, #164) — mirrors `src/core/constraint.rs`. |
+| `NascaProofs/GapSummary.lean` | The short completeness summary of `assemble` and `verify`, and the pointer a gap is listed under (issues #158, #163) — mirrors `src/core/gap_summary.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -87,7 +88,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(488 in total), including all supporting lemmas, and
+(513 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -375,6 +376,19 @@ function, so `tests/issue147.rs` compares the bytes instead.
 - `null_iff_nullable`: a written `enum` accepts `null` exactly when the field may
   be `null`.
 
+### `GapSummary.lean` (`src/core/gap_summary.rs`)
+
+- `summary_gap_iff`: a capability is listed exactly when one of its elements is
+  unknown. Probing is counted apart and never listed.
+- `parts_add_up`, `gaps_add_up`, `no_gaps_iff`: the two parts of the summary add up
+  to the totals of `nasca report`, and the listed gaps to the number of unknowns.
+- `unknown_row_counts`, `settled_rows_do_not_count`: a new unknown element always
+  shows, and one that is absent or cannot apply changes nothing.
+- `gaps_sorted`: the capability with the most unknowns comes first.
+- `rebase_below`, `rebase_elsewhere`, `rebase_injective`, `rebase_back`: a pointer
+  below the old base moves below the new one and any other stays, two elements of
+  one operation stay two, and the stored spelling can be found again.
+
 ## Model boundaries
 
 **What Lean proves.** The finite and shallowly inductive decision logic of the
@@ -429,7 +443,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, and `Constraint` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, and `GapSummary` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

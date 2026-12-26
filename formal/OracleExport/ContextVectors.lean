@@ -76,7 +76,7 @@ def budgets (contract : Contract) : List Nat :=
 
 def vectors : Vectors := {
   model := "Context"
-  leanFile := "formal/NascaProofs/Context.lean"
+  leanFile := "Context"
   notes := ["Costs, pointers, grades and citations are opaque natural numbers. A marker is [group, number]. The marker cost is 2 for details, 4 for schemas, 1 for fields and 3 for flags, plus number * number % 5. A null plan is a refused budget."]
   fns := [
     { lean := "items", rust := "items",

@@ -83,7 +83,7 @@ def seen : List (List Nat) := [[], [1], [2], [1, 2], [2, 1], [1, 1], [1, 2, 3]]
 
 def vectors : Vectors := {
   model := "ProbeReplay"
-  leanFile := "formal/NascaProofs/ProbeReplay.lean"
+  leanFile := "ProbeReplay"
   notes := ["A path segment is null for a variable or parameter and a natural number for a literal. Runs are [element, observation] pairs; a null observation is an attempt without an answer. Compared rows are listed in ascending element order; the model keeps first-seen order, which the Rust does not promise."]
   fns := [
     { lean := "planProblems", rust := "plan_problems",
