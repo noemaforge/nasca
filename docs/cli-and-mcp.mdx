@@ -2154,10 +2154,9 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
   whose cited file or lines do not exist at `A` is reported as `status:
   "not_found"` with the reason `fileMissing` or `rangeInvalid`, as in
   `verify-citations` (issue #176). A misspelled path or a line past the end of
-  the file is therefore never counted as unchanged. The snippet is not checked. The
-  cited files must be in the local object store: in a partial clone that lacks
-  one, the query fails with `git_error` and names the file.
-  Present
+  the file is therefore never counted as unchanged. The snippet is not checked.
+  The cited files must be in the local object store: in a partial clone that
+  lacks one, the query fails with `git_error` and names the file. Present
   revisions are cached by spelling, so many claims sharing one `rev` spawn one
   `git rev-parse`. With `--context N`, a change landing within `N` lines of
   the cited range also returns the claim as `status: "nearby"`
@@ -2187,7 +2186,7 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
   |---|---|
   | `removed` | At least one of the cited lines, or the whole file, was **added** since `OLD`. |
   | `changed` | Cited lines were edited or replaced since `OLD`, or lines were removed between them. A new line next to an edited one reads `changed` too. |
-  | `nearby` | Only with `--context N`: the change is within `N` lines of the cited lines. A removal just before or after them is reported only this way. |
+  | `nearby` | Only with `--context N`: the change is within `N` lines of the cited lines. In a file that was not renamed, a removal just before or after them is reported only this way. |
   | `renamed` | The file was renamed since `OLD` and the cited lines are the same (the content of a binary file may differ). `renamed_to` is the **old** path. |
   | `binary` | The file is binary and was edited since `OLD`. |
   | `not_found` status | The claim does not match `NEW`: the file or the lines are not there. |
