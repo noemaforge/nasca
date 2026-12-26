@@ -54,7 +54,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic/permutation-invariant fingerprinting, prose-edit invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness — mirrors `src/core/fingerprint.rs`. |
 | `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, port-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
-| `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
+| `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, claims missing at the base, repository-wide symbol-scan eligibility, and what a search may say after skipping files — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
 | `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issues #185 and #191) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
@@ -88,7 +88,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(540 in total), including all supporting lemmas, and
+(560 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -222,14 +222,19 @@ refusal.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `summary_conservation` | `citations --claims`: every claim is counted once, and `checked = matched + not_comparable + unchanged + filtered`. |
+| `summary_conservation` | `citations --claims`: every claim is counted once, and `checked = matched + not_comparable + not_found + unchanged + filtered`. |
 | `filtered_never_unchanged` / `filtered_changed_claim_not_unchanged` | A claim excluded by `--file`/`--lines` is `filtered`, never `unchanged`, even when its lines changed (the old count's bug). |
-| `unchanged_means_considered` / `file_mode_no_unchanged` | `unchanged` means considered in `--changed` mode, comparable, with no overlap; a `--file` query has none. |
+| `unchanged_means_considered` / `file_mode_no_unchanged` | `unchanged` means considered in `--changed` mode, comparable, with its lines at `A` and no overlap; a `--file` query has none. |
+| `located_iff` / `file_missing_iff` / `not_located_is_not_found` / `unchanged_lines_exist` / `not_found_means_missing_at_base` | Issue #176: a claim whose file or lines do not exist at `A` is `not_found`, with the reason `fileMissing` or `rangeInvalid`. It is never `unchanged`, and `unchanged` implies that every cited line exists at `A`. |
+| `location_matters_only_when_compared` | A claim need only be looked up at `A` when it passes the filters and its revision is `A`. |
 | `filtered_ignores_rev` | Review F12: a claim excluded by `--file`/`--lines` is `filtered` whether or not its `rev` resolves, so its `rev` is never resolved. |
-| `symbol_hit_is_eligible` / `ineligible_never_hits` | A repository-wide `elsewhere_in_repo` hit is always an eligible file containing the symbol; ineligible files never affect the result. |
-| `prose_never_eligible` / `prose_not_eligible` / `markdown_only_occurrence_is_absent` | Prose/data extensions (unless cited in the query) and extensionless files are never eligible: a symbol only in `README.md` prose is `absent`. |
+| `symbol_hit_is_eligible` / `ineligible_never_hits` | A repository-wide `elsewhere_in_repo` hit is always an eligible file that is not cited for the symbol, was read, and contains the symbol; ineligible files never affect the result. |
+| `prose_never_eligible` / `prose_not_eligible` / `markdown_only_occurrence_is_absent` | Prose/data extensions (unless cited in the query) and extensionless files are never eligible: a symbol only in `README.md` prose is `absent`, when no file the search would look in was skipped. |
 | `other_languages_eligible` / `java_sibling_is_found` / `cited_extension_eligible` | Review F6: any extension outside the prose/data denylist is searched (a symbol moved to a Java sibling is found), and so is the cited file's own extension. |
-| Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`) | Fold invariants and hit membership used above; all are audited. |
+| `read_iff` / `raising_limit_keeps_reads` | Issue #177: the scan reads a file exactly when it is within `--max-file-bytes` (`0` = no limit) and has no NUL byte. A higher limit never loses a file. |
+| `no_hit_means_not_in_read_files` / `absent_iff_searched_everywhere` / `incomplete_iff` / `incomplete_counts_something` / `skips_counted_once` / `cited_files_do_not_count` / `oversized_only_occurrence_is_incomplete` | `absent` means that every eligible file was read and none has the symbol. When an eligible file was skipped, the answer is "not found, and the search was incomplete", with the number of files too large and binary. A cited file never counts: it was read in full before the scan. |
+| `complete_snippet_search_finds_all` / `snippet_hits_are_real` | `--relocate-across-files`: when the full search runs (no match in the file git says was renamed, and a snippet within `--max-span`) and skips nothing, it finds every other file with the snippet, before `--relocation-limit` is applied. Every file found has the snippet. |
+| Supporting lemmas (`summary_add_balanced`, `summarize_foldl_balanced`, `summarize_foldl_unchanged_zero`, `summarize_foldl_checked`, `firstSymbolHit_mem`, `skipCounts_cons`, `skipCounts_total_zero`, `symbolSkips_total_zero`) | Fold invariants, hit membership and skip counts used above; all are audited. |
 
 ### `Lexical.lean` (`src/core/lexical.rs`)
 

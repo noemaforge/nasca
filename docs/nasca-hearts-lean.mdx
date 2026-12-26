@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 540
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 560
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -74,7 +74,7 @@ Repository layout:
 | `formal/NascaProofs/Fingerprint.lean` | Structural-vs-prose split, deterministic/permutation-invariant fingerprinting, prose invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness. Mirrors `src/core/fingerprint.rs`. |
 | `formal/NascaProofs/PortGate.lean` | Port-gate delta classification/allow flags, evidence and skew rules, failure priority/exit mapping, and zero-flag pass iff equality. Mirrors `src/core/port_gate.rs`. |
 | `formal/NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, pin/read decisions, and root/repository path translation (issue #153). Mirrors `src/core/repo_scope.rs`. |
-| `formal/NascaProofs/ClaimScan.lean` | Claims-query status and summary conservation, and source-only repository-wide symbol-scan eligibility. Mirrors `src/core/claim_scan.rs`. |
+| `formal/NascaProofs/ClaimScan.lean` | Claims-query status and summary conservation, claims missing at the base, source-only repository-wide symbol-scan eligibility, and what a search may say after skipping files. Mirrors `src/core/claim_scan.rs`. |
 | `formal/NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer. Mirrors `src/core/lexical.rs`. |
 | `formal/NascaProofs/RouteAnchor.lean` | Which token spans declare a route in files without an adapter. Mirrors `src/core/route_anchor.rs`. |
 | `formal/NascaProofs/Bundle.lean` | What an exported contract bundle may claim. Mirrors `src/core/bundle.rs`. |
@@ -86,7 +86,7 @@ Repository layout:
 | `formal/NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to. Mirrors `src/core/schema_inline.rs`. |
 | `formal/NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails. Mirrors `src/core/constraint.rs`. |
 | `formal/NascaProofs/GapSummary.lean` | The short completeness summary, and the emitted pointer of a completeness row. Mirrors `src/core/gap_summary.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (540 in total). |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (560 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -110,7 +110,7 @@ from a repository checkout.
 | `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, anchored rename/cascade/ref suppression, permutation-invariant sorting | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.fingerprint_perm_invariant`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
 | `PortGate.lean` | `src/core/port_gate.rs` | `Flags`, `classifyDelta`, `deltasAllowed`, `evidenceMissingFails`, `skewFails`, `decideGate`, `gatePass`, `evidenceGap`, `portGatePass` | `Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal`, `Nasca.PortGate.rename_needs_both_flags`, `Nasca.PortGate.every_delta_classified`, `Nasca.PortGate.missing_evidence_fails`, `Nasca.PortGate.skew_fails_by_default` |
 | `RepoScope.lean` | `src/core/repo_scope.rs` | `RootFacts`, `classify`, `pinnedCommit`, `readScope`, `toGit`, `fromGit`, `scopePaths`, `readPath` | `Nasca.RepoScope.never_reads_unprefixed_inside_work_tree`, `Nasca.RepoScope.unindexed_reads_only_revisions_with_root`, `Nasca.RepoScope.uninitialized_submodule_refused`, `Nasca.RepoScope.untracked_copy_never_pins_outer_head`, `Nasca.RepoScope.subdir_claim_read_under_prefix`, `Nasca.RepoScope.path_round_trip`, `Nasca.RepoScope.scope_paths_inside`, `Nasca.RepoScope.classify_total` |
-| `ClaimScan.lean` | `src/core/claim_scan.rs` | `claimStatus`, `Summary.add`, `summarize`, `symbolScanEligible`, `firstSymbolHit` | `Nasca.ClaimScan.summary_conservation`, `Nasca.ClaimScan.filtered_never_unchanged`, `Nasca.ClaimScan.file_mode_no_unchanged`, `Nasca.ClaimScan.filtered_ignores_rev`, `Nasca.ClaimScan.ineligible_never_hits`, `Nasca.ClaimScan.other_languages_eligible`, `Nasca.ClaimScan.markdown_only_occurrence_is_absent` |
+| `ClaimScan.lean` | `src/core/claim_scan.rs` | `locateAtBase`, `claimStatus`, `Summary.add`, `summarize`, `symbolScanEligible`, `mayHit`, `scanSkip`, `firstSymbolHit`, `symbolAnswer`, `snippetSearch` | `Nasca.ClaimScan.summary_conservation`, `Nasca.ClaimScan.filtered_never_unchanged`, `Nasca.ClaimScan.unchanged_lines_exist`, `Nasca.ClaimScan.absent_iff_searched_everywhere`, `Nasca.ClaimScan.complete_snippet_search_finds_all`, `Nasca.ClaimScan.file_mode_no_unchanged`, `Nasca.ClaimScan.filtered_ignores_rev`, `Nasca.ClaimScan.ineligible_never_hits`, `Nasca.ClaimScan.other_languages_eligible`, `Nasca.ClaimScan.markdown_only_occurrence_is_absent` |
 | `Lexical.lean` | `src/core/lexical.rs` | `Family`, `rulesOf`, `familyOf`, `step`, `scanLine`, `scanText` | `Nasca.Lexical.quote_never_crosses_line`, `Nasca.Lexical.multiline_opens_only_if_terminated`, `Nasca.Lexical.file_ends_outside_comments`, `Nasca.Lexical.carried_string_origin`, `Nasca.Lexical.carried_string_blank`, `Nasca.Lexical.lines_independent`, `Nasca.Lexical.marker_blanks_rest`, `Nasca.Lexical.scanFrom_only_blanks` |
 | `RouteAnchor.lean` | `src/core/route_anchor.rs` | `Token`, `pathArgument`, `methodArgument`, `enumForm`, `anchorMatches` | `Nasca.RouteAnchor.anchor_needs_path`, `Nasca.RouteAnchor.anchor_needs_method`, `Nasca.RouteAnchor.other_method_head_never_matches`, `Nasca.RouteAnchor.bound_call_needs_declaration` |
 | `Bundle.lean` | `src/core/bundle.rs` | `gaps`, `orphans`, `sourceMap`, `operationPointers`, `effectiveParameters`, `effectiveSecurity`, `operationKeys` | `Nasca.Bundle.sourceMap_isSome_iff`, `Nasca.Bundle.row_comes_from_evidence`, `Nasca.Bundle.operations_share_no_pointer`, `Nasca.Bundle.operationKeys_nodup` |
@@ -122,7 +122,7 @@ from a repository checkout.
 | `SchemaInline.lean` | `src/core/schema_inline.rs` | `Schema`, `align`, `replaced`, `alignContracts` | `Nasca.SchemaInline.pass_means_same_shape`, `Nasca.SchemaInline.written_out_aligns`, `Nasca.SchemaInline.unexplained_schema_is_reported` |
 | `Constraint.lean` | `src/core/constraint.rs` | `valueAnchors`, `boundAnchors`, `keptValues`, `keptBounds`, `written` | `Nasca.Constraint.text_anchors_iff`, `Nasca.Constraint.bound_anchors_iff`, `Nasca.Constraint.dropping_widens`, `Nasca.Constraint.null_iff_nullable` |
 | `GapSummary.lean` | `src/core/gap_summary.rs` | `summarize`, `rebase` | `Nasca.GapSummary.summary_gap_iff`, `Nasca.GapSummary.parts_add_up`, `Nasca.GapSummary.gaps_add_up`, `Nasca.GapSummary.rebase_injective` |
-| `Audit.lean` | none (the axiom audit) | 540 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Audit.lean` | none (the axiom audit) | 560 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 

@@ -1588,7 +1588,7 @@ default stale claims, missing/orphan evidence, and a provenance mismatch are
 reported with exit `0` (matching workspace verify); `--strict` exits `1` on
 any of them.
 
-### `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`
+### `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N] [--max-file-bytes N]`
 
 Check a JSON list of citations against git commits **without a workspace, spec,
 adapter, or working-tree read** (issue #165).
@@ -1602,6 +1602,7 @@ nasca verify-citations claims.json --rev HEAD --ignore-indent
 nasca verify-citations claims.json --rev HEAD --per-claim-errors --json
 nasca verify-citations claims.json --rev v2 --relocate-across-files --from v1 --json
 nasca verify-citations claims.json --rev HEAD --relocate-across-files --relocation-limit 5 --json
+nasca verify-citations claims.json --rev HEAD --max-file-bytes 0  # search files of any size
 ```
 
 `CLAIMS` is a path to a JSON array; an empty array (or empty file) is bad
@@ -1657,8 +1658,8 @@ and whole-tree search is used instead. An invalid `--from` is bad input (exit
 `2`). If no rename match is found, all other eligible regular files at the
 target commit are searched for the snippet with `found_by: "search"`. The cited
 file itself is excluded from cross-file search. Cross-file search uses the same
-1 MiB size cap, binary NUL-byte skip, and symlink/gitlink/directory exclusion
-as the symbol fallback, honors `--max-span` and `--ignore-indent`, and shares
+`--max-file-bytes` limit, binary NUL-byte skip, and symlink/gitlink/directory
+exclusion as the symbol fallback, honors `--max-span` and `--ignore-indent`, and shares
 one path-sorted tree pass and one persistent `git cat-file --batch` process
 with unresolved symbol scans at the same commit (no per-file git process).
 Cross-file candidates follow any same-file candidates in path/line order and
@@ -1669,7 +1670,56 @@ relocation candidates exist (same-file-only included), `relocation.total`
 reports the total candidate count before the cross-file cap.
 `relocation.suggested` is present only for a unique same-file candidate or a
 unique rename match; a search match is never suggested, even when it is the
-only match. Without the flag the output is unchanged.
+only match.
+
+`--max-file-bytes N` sets the largest file, in bytes, that a search of the
+repository reads: the search for a symbol that is not in its cited file, and the
+`--relocate-across-files` search for a snippet. The default is `1048576`
+(1 MiB); `0` removes the limit. Files with a NUL byte are always skipped. Cited
+files are read whatever their size. The search holds one file in memory at a
+time.
+
+**Incomplete searches** (issue #177). A search that skipped files did not look
+everywhere, and the report says so:
+
+- `searches` has one entry per commit that was searched: `commit`,
+  `max_file_bytes`, `skipped` (`{"too_large": N, "binary": N}`),
+  `skipped_files` (`file`, `reason` and `bytes`, in path order, at most `50`)
+  and `skipped_files_truncated`. Zero counts mean that the search read every
+  file it wanted to. `searches` is absent when no search ran. A file is counted
+  once, however many claims needed it. The list covers only files that a search
+  would have read: for each claim not the file that it cites itself, and for a
+  symbol not prose or data files.
+- `search_skipped`, with the same two counts, is on each symbol result that is
+  `absent` when files were skipped in the search for that symbol. **`absent`
+  with `search_skipped` means "not found, but the search was incomplete";
+  `absent` without it means that no file it could be reported in has the
+  symbol.**
+- `search_skipped` on a claim's result says the same about its snippet. The
+  snippet may be in a skipped file, also when `relocation` lists candidates.
+  It is not set when a rename match was found, because then the other files are
+  not searched.
+- `snippet_over_max_span: true` on a failed claim's result means that its snippet
+  was not searched for at all, in the same file or in others, because it is
+  longer than `--max-span` allows (16 lines by default). The code may still
+  exist. Raise `--max-span`, or pass `0`, to search for it.
+
+```json
+"searches": [
+  {
+    "commit": "9a8b7c...",
+    "max_file_bytes": 1048576,
+    "skipped": { "too_large": 1, "binary": 0 },
+    "skipped_files": [
+      { "file": "src/generated.rs", "reason": "too_large", "bytes": 2310144 }
+    ],
+    "skipped_files_truncated": false
+  }
+]
+```
+
+The rules are modelled in `formal/NascaProofs/ClaimScan.lean`
+(`absent_iff_searched_everywhere`, `complete_snippet_search_finds_all`).
 
 **Input shape:**
 
@@ -1792,8 +1842,9 @@ array has `symbol` and one `outcome`:
   path-sorted repo-wide pass, and all such passes reuse one persistent `git
   cat-file --batch` process rather than starting a process per file. Each
   eligible regular tree entry is read at most once per commit, skipping binary
-  blobs (those containing a NUL byte) and blobs larger than 1 MiB; a symbol
-  that exists only in a skipped blob is therefore reported `absent`. Scanned
+  blobs (those containing a NUL byte) and blobs larger than `--max-file-bytes`
+  (default 1 MiB); a symbol that exists only in a skipped blob is reported
+  `absent` with `search_skipped`. Scanned
   blob bytes are dropped after lexing, and only a bounded per-file lexed-text
   cache (32 MiB / 4096 entries) is retained across symbols and claims. Cost is
   proportional to the number and size of eligible regular blobs at each commit
@@ -1946,6 +1997,14 @@ failed: 1
 result: fail (exit 1)
 ```
 
+A search that skipped files adds them before the last line:
+
+```text
+    symbol LargeOnly: absent (search incomplete: skipped 1 too large and 0 binary)
+search at 9a8b7c4 skipped 1 file(s) (limit 1048576 bytes): 1 too large, 0 binary
+  src/generated.rs: too_large (2310144 bytes)
+```
+
 A missing/unusable `git` binary is a runtime `git_error` (exit `1`), while a
 revision that git cannot resolve is `invalid_git_ref` (exit `2`).
 
@@ -1966,7 +2025,7 @@ prints invalid claims as `[index] id: invalidClaim - <detail>`.
 |---|---|
 | `0` | Every citation is valid. |
 | `1` | At least one citation failed; the full report is printed (human or `--json`) and stdout is not an error envelope. With `--per-claim-errors`, claims that fail validation are counted as failed `invalidClaim` results and exit `1` (with an empty claims list still exit `2`). A git runtime failure after input validation (for example missing/unusable `git` or a failed `ls-tree`/`cat-file` subprocess) also exits `1`: human mode prints `nasca: <message>` to stderr, and `--json` emits the structured error envelope with code `git_error` on stderr while stdout stays empty. |
-| `2` | Bad input: clap usage error (including an invalid `--max-span`, `--relocation-limit`, or `--from` without `--relocate-across-files`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it, and `--from` when `--relocate-across-files` is used), or unsafe citation path; or a root inside a git repository that does not track it (`repo_root_untracked`). With `--per-claim-errors`, claim-shape/path/duplicate-id/per-claim-rev problems become per-claim `invalidClaim` results instead, but malformed JSON, a non-array top level, an empty claims array, an invalid `--rev`, and an invalid `--from` still exit `2`. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, `repo_root_untracked`, or `usage_error`, and stdout stays empty. |
+| `2` | Bad input: clap usage error (including an invalid `--max-span`, `--relocation-limit`, `--max-file-bytes`, or `--from` without `--relocate-across-files`), unreadable/empty/malformed claims file, empty claims array, invalid claim shape (including unknown fields, missing both `snippet` and `symbols`, invalid symbols, non-string `id`/`file`/`rev`, negative/non-integer line numbers, duplicate ids, empty id/snippet/file, or no effective revision), invalid or unresolvable revision (including an explicitly supplied `--rev` even when every claim overrides it, and `--from` when `--relocate-across-files` is used), or unsafe citation path; or a root inside a git repository that does not track it (`repo_root_untracked`). With `--per-claim-errors`, claim-shape/path/duplicate-id/per-claim-rev problems become per-claim `invalidClaim` results instead, but malformed JSON, a non-array top level, an empty claims array, an invalid `--rev`, and an invalid `--from` still exit `2`. With `--json`, stderr receives the error envelope with code `invalid_input`, `invalid_git_ref`, `repo_root_untracked`, or `usage_error`, and stdout stays empty. |
 
 **Limits:** a valid snippet citation proves only that the quoted code exists at
 that commit (after normalization) within the cited range and span cap. A valid
@@ -2091,7 +2150,13 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
   `--- `/`+++ ` headers are never misparsed. Claims without a `rev` are
   compared as if cited at `A`; a claim with a `rev` that resolves to a
   different commit is reported as `status: "not_comparable"` with
-  `comparable: false` and a reason/detail, never silently skipped. Present
+  `comparable: false` and a reason/detail, never silently skipped. A claim
+  whose cited file or lines do not exist at `A` is reported as `status:
+  "not_found"` with the reason `fileMissing` or `rangeInvalid`, as in
+  `verify-citations` (issue #176). A misspelled path or a line past the end of
+  the file is therefore never counted as unchanged. The snippet is not checked.
+  The cited files must be in the local object store: in a partial clone that
+  lacks one, the query fails with `git_error` and names the file. Present
   revisions are cached by spelling, so many claims sharing one `rev` spawn one
   `git rev-parse`. With `--context N`, a change landing within `N` lines of
   the cited range also returns the claim as `status: "nearby"`
@@ -2104,9 +2169,35 @@ exit `2`; an absent `rev` is allowed). Two query forms are supported:
   raw status (`removed`/`renamed`). Results report overlap only: they never
   assert that a claim is wrong.
 
+  **Claims about the newer commit** (issue #178). `--changed` reads claims as
+  citing the first commit of the range. When the claims cite the newer one, as in
+  a review of a pull request, reverse the range:
+
+  ```bash
+  # Which claims about HEAD cite lines that changed since main?
+  nasca citations --claims claims.json --changed HEAD..main
+  ```
+
+  `A` is then the newer commit, so `base_commit` is `HEAD` and claims without a
+  `rev` are read as citing it. Everything describes going from the newer commit
+  back to the older one:
+
+  | `reason` | With `--changed NEW..OLD` |
+  |---|---|
+  | `removed` | At least one of the cited lines, or the whole file, was **added** since `OLD`. |
+  | `changed` | Cited lines were edited or replaced since `OLD`, or lines were removed between them. A new line next to an edited one reads `changed` too. |
+  | `nearby` | Only with `--context N`: the change is within `N` lines of the cited lines. In a file that was not renamed, a removal just before or after them is reported only this way. |
+  | `renamed` | The file was renamed since `OLD` and the cited lines are the same (the content of a binary file may differ). `renamed_to` is the **old** path. |
+  | `binary` | The file is binary and was edited since `OLD`. |
+  | `not_found` status | The claim does not match `NEW`: the file or the lines are not there. |
+
+  In `changed_ranges`, `start_line`/`end_line` are lines in `NEW` and
+  `new_start_line`/`new_end_line` are lines in `OLD`. A claim that is counted as
+  `unchanged` cites lines that were already there at `OLD`.
+
 Each claims result carries the unchanged `claim`, top-level `id`, `file`,
 `start_line`, `end_line`, `rev`, `status`, `direct`, `nearby`, `comparable`,
-`not_comparable`, `reason`/`detail` (for not-comparable entries),
+`not_comparable`, `reason`, `detail` (for not-comparable and not-found entries),
 `renamed_to` (when renamed), `changed_ranges` (old/new line ranges with kind
 `changed`, `removed`, `added`, `renamed`, or `binary`, capped at `200` with
 `changed_ranges_total`/`changed_ranges_truncated`), and `changed_lines`
@@ -2115,14 +2206,14 @@ Each claims result carries the unchanged `claim`, top-level `id`, `file`,
 deterministic order by `(file, start_line, end_line, id, index)`, with
 `--limit` default `20` (clamped at `200`) and `--offset` paging; `summary`
 reports counts over the full result before paging, and every claim is counted
-once: `checked = matched + not_comparable + unchanged + filtered`.
+once: `checked = matched + not_comparable + not_found + unchanged + filtered`.
 `matched` is every reported hit (file-query matches, or `direct` + `nearby`
 changes); `filtered` counts claims excluded by `--file`/`--lines` (whatever
-the diff says about their lines); `unchanged` exists only with `--changed`
-and counts claims that passed the filters, were comparable, and overlap no
-change (always `0` for a `--file` query). The accounting is modelled in
+the diff says about their lines); `not_found` and `unchanged` exist only with
+`--changed`. `unchanged` counts claims that passed the filters, were comparable,
+cite lines that exist at `A`, and overlap no change (always `0` for a `--file` query). The accounting is modelled in
 `formal/NascaProofs/ClaimScan.lean` (`summary_conservation`,
-`filtered_never_unchanged`). With `--changed` from a tracked subdirectory of a
+`filtered_never_unchanged`, `unchanged_lines_exist`). With `--changed` from a tracked subdirectory of a
 larger repository, the diff covers only that subtree and paths are
 root-relative; an untracked root exits `2` with `repo_root_untracked`, except
 an unindexed root when either side of `A..B` has it. A claim's `rev` is
@@ -2133,7 +2224,7 @@ require `--claims`; `--file`/`--lines` are filters that may also narrow
 duplicate id, unsafe path, zero/reversed line range, invalid or unresolvable
 present `rev`, invalid `--lines`, or invalid `A..B`) exits `2` with
 `invalid_input`, `invalid_git_ref`, or `usage_error`; git runtime failures
-exit `1`; the report itself exits `0` even when entries are `not_comparable`.
+exit `1`; the report itself exits `0` even when entries are `not_comparable` or `not_found`.
 
 ### Query filters, paging, ordering, and no query DSL
 

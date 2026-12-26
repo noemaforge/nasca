@@ -3,7 +3,7 @@
 //!
 //! `nasca verify-citations claims.json [--rev REF] [--max-span N]
 //! [--ignore-indent] [--per-claim-errors] [--relocate-across-files]
-//! [--from REV] [--relocation-limit N]` checks repository confinement, line
+//! [--from REV] [--relocation-limit N] [--max-file-bytes N]` checks repository confinement, line
 //! range, and span cap for every claim, plus normalized snippet equality
 //! and/or in-span identifier presence as requested. It reads file content from
 //! the git object database at the requested commit, never from the working
@@ -13,8 +13,7 @@
 //! `--per-claim-errors` turns malformed claims into per-claim `invalidClaim`
 //! results with zero-based `index` values; `--relocate-across-files` adds
 //! cross-file snippet relocation candidates (rename hints from `--from`, then
-//! one batch tree scan shared with unresolved symbols). Without those flags the
-//! output is unchanged.
+//! one batch tree scan shared with unresolved symbols).
 //!
 //! # Input
 //!
@@ -41,9 +40,11 @@
 //! Per-symbol results distinguish in-span, nearest same-file, deterministic
 //! other-file, and absent outcomes. The other-file fallback collects all
 //! unresolved symbols for each resolved commit into one path-sorted scan of
-//! regular blobs up to a per-blob size cap, skips binary blobs, reads through a
-//! persistent `git cat-file --batch` child, and keeps only a bounded cache of
-//! lexed file text.
+//! regular blobs up to a per-blob size cap (`--max-file-bytes`), skips binary
+//! blobs, reads through a persistent `git cat-file --batch` child, and keeps
+//! only a bounded cache of lexed file text. A search that skipped files says so
+//! (issue #177): `searches` lists them per commit, and an `absent` symbol or a
+//! snippet whose own search skipped files carries `search_skipped`.
 //!
 //! `--rev` is an optional default revision. Each claim must have an effective
 //! revision: its own `rev` when present, otherwise `--rev`. `rev` must be a
@@ -109,12 +110,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::citation::{DropReason, SourceKind, VerifyResult, verify_element};
-use crate::core::claim_scan::{normalized_extension, symbol_scan_eligible};
+use crate::core::claim_scan::{
+    CitedFile, SearchAnswer, SkipCounts, SkipReason, may_hit, normalized_extension,
+    over_size_limit, scan_skip, search_answer,
+};
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationFailure, MAX_SPAN_LINE_DIFF, anchor_language, anchor_text_for_span,
     citation_spans_in_normalized_lines, identifier_occurs_in_code, normalized_content_lines,
-    normalized_snippet_lines, relocate_citation_content_with_options,
+    normalized_snippet_lines, relocate_citation_content_with_options, snippet_exceeds_span_cap,
     verify_citation_content_with_options, verify_citation_location_with_options,
 };
 use crate::io::git_repo::{GitRepo, RootRefused};
@@ -122,10 +126,14 @@ use crate::io::git_repo::{GitRepo, RootRefused};
 /// Report mode tag emitted in JSON.
 pub const MODE: &str = "verify_citations";
 
-/// Largest regular blob searched by the repo-wide symbol fallback. Larger
-/// blobs are skipped before `git cat-file` runs when `ls-tree -l` supplied a
-/// size, and drained without allocation if a batch response reports one.
-const MAX_SCAN_BLOB_BYTES: u64 = 1024 * 1024;
+/// Default size limit of the repo-wide symbol and snippet searches
+/// (`--max-file-bytes`). Larger blobs are skipped before `git cat-file` runs
+/// when `ls-tree -l` supplied a size, and drained without allocation if a
+/// batch response reports one.
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Maximum skipped files listed per searched commit. The counts are complete.
+pub const MAX_SKIPPED_FILES: usize = 50;
 
 /// Maximum response header accepted from `git cat-file --batch`.
 const MAX_BATCH_HEADER_BYTES: usize = 256;
@@ -211,6 +219,9 @@ pub struct VerifyCitationsOptions {
     pub from: Option<String>,
     /// Maximum cross-file relocation candidates returned per claim.
     pub relocation_limit: usize,
+    /// Largest file, in bytes, that the repo-wide symbol and snippet searches
+    /// read; zero disables the limit.
+    pub max_file_bytes: u64,
 }
 
 impl VerifyCitationsOptions {
@@ -226,7 +237,16 @@ impl VerifyCitationsOptions {
             relocate_across_files: false,
             from: None,
             relocation_limit: DEFAULT_RELOCATION_CANDIDATE_LIMIT,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
         }
+    }
+
+    /// Set the largest file the repo-wide searches read; zero disables the
+    /// limit.
+    #[must_use]
+    pub const fn with_max_file_bytes(mut self, max_file_bytes: u64) -> Self {
+        self.max_file_bytes = max_file_bytes;
+        self
     }
 
     /// Set the maximum line difference; zero disables the cap.
@@ -470,7 +490,9 @@ pub enum SymbolOutcome {
     ElsewhereInFile,
     /// The identifier occurs in another regular file at the commit.
     ElsewhereInRepo,
-    /// The identifier does not occur in code in any searched blob.
+    /// The identifier does not occur in code in any searched blob. When
+    /// [`SymbolResult::search_skipped`] is present, some files were not
+    /// searched and it may be in one of them.
     Absent,
 }
 
@@ -506,6 +528,10 @@ pub struct SymbolResult {
     /// Nearest same-file line, or first path/line match for another file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// Files the search for this symbol skipped. Present only for an `absent`
+    /// symbol whose search was incomplete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_skipped: Option<SkipCounts>,
 }
 
 /// Verification result for one input claim.
@@ -561,6 +587,45 @@ pub struct CitationResult {
     /// ignored; omitted for exact matches and symbol-only claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_with: Option<String>,
+    /// Files that the `--relocate-across-files` search for this snippet
+    /// skipped. Present only when it skipped some: the snippet may be in one
+    /// of them, and the candidate list may not be complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_skipped: Option<SkipCounts>,
+    /// The citation failed and its snippet was not looked for anywhere else,
+    /// because it is longer than `--max-span` allows. A missing `relocation`
+    /// then says nothing about whether the code still exists. Omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snippet_over_max_span: bool,
+}
+
+/// One file that a repo-wide search did not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedFile {
+    /// Path of the file, relative to the root.
+    pub file: String,
+    /// Why it was not read.
+    pub reason: SkipReason,
+    /// Size in bytes, when git reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+/// What the repo-wide search at one commit left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSearch {
+    /// Searched commit.
+    pub commit: String,
+    /// Size limit in bytes (zero: no limit).
+    pub max_file_bytes: u64,
+    /// Files skipped by reason. A file is counted once, however many claims
+    /// needed it.
+    pub skipped: SkipCounts,
+    /// The skipped files in path order, at most [`MAX_SKIPPED_FILES`].
+    pub skipped_files: Vec<SkippedFile>,
+    /// Whether `skipped_files` is shorter than the counts.
+    pub skipped_files_truncated: bool,
 }
 
 /// Failure counts keyed by the existing [`DropReason`] spellings.
@@ -617,6 +682,10 @@ pub struct VerifyCitationsReport {
     pub summary: VerifyCitationsSummary,
     /// Per-claim results in input order.
     pub results: Vec<CitationResult>,
+    /// One entry per commit that was searched for symbols or snippets outside
+    /// the cited files, ordered by commit id; omitted when no search ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searches: Vec<RepoSearch>,
     /// Process exit code implied by this report (`0` all valid, `1` some
     /// failed).
     pub exit_code: i32,
@@ -668,6 +737,8 @@ struct PendingRelocation {
     cross_total: usize,
     found: Option<RelocationFound>,
     rename_target: Option<String>,
+    /// Files the full search did not read for this snippet.
+    skipped: SkipCounts,
 }
 
 impl PendingRelocation {
@@ -690,6 +761,7 @@ impl PendingRelocation {
             cross_total: 0,
             found: None,
             rename_target: None,
+            skipped: SkipCounts::default(),
         }
     }
 
@@ -750,6 +822,10 @@ struct GitCache {
     /// `(commit, path)`, bounded by entry count and bytes.
     code: BTreeMap<(String, String), Arc<str>>,
     code_bytes: usize,
+    /// Cited files with a NUL byte. Their text may be in `code`, but a
+    /// repo-wide search must skip them as it would without the claim that
+    /// cites them.
+    cited_binary: BTreeSet<(String, String)>,
 }
 
 impl GitCache {
@@ -768,6 +844,9 @@ impl GitCache {
         let key = (commit.to_owned(), path.to_owned());
         if let Some(text) = self.code.get(&key) {
             return Arc::clone(text);
+        }
+        if content.contains(&0) {
+            self.cited_binary.insert(key.clone());
         }
         let text = Arc::<str>::from(lexed_code_text(Path::new(path), content));
         self.cache_code_text(key, Arc::clone(&text));
@@ -791,18 +870,24 @@ struct PendingRepoSymbol {
 impl PendingRepoSymbol {
     /// Whether the repository-wide scan may report this symbol in `entry`:
     /// a regular file other than the cited ones, eligible for the cited
-    /// files' extensions ([`symbol_scan_eligible`], `ClaimScan.lean`).
+    /// files' extensions ([`may_hit`], `ClaimScan.lean`).
     fn may_hit(&self, entry: &TreeEntry) -> bool {
-        if !is_scannable_entry(entry) || self.cited_files.contains(&entry.path) {
+        if !is_scannable_entry(entry) {
             return false;
         }
-        let cited: Vec<Option<String>> = self
+        let cited: Vec<CitedFile<&str>> = self
             .cited_files
             .iter()
-            .map(|file| normalized_extension(file))
+            .map(|file| CitedFile {
+                path: file.as_str(),
+                extension: normalized_extension(file),
+            })
             .collect();
-        let cited: Vec<Option<&str>> = cited.iter().map(Option::as_deref).collect();
-        symbol_scan_eligible(normalized_extension(&entry.path).as_deref(), &cited)
+        may_hit(
+            &cited,
+            &entry.path.as_str(),
+            normalized_extension(&entry.path).as_deref(),
+        )
     }
 }
 
@@ -1071,6 +1156,8 @@ pub fn run(
                         relocation: None,
                         symbols: None,
                         matched_with: None,
+                        search_skipped: None,
+                        snippet_over_max_span: false,
                     },
                     pending_symbols: Vec::new(),
                 }
@@ -1097,17 +1184,21 @@ pub fn run(
             pending.cited_files.insert(claim.file.clone());
             pending.positions.push((result_index, symbol_index));
         }
-        let should_relocate = options.relocate_across_files
-            && !verification.result.valid
-            && matches!(
-                verification.result.reason.as_deref(),
-                Some("fileMissing" | "rangeInvalid" | "snippetMismatch")
-            )
-            && claim
-                .snippet
-                .as_ref()
-                .is_some_and(|snippet| !snippet.is_empty());
-        results.push(verification.result);
+        // The same file is searched for a moved snippet in any case, other
+        // files only with `--relocate-across-files`.
+        let wants_search = match verification.result.reason.as_deref() {
+            Some("rangeInvalid" | "snippetMismatch") => true,
+            Some("fileMissing") => options.relocate_across_files,
+            _ => false,
+        };
+        let snippet = claim.snippet.as_deref().unwrap_or_default();
+        let over_max_span = wants_search
+            && snippet_exceeds_span_cap(&normalized_snippet_lines(snippet), options.max_span);
+        let should_relocate =
+            options.relocate_across_files && wants_search && !over_max_span && !snippet.is_empty();
+        let mut result = verification.result;
+        result.snippet_over_max_span = over_max_span;
+        results.push(result);
         if should_relocate {
             let citation = Citation {
                 file: claim.file.clone(),
@@ -1128,8 +1219,9 @@ pub fn run(
         }
     }
 
-    resolve_pending_work(
+    let searches = resolve_pending_work(
         repo,
+        options.max_file_bytes,
         from_commit.as_deref(),
         pending_symbols,
         pending_relocations,
@@ -1161,7 +1253,14 @@ pub fn run(
                             (None, Some(line)) => format!(" at line {line}"),
                             _ => String::new(),
                         };
-                        format!("symbol {:?} is {}{location}", symbol.symbol, symbol.outcome)
+                        let skipped = symbol
+                            .search_skipped
+                            .map(|skipped| format!(" ({})", describe_skipped(skipped)))
+                            .unwrap_or_default();
+                        format!(
+                            "symbol {:?} is {}{location}{skipped}",
+                            symbol.symbol, symbol.outcome
+                        )
                     })
             });
         }
@@ -1196,6 +1295,7 @@ pub fn run(
         mode: MODE.to_owned(),
         summary,
         results,
+        searches,
         exit_code,
     })
 }
@@ -1598,6 +1698,8 @@ fn invalid_result_from_raw(
         relocation: None,
         symbols: None,
         matched_with: None,
+        search_skipped: None,
+        snippet_over_max_span: false,
     }
 }
 
@@ -1665,6 +1767,8 @@ fn verify_blob_claim(
         relocation: None,
         symbols,
         matched_with,
+        search_skipped: None,
+        snippet_over_max_span: false,
     };
     if let VerifyResult::Dropped(reason) = verify_element(SourceKind::LlmDraft, check.facts) {
         result.valid = false;
@@ -1737,6 +1841,7 @@ fn verify_symbols(
                 outcome: SymbolOutcome::InSpan,
                 file: None,
                 line: None,
+                search_skipped: None,
             }));
             continue;
         }
@@ -1755,15 +1860,11 @@ fn verify_symbols(
                 outcome: SymbolOutcome::ElsewhereInFile,
                 file: None,
                 line: Some(line),
+                search_skipped: None,
             }));
             continue;
         }
-        results.push(Some(SymbolResult {
-            symbol: symbol.clone(),
-            outcome: SymbolOutcome::Absent,
-            file: None,
-            line: None,
-        }));
+        results.push(Some(absent_symbol(symbol, None)));
         pending.push(index);
     }
 
@@ -1776,19 +1877,20 @@ fn verify_symbols(
     }
 }
 
+/// Search each commit once for every pending symbol and snippet, and report
+/// what each search left out.
 fn resolve_pending_work(
     repo: &GitRepo,
+    max_file_bytes: u64,
     from_commit: Option<&str>,
     mut pending_symbols: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>>,
     mut pending_relocations: BTreeMap<String, Vec<PendingRelocation>>,
     results: &mut [CitationResult],
     cache: &mut GitCache,
-) -> Result<(), VerifyCitationsError> {
+) -> Result<Vec<RepoSearch>, VerifyCitationsError> {
+    let mut searches = Vec::new();
     if pending_symbols.is_empty() && pending_relocations.is_empty() {
-        return Ok(());
-    }
-    if pending_relocations.is_empty() {
-        return resolve_pending_symbols(repo, pending_symbols, results, cache);
+        return Ok(searches);
     }
     let mut commits: BTreeSet<String> = BTreeSet::new();
     commits.extend(pending_symbols.keys().cloned());
@@ -1828,6 +1930,7 @@ fn resolve_pending_work(
             trees,
             code,
             code_bytes,
+            cited_binary,
             ..
         } = cache;
         let tree = trees.get(&commit).expect("tree inserted above");
@@ -1851,7 +1954,10 @@ fn resolve_pending_work(
             let Some(entry) = entries_by_path.get(target.as_str()).copied() else {
                 continue;
             };
-            let Some(content) = read_scan_content(&mut batch, entry)? else {
+            // A skipped target is not a match, so the full search below runs
+            // and counts it.
+            let ScanContent::Read(content) = read_scan_content(&mut batch, entry, max_file_bytes)?
+            else {
                 continue;
             };
             let file_lines = normalized_content_lines(&content);
@@ -1864,6 +1970,8 @@ fn resolve_pending_work(
 
         let mut found_symbols: BTreeMap<String, (String, u32)> = BTreeMap::new();
         let mut remaining_symbols: BTreeSet<String> = symbols.keys().cloned().collect();
+        let mut symbol_skips: BTreeMap<String, SkipCounts> = BTreeMap::new();
+        let mut skipped_files: Vec<SkippedFile> = Vec::new();
         let needs_scan = relocations
             .iter()
             .any(|relocation| relocation.found != Some(RelocationFound::Rename))
@@ -1885,11 +1993,43 @@ fn resolve_pending_work(
                 if !needs_snippet && !needs_symbol {
                     continue;
                 }
-                let code_key = needs_symbol.then(|| (commit.clone(), entry.path.clone()));
-                let cached_code = code_key.as_ref().and_then(|key| code.get(key).cloned());
+                // Skipping is decided before the cache is used: a file that
+                // another claim cites was read in full, and must not make
+                // this search depend on that claim.
+                let key = (commit.clone(), entry.path.clone());
+                let mut skip = entry
+                    .size
+                    .and_then(|size| scan_skip(max_file_bytes, size, cited_binary.contains(&key)));
+                let cached_code = (needs_symbol && skip.is_none() && entry.size.is_some())
+                    .then(|| code.get(&key).cloned())
+                    .flatten();
                 let mut content_arc: Option<Arc<[u8]>> = None;
-                if needs_snippet || (needs_symbol && cached_code.is_none()) {
-                    content_arc = read_scan_content(&mut batch, entry)?;
+                if skip.is_none() && (needs_snippet || cached_code.is_none()) {
+                    match read_scan_content(&mut batch, entry, max_file_bytes)? {
+                        ScanContent::Read(content) => content_arc = Some(content),
+                        ScanContent::Skipped(reason) => skip = Some(reason),
+                    }
+                }
+                if let Some(reason) = skip {
+                    for symbol in symbol_candidates {
+                        symbol_skips
+                            .entry(symbol.to_owned())
+                            .or_default()
+                            .add(reason);
+                    }
+                    for relocation in &mut relocations {
+                        if relocation.found != Some(RelocationFound::Rename)
+                            && relocation.citation.file != entry.path
+                        {
+                            relocation.skipped.add(reason);
+                        }
+                    }
+                    skipped_files.push(SkippedFile {
+                        file: entry.path.clone(),
+                        reason,
+                        bytes: entry.size,
+                    });
+                    continue;
                 }
                 if needs_snippet && let Some(content) = content_arc.as_ref() {
                     let file_lines = normalized_content_lines(content);
@@ -1909,8 +2049,7 @@ fn resolve_pending_work(
                     } else if let Some(content) = content_arc.as_ref() {
                         let text =
                             Arc::<str>::from(lexed_code_text(Path::new(&entry.path), content));
-                        if let Some(key) = code_key
-                            && code.len() < MAX_CODE_CACHE_ENTRIES
+                        if code.len() < MAX_CODE_CACHE_ENTRIES
                             && code_bytes.saturating_add(text.len()) <= MAX_CODE_CACHE_BYTES
                         {
                             *code_bytes += text.len();
@@ -1935,7 +2074,24 @@ fn resolve_pending_work(
             }
         }
 
+        if needs_scan {
+            let skipped = skipped_files.iter().map(|file| file.reason).collect();
+            let skipped_files_truncated = skipped_files.len() > MAX_SKIPPED_FILES;
+            skipped_files.truncate(MAX_SKIPPED_FILES);
+            searches.push(RepoSearch {
+                commit: commit.clone(),
+                max_file_bytes,
+                skipped,
+                skipped_files,
+                skipped_files_truncated,
+            });
+        }
+
         for (symbol, pending) in &symbols {
+            let answer = search_answer(
+                found_symbols.get(symbol),
+                symbol_skips.get(symbol).copied().unwrap_or_default(),
+            );
             for (result_index, symbol_index) in &pending.positions {
                 let result = results[*result_index]
                     .symbols
@@ -1943,19 +2099,16 @@ fn resolve_pending_work(
                     .expect("pending result has symbols")
                     .get_mut(*symbol_index)
                     .expect("pending symbol index is valid");
-                *result = match found_symbols.get(symbol) {
-                    Some((file, line)) => SymbolResult {
+                *result = match &answer {
+                    SearchAnswer::Found((file, line)) => SymbolResult {
                         symbol: symbol.clone(),
                         outcome: SymbolOutcome::ElsewhereInRepo,
                         file: Some(file.clone()),
                         line: Some(*line),
+                        search_skipped: None,
                     },
-                    None => SymbolResult {
-                        symbol: symbol.clone(),
-                        outcome: SymbolOutcome::Absent,
-                        file: None,
-                        line: None,
-                    },
+                    SearchAnswer::Absent => absent_symbol(symbol, None),
+                    SearchAnswer::Incomplete(skipped) => absent_symbol(symbol, Some(*skipped)),
                 };
                 overwritten_positions += 1;
             }
@@ -1968,30 +2121,62 @@ fn resolve_pending_work(
         overwritten_positions, expected_updates,
         "every pending symbol placeholder must be resolved"
     );
-    Ok(())
+    Ok(searches)
+}
+
+/// One sentence part saying that a search was incomplete, and why.
+pub(crate) fn describe_skipped(skipped: SkipCounts) -> String {
+    format!(
+        "search incomplete: skipped {} too large and {} binary",
+        skipped.too_large, skipped.binary
+    )
 }
 
 fn is_scannable_entry(entry: &TreeEntry) -> bool {
     entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
 }
 
+fn absent_symbol(symbol: &str, search_skipped: Option<SkipCounts>) -> SymbolResult {
+    SymbolResult {
+        symbol: symbol.to_owned(),
+        outcome: SymbolOutcome::Absent,
+        file: None,
+        line: None,
+        search_skipped,
+    }
+}
+
+/// A file as the repo-wide search sees it.
+enum ScanContent {
+    Read(Arc<[u8]>),
+    Skipped(SkipReason),
+}
+
+/// Read one file for a repo-wide search, or say why it is skipped
+/// ([`scan_skip`]).
 fn read_scan_content(
     batch: &mut BatchBlobReader,
     entry: &TreeEntry,
-) -> Result<Option<Arc<[u8]>>, VerifyCitationsError> {
-    if entry.size.is_some_and(|size| size > MAX_SCAN_BLOB_BYTES) {
-        return Ok(None);
+    limit: u64,
+) -> Result<ScanContent, VerifyCitationsError> {
+    if entry.size.is_some_and(|size| over_size_limit(limit, size)) {
+        return Ok(ScanContent::Skipped(SkipReason::TooLarge));
     }
-    let Some(content) = batch.read_blob(&entry.object, MAX_SCAN_BLOB_BYTES)? else {
-        return Ok(None);
+    let max_bytes = if limit == 0 { u64::MAX } else { limit };
+    let Some(content) = batch.read_blob(&entry.object, max_bytes)? else {
+        return Ok(ScanContent::Skipped(SkipReason::TooLarge));
     };
-    if content.contains(&0) {
-        return Ok(None);
-    }
-    Ok(Some(Arc::from(content)))
+    let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    Ok(match scan_skip(limit, size, content.contains(&0)) {
+        Some(reason) => ScanContent::Skipped(reason),
+        None => ScanContent::Read(Arc::from(content)),
+    })
 }
 
 fn apply_pending_relocation(results: &mut [CitationResult], relocation: PendingRelocation) {
+    if relocation.skipped.total() > 0 {
+        results[relocation.result_index].search_skipped = Some(relocation.skipped);
+    }
     if relocation.cross_candidates.is_empty() {
         if let Some(existing) = results[relocation.result_index].relocation.as_mut() {
             existing.total = Some(existing.candidates.len());
@@ -2160,145 +2345,6 @@ fn parse_rename_status(stdout: &[u8]) -> Result<BTreeMap<String, String>, Verify
         }
     }
     Ok(renames)
-}
-
-fn resolve_pending_symbols(
-    repo: &GitRepo,
-    pending: BTreeMap<String, BTreeMap<String, PendingRepoSymbol>>,
-    results: &mut [CitationResult],
-    cache: &mut GitCache,
-) -> Result<(), VerifyCitationsError> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let expected_updates: usize = pending
-        .values()
-        .flat_map(|symbols| symbols.values())
-        .map(|pending| pending.positions.len())
-        .sum();
-    let mut overwritten_positions = 0usize;
-    let mut batch = BatchBlobReader::spawn(repo)?;
-    for (commit, symbols) in pending {
-        let found = find_symbols_elsewhere_in_repo(repo, &commit, &symbols, &mut batch, cache)?;
-        for (symbol, pending) in symbols {
-            for (result_index, symbol_index) in pending.positions {
-                let result = results[result_index]
-                    .symbols
-                    .as_mut()
-                    .expect("pending result has symbols")
-                    .get_mut(symbol_index)
-                    .expect("pending symbol index is valid");
-                *result = match found.get(&symbol) {
-                    Some((file, line)) => SymbolResult {
-                        symbol: symbol.clone(),
-                        outcome: SymbolOutcome::ElsewhereInRepo,
-                        file: Some(file.clone()),
-                        line: Some(*line),
-                    },
-                    None => SymbolResult {
-                        symbol: symbol.clone(),
-                        outcome: SymbolOutcome::Absent,
-                        file: None,
-                        line: None,
-                    },
-                };
-                overwritten_positions += 1;
-            }
-        }
-    }
-    debug_assert_eq!(
-        overwritten_positions, expected_updates,
-        "every pending symbol placeholder must be resolved"
-    );
-    Ok(())
-}
-
-fn find_symbols_elsewhere_in_repo(
-    repo: &GitRepo,
-    commit: &str,
-    symbols: &BTreeMap<String, PendingRepoSymbol>,
-    batch: &mut BatchBlobReader,
-    cache: &mut GitCache,
-) -> Result<BTreeMap<String, (String, u32)>, VerifyCitationsError> {
-    let GitCache {
-        trees,
-        code,
-        code_bytes,
-        ..
-    } = cache;
-    if !trees.contains_key(commit) {
-        trees.insert(commit.to_owned(), list_tree(repo, commit)?);
-    }
-    let tree = trees.get(commit).expect("tree inserted above");
-    let mut unresolved: BTreeSet<&str> = symbols.keys().map(String::as_str).collect();
-    let mut found = BTreeMap::new();
-    for entry in tree.iter().filter(|entry| is_scannable_entry(entry)) {
-        if unresolved.is_empty() {
-            break;
-        }
-        // A pending symbol has already been proven absent from every cited
-        // file that requested it. Skip only those known-absent combinations
-        // and files ineligible for that symbol; other claims may still need
-        // this path for the same symbol.
-        let candidates: Vec<&str> = unresolved
-            .iter()
-            .copied()
-            .filter(|symbol| {
-                symbols
-                    .get(*symbol)
-                    .expect("unresolved symbol is pending")
-                    .may_hit(entry)
-            })
-            .collect();
-        if candidates.is_empty() {
-            continue;
-        }
-        let Some(text) = scanned_code_text(batch, commit, entry, code, code_bytes)? else {
-            continue;
-        };
-        let language = anchor_language(Path::new(&entry.path));
-        let resolved: Vec<(&str, u32)> = candidates
-            .into_iter()
-            .filter_map(|symbol| {
-                first_identifier_line_in_code(&text, language, symbol).map(|line| (symbol, line))
-            })
-            .collect();
-        for (symbol, line) in resolved {
-            unresolved.remove(symbol);
-            found.insert(symbol.to_owned(), (entry.path.clone(), line));
-        }
-    }
-    Ok(found)
-}
-
-fn scanned_code_text(
-    batch: &mut BatchBlobReader,
-    commit: &str,
-    entry: &TreeEntry,
-    code: &mut BTreeMap<(String, String), Arc<str>>,
-    code_bytes: &mut usize,
-) -> Result<Option<Arc<str>>, VerifyCitationsError> {
-    let key = (commit.to_owned(), entry.path.clone());
-    if let Some(text) = code.get(&key) {
-        return Ok(Some(Arc::clone(text)));
-    }
-    if entry.size.is_some_and(|size| size > MAX_SCAN_BLOB_BYTES) {
-        return Ok(None);
-    }
-    let Some(content) = batch.read_blob(&entry.object, MAX_SCAN_BLOB_BYTES)? else {
-        return Ok(None);
-    };
-    if content.contains(&0) {
-        return Ok(None);
-    }
-    let text = Arc::<str>::from(lexed_code_text(Path::new(&entry.path), &content));
-    if code.len() < MAX_CODE_CACHE_ENTRIES
-        && code_bytes.saturating_add(text.len()) <= MAX_CODE_CACHE_BYTES
-    {
-        *code_bytes += text.len();
-        code.insert(key, Arc::clone(&text));
-    }
-    Ok(Some(text))
 }
 
 fn lexed_code_text(path: &Path, content: &[u8]) -> String {
@@ -2534,32 +2580,98 @@ fn lookup_blob(
     }
     let entries = parse_ls_tree(&output.stdout);
     let Some(entry) = entries.iter().find(|entry| entry.path == git_path) else {
-        return Ok(BlobLookup::Missing(format!(
-            "cited file does not exist at commit {}",
-            short_commit(commit)
-        )));
+        return Ok(BlobLookup::Missing(missing_file_detail(commit)));
     };
-    match (entry.mode.as_str(), entry.kind.as_str()) {
-        ("100644" | "100755", "blob") => {
+    match not_regular_detail(entry, commit) {
+        None => {
             read_blob_object(repo, &entry.object).map(|bytes| BlobLookup::Blob(Arc::from(bytes)))
         }
-        ("120000", _) => Ok(BlobLookup::Missing(format!(
-            "cited path is a symbolic link at commit {}",
-            short_commit(commit)
-        ))),
-        (_, "commit") => Ok(BlobLookup::Missing(format!(
-            "cited path is a submodule at commit {}",
-            short_commit(commit)
-        ))),
-        (_, "tree") => Ok(BlobLookup::Missing(format!(
-            "cited path is a directory at commit {}",
-            short_commit(commit)
-        ))),
-        _ => Ok(BlobLookup::Missing(format!(
-            "cited path is not a regular file blob at commit {}",
-            short_commit(commit)
-        ))),
+        Some(detail) => Ok(BlobLookup::Missing(detail)),
     }
+}
+
+/// Why a tree entry is not a regular file that can be cited, or `None`.
+fn not_regular_detail(entry: &TreeEntry, commit: &str) -> Option<String> {
+    let what = match (entry.mode.as_str(), entry.kind.as_str()) {
+        ("100644" | "100755", "blob") => return None,
+        ("120000", _) => "a symbolic link",
+        (_, "commit") => "a submodule",
+        (_, "tree") => "a directory",
+        _ => "not a regular file blob",
+    };
+    Some(format!(
+        "cited path is {what} at commit {}",
+        short_commit(commit)
+    ))
+}
+
+/// The line count of each of `files` at `commit`, or why there is no regular
+/// file there. One tree listing and one `git cat-file --batch` process serve
+/// all files, and one blob is held at a time.
+pub(crate) fn line_counts_at(
+    repo: &GitRepo,
+    commit: &str,
+    files: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Result<u32, String>>, VerifyCitationsError> {
+    let mut counts = BTreeMap::new();
+    if files.is_empty() {
+        return Ok(counts);
+    }
+    let tree = list_tree(repo, commit)?;
+    let mut batch = BatchBlobReader::spawn(repo)?;
+    for file in files {
+        let entry = tree
+            .binary_search_by(|entry| entry.path.as_str().cmp(file))
+            .ok()
+            .map(|index| &tree[index]);
+        let lines = match entry {
+            Some(entry) => match not_regular_detail(entry, commit) {
+                Some(detail) => Err(detail),
+                None => {
+                    let content = batch
+                        .read_blob(&entry.object, u64::MAX)
+                        .map_err(|err| match err {
+                            VerifyCitationsError::Git { operation, message } => {
+                                VerifyCitationsError::Git {
+                                    operation,
+                                    message: bound_git_message(format!(
+                                        "cited file {file:?} at commit {}: {message}",
+                                        short_commit(commit)
+                                    )),
+                                }
+                            }
+                            other => other,
+                        })?
+                        .expect("no blob is above the largest limit");
+                    Ok(source_line_count(&content))
+                }
+            },
+            None => {
+                let prefix = format!("{file}/");
+                let below = tree.partition_point(|entry| entry.path.as_str() < prefix.as_str());
+                let is_directory = tree
+                    .get(below)
+                    .is_some_and(|entry| entry.path.starts_with(&prefix));
+                Err(if is_directory {
+                    format!(
+                        "cited path is a directory at commit {}",
+                        short_commit(commit)
+                    )
+                } else {
+                    missing_file_detail(commit)
+                })
+            }
+        };
+        counts.insert((*file).to_owned(), lines);
+    }
+    Ok(counts)
+}
+
+fn missing_file_detail(commit: &str) -> String {
+    format!(
+        "cited file does not exist at commit {}",
+        short_commit(commit)
+    )
 }
 
 /// Every entry of `commit`'s tree under the workspace root, with paths
@@ -2692,7 +2804,7 @@ fn relocation_for(
     })
 }
 
-fn short_commit(commit: &str) -> &str {
+pub(crate) fn short_commit(commit: &str) -> &str {
     commit.get(..commit.len().min(7)).unwrap_or(commit)
 }
 

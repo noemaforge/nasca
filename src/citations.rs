@@ -16,7 +16,11 @@
 //! For `--changed`, claim line numbers are interpreted as lines at `A`. A
 //! claim with an explicit `rev` that resolves to a different commit is
 //! reported as `not_comparable` rather than silently skipped; a claim without
-//! `rev` is compared as if it were cited at `A` (documented behavior).
+//! `rev` is compared as if it were cited at `A` (documented behavior). A claim
+//! whose file or lines do not exist at `A` is reported as `not_found` with the
+//! reason `fileMissing` or `rangeInvalid`, never counted as unchanged (issue
+//! #176). Claims about the newer commit are asked with the range reversed,
+//! `NEW..OLD` (issue #178).
 //! Resolved revisions are cached by spelling so many claims sharing one `rev`
 //! run one `git rev-parse`. The diff is a single `git diff --find-renames
 //! --raw -z --patch --unified=0` process for the whole commit range (no
@@ -29,17 +33,21 @@
 //! [`MAX_CHANGED_RANGES`], expanded changed lines at [`MAX_CHANGED_LINES`])
 //! with total/truncation metadata.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::claim_scan::{ClaimFacts, ClaimStatus, QueryMode, claim_status, summarize};
+use crate::core::citation::DropReason;
+use crate::core::claim_scan::{
+    BaseLocation, ClaimFacts, ClaimStatus, QueryMode, claim_status, locate_at_base, summarize,
+};
 use crate::io::git_repo::GitRepo;
 use crate::query::{MAX_NESTED_ITEMS, MAX_QUERY_LIMIT};
 use crate::verify_citations::{
-    CitationClaim, VerifyCitationsError, resolve_commit_id, validate_claim, validate_git_ref_syntax,
+    CitationClaim, VerifyCitationsError, line_counts_at, resolve_commit_id, short_commit,
+    validate_claim, validate_git_ref_syntax,
 };
 
 /// Report mode tag emitted in JSON.
@@ -162,17 +170,20 @@ pub struct ClaimCitationResult {
     pub comparable: bool,
     /// True when the claim's explicit `rev` could not be compared with `A`.
     pub not_comparable: bool,
-    /// `direct`, `nearby`, `not_comparable`, or `matched` (file filter).
+    /// `direct`, `nearby`, `not_comparable`, `not_found` (the cited file or
+    /// lines do not exist at `A`), or `matched` (file filter).
     pub status: String,
     /// Whether a changed/removed/renamed line directly overlaps the claim.
     pub direct: bool,
     /// Whether a change only lands within the requested context distance.
     pub nearby: bool,
     /// Machine-readable outcome reason (`changed`, `removed`, `renamed`,
-    /// `binary`, `nearby`, `revMismatch`, `file`, ...).
+    /// `binary`, `nearby`, `revMismatch`, `fileMissing`, `rangeInvalid`,
+    /// `file`). `removed` and the other change reasons describe going from
+    /// `A` to `B`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Human-readable detail for not-comparable entries.
+    /// Human-readable detail for not-comparable and not-found entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// New path when the cited file was renamed.
@@ -207,7 +218,7 @@ pub struct ClaimCitationResult {
 /// Counts for a claims citation report.
 ///
 /// Every claim is counted once:
-/// `checked = matched + not_comparable + unchanged + filtered`
+/// `checked = matched + not_comparable + not_found + unchanged + filtered`
 /// (`ClaimScan.lean`, `summary_conservation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ClaimsCitationsSummary {
@@ -222,8 +233,10 @@ pub struct ClaimsCitationsSummary {
     pub nearby: usize,
     /// Claims whose explicit `rev` could not be compared with `A`.
     pub not_comparable: usize,
-    /// `--changed` only: claims that passed the filters, were comparable, and
-    /// overlap no change. Always `0` for a `--file` query.
+    /// `--changed` only: claims whose file or lines do not exist at `A`.
+    pub not_found: usize,
+    /// `--changed` only: claims that passed the filters, were comparable,
+    /// whose lines exist at `A`, and that overlap no change. Always `0` for a `--file` query.
     pub unchanged: usize,
     /// Claims excluded by `--file`/`--lines` (never counted as unchanged,
     /// whatever the diff says about their lines).
@@ -1080,6 +1093,21 @@ pub fn run_claims(
             });
         }
         let diffs = root_relative_diffs(&repo, parse_diff(&output.stdout)?);
+        // A diff never mentions lines that do not exist, so each compared
+        // claim is looked up at `A` first. Other claims need no lookup
+        // (`location_matters_only_when_compared`).
+        let compared: BTreeSet<&str> = claims
+            .iter()
+            .filter(|claim| {
+                passes_filter(claim)
+                    && claim
+                        .rev
+                        .as_deref()
+                        .is_none_or(|rev| rev_cache.get(rev) == Some(&base_commit))
+            })
+            .map(|claim| claim.file.as_str())
+            .collect();
+        let line_counts = line_counts_at(&repo, &base_commit, &compared)?;
 
         for (index, claim) in claims.iter().enumerate() {
             let mut claim_facts = ClaimFacts {
@@ -1096,7 +1124,12 @@ pub fn run_claims(
             if let Some(commit) = &claim_commit {
                 claim_facts.rev_comparable = *commit == base_commit;
             }
-            let evaluated = if claim_facts.passes_filter && claim_facts.rev_comparable {
+            let is_compared = claim_facts.passes_filter && claim_facts.rev_comparable;
+            if is_compared {
+                let lines = line_counts[&claim.file].as_ref().ok().copied();
+                claim_facts.at_base = locate_at_base(lines, claim.start_line, claim.end_line);
+            }
+            let evaluated = if is_compared && claim_facts.at_base == BaseLocation::Found {
                 evaluate_changed_claim(index, claim, &base_commit, &diffs, effective_context)
             } else {
                 None
@@ -1119,6 +1152,26 @@ pub fn run_claims(
                     result.detail = Some(format!(
                         "claim rev {rev:?} resolves to {commit}, but base A resolves to {base_commit}"
                     ));
+                    results.push(result);
+                }
+                ClaimStatus::NotFound => {
+                    let mut result = base_result(index, claim, Some(&base_commit));
+                    result.status = "not_found".to_owned();
+                    result.claim_commit = claim_commit;
+                    let (reason, detail) = match &line_counts[&claim.file] {
+                        Err(detail) => (DropReason::FileMissing, detail.clone()),
+                        Ok(lines) => (
+                            DropReason::RangeInvalid,
+                            format!(
+                                "cited lines {}..={} do not exist at commit {}: the file has {lines} line(s)",
+                                claim.start_line,
+                                claim.end_line,
+                                short_commit(&base_commit)
+                            ),
+                        ),
+                    };
+                    result.reason = Some(reason.as_str().to_owned());
+                    result.detail = Some(detail);
                     results.push(result);
                 }
                 ClaimStatus::Direct | ClaimStatus::Nearby => {
@@ -1181,10 +1234,14 @@ pub fn run_claims(
         direct: counts.direct,
         nearby: counts.nearby,
         not_comparable: counts.not_comparable,
+        not_found: counts.not_found,
         unchanged: counts.unchanged,
         filtered: counts.filtered,
     };
-    debug_assert_eq!(summary.matched + summary.not_comparable, results.len());
+    debug_assert_eq!(
+        summary.matched + summary.not_comparable + summary.not_found,
+        results.len()
+    );
     let total = results.len();
     let offset = options.offset.min(total);
     let limit = options.limit.clamp(1, MAX_QUERY_LIMIT);

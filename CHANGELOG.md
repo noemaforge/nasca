@@ -91,7 +91,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Plans with these steps have `version = 2`; older plans load unchanged. The
   rules are modelled and proved in `formal/NascaProofs/Probe.lean`.
 
+- `nasca verify-citations` says when a search of the repository was incomplete
+  (issue #177). Files above a size limit and binary files were skipped without a
+  word, so a symbol or snippet that is only in such a file looked gone.
+  `searches` now counts and lists the skipped files per commit, and an `absent`
+  symbol or a failed snippet whose own search skipped files has
+  `search_skipped`. A failed snippet that is longer than `--max-span` allows was
+  never searched for, and now has `snippet_over_max_span`. `--max-file-bytes N`
+  sets the limit (default 1 MiB, `0` for none), and `--help` names both limits.
+
+- The docs and `--help` explain `nasca citations --changed NEW..OLD`, for claims
+  that cite the newer commit, and what each `reason` means in that direction
+  (issue #178).
+
 ### Fixed
+
+- `nasca citations --claims --changed A..B` no longer counts a claim as
+  `unchanged` when its file or lines do not exist at `A` (issue #176). Such a
+  claim is returned with `status: "not_found"` and the reason `fileMissing` or
+  `rangeInvalid`, and counted in `summary.not_found`:
+  `checked = matched + not_comparable + not_found + unchanged + filtered`. The
+  human summary line also shows the unchanged and filtered counts.
+
+- `nasca verify-citations` skips a large or binary file in every search, also
+  when another claim in the list cites it. The answer for one claim no longer
+  depends on the others.
 
 - A converter in a path, such as FastAPI's `{file:path}` or `{id:int}`, no longer
   becomes a `pattern` in the contract that accepts only the converter's name.

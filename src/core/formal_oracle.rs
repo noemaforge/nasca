@@ -24,8 +24,10 @@ mod tests {
         filter_batch, verify_element,
     };
     use crate::core::claim_scan::{
-        ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry, claim_status,
-        first_symbol_hit, summarize, symbol_scan_eligible,
+        BaseLocation, CitedFile, ClaimFacts, ClaimStatus, ClaimSummary, QueryMode, ScanEntry,
+        SearchAnswer, SkipCounts, SkipReason, SnippetEntry, SnippetSearch, claim_status,
+        first_symbol_hit, locate_at_base, scan_skip, snippet_search, summarize, symbol_answer,
+        symbol_scan_eligible,
     };
     use crate::core::constraint;
     use crate::core::context::{self, Block, Contract, Group, Line};
@@ -1718,6 +1720,23 @@ mod tests {
         }
     }
 
+    fn parse_base_location(value: &Value) -> BaseLocation {
+        match expect_str(value, "BaseLocation") {
+            "found" => BaseLocation::Found,
+            "fileMissing" => BaseLocation::FileMissing,
+            "rangeInvalid" => BaseLocation::RangeInvalid,
+            other => panic!("unknown BaseLocation {other:?}"),
+        }
+    }
+
+    fn base_location_name(location: BaseLocation) -> &'static str {
+        match location {
+            BaseLocation::Found => "found",
+            BaseLocation::FileMissing => "fileMissing",
+            BaseLocation::RangeInvalid => "rangeInvalid",
+        }
+    }
+
     fn parse_claim_facts(value: &Value) -> ClaimFacts {
         let object = expect_object(value, "ClaimFacts");
         ClaimFacts {
@@ -1729,6 +1748,7 @@ mod tests {
                 get(object, "revComparable", "ClaimFacts"),
                 "ClaimFacts.revComparable",
             ),
+            at_base: parse_base_location(get(object, "atBase", "ClaimFacts")),
             direct: expect_bool(get(object, "direct", "ClaimFacts"), "ClaimFacts.direct"),
             nearby: expect_bool(get(object, "nearby", "ClaimFacts"), "ClaimFacts.nearby"),
         }
@@ -1739,6 +1759,7 @@ mod tests {
             ClaimStatus::Filtered => "filtered",
             ClaimStatus::Matched => "matched",
             ClaimStatus::NotComparable => "notComparable",
+            ClaimStatus::NotFound => "notFound",
             ClaimStatus::Direct => "direct",
             ClaimStatus::Nearby => "nearby",
             ClaimStatus::Unchanged => "unchanged",
@@ -1750,6 +1771,7 @@ mod tests {
             "filtered" => ClaimStatus::Filtered,
             "matched" => ClaimStatus::Matched,
             "notComparable" => ClaimStatus::NotComparable,
+            "notFound" => ClaimStatus::NotFound,
             "direct" => ClaimStatus::Direct,
             "nearby" => ClaimStatus::Nearby,
             "unchanged" => ClaimStatus::Unchanged,
@@ -1764,6 +1786,7 @@ mod tests {
             "direct": summary.direct,
             "nearby": summary.nearby,
             "notComparable": summary.not_comparable,
+            "notFound": summary.not_found,
             "unchanged": summary.unchanged,
             "filtered": summary.filtered,
         })
@@ -1780,6 +1803,7 @@ mod tests {
             direct: count("direct"),
             nearby: count("nearby"),
             not_comparable: count("notComparable"),
+            not_found: count("notFound"),
             unchanged: count("unchanged"),
             filtered: count("filtered"),
         }
@@ -1797,12 +1821,87 @@ mod tests {
         cited.iter().map(Option::as_deref).collect()
     }
 
+    fn parse_cited_files(value: &Value) -> Vec<CitedFile<u64>> {
+        parse_vec(value, "CitedFile list", |file| {
+            let object = expect_object(file, "CitedFile");
+            CitedFile {
+                path: expect_u64(get(object, "path", "CitedFile"), "CitedFile.path"),
+                extension: parse_opt_string(get(object, "extension", "CitedFile")),
+            }
+        })
+    }
+
+    fn parse_symbol_scan(value: &Value) -> (u64, Vec<CitedFile<u64>>, Vec<ScanEntry<u64>>) {
+        let object = expect_object(value, "symbol scan input");
+        (
+            expect_u64(get(object, "limit", "symbol scan input"), "limit"),
+            parse_cited_files(get(object, "cited", "symbol scan input")),
+            parse_scan_entries(get(object, "entries", "symbol scan input")),
+        )
+    }
+
+    fn parse_skip(value: &Value) -> Option<SkipReason> {
+        match parse_opt_string(value)?.as_str() {
+            "tooLarge" => Some(SkipReason::TooLarge),
+            "binary" => Some(SkipReason::Binary),
+            other => panic!("unknown SkipReason {other:?}"),
+        }
+    }
+
+    fn encode_skip(skip: &Option<SkipReason>) -> Value {
+        match skip {
+            None => Value::Null,
+            Some(SkipReason::TooLarge) => json!("tooLarge"),
+            Some(SkipReason::Binary) => json!("binary"),
+        }
+    }
+
+    fn parse_skip_counts(value: &Value) -> SkipCounts {
+        let object = expect_object(value, "SkipCounts");
+        SkipCounts {
+            too_large: parse_usize(get(object, "tooLarge", "SkipCounts"), "tooLarge"),
+            binary: parse_usize(get(object, "binary", "SkipCounts"), "binary"),
+        }
+    }
+
+    fn encode_skip_counts(counts: SkipCounts) -> Value {
+        json!({ "tooLarge": counts.too_large, "binary": counts.binary })
+    }
+
+    fn parse_search_answer(value: &Value) -> SearchAnswer<u64> {
+        if value.is_string() {
+            assert_eq!(expect_str(value, "SearchAnswer"), "absent");
+            return SearchAnswer::Absent;
+        }
+        let object = expect_object(value, "SearchAnswer");
+        match object.get("found") {
+            Some(path) => SearchAnswer::Found(expect_u64(path, "SearchAnswer.found")),
+            None => SearchAnswer::Incomplete(parse_skip_counts(get(
+                object,
+                "incomplete",
+                "SearchAnswer",
+            ))),
+        }
+    }
+
+    fn encode_search_answer(answer: &SearchAnswer<u64>) -> Value {
+        match answer {
+            SearchAnswer::Found(path) => json!({ "found": path }),
+            SearchAnswer::Absent => json!("absent"),
+            SearchAnswer::Incomplete(skipped) => {
+                json!({ "incomplete": encode_skip_counts(*skipped) })
+            }
+        }
+    }
+
     fn parse_scan_entries(value: &Value) -> Vec<ScanEntry<u64>> {
         parse_vec(value, "ScanEntry list", |entry| {
             let object = expect_object(entry, "ScanEntry");
             ScanEntry {
                 path: expect_u64(get(object, "path", "ScanEntry"), "ScanEntry.path"),
                 extension: parse_opt_string(get(object, "extension", "ScanEntry")),
+                size: expect_u64(get(object, "size", "ScanEntry"), "ScanEntry.size"),
+                has_nul: expect_bool(get(object, "hasNul", "ScanEntry"), "ScanEntry.hasNul"),
                 symbol_in_code: expect_bool(
                     get(object, "symbolInCode", "ScanEntry"),
                     "ScanEntry.symbolInCode",
@@ -2992,6 +3091,93 @@ mod tests {
                 ),
 
                 // ClaimScan
+                ("ClaimScan", "locate_at_base") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "locateAtBase input");
+                        let number = |key: &str| {
+                            parse_opt_u64(get(object, key, "locateAtBase input"), key)
+                                .map(|number| u32::try_from(number).expect("line fits"))
+                        };
+                        (
+                            number("lines"),
+                            number("start").expect("start"),
+                            number("stop").expect("stop"),
+                        )
+                    },
+                    |(lines, start, stop)| locate_at_base(lines, start, stop),
+                    parse_base_location,
+                    |location| json!(base_location_name(*location)),
+                ),
+                ("ClaimScan", "scan_skip") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "scanSkip input");
+                        (
+                            expect_u64(get(object, "limit", "scanSkip input"), "limit"),
+                            expect_u64(get(object, "size", "scanSkip input"), "size"),
+                            expect_bool(get(object, "hasNul", "scanSkip input"), "hasNul"),
+                        )
+                    },
+                    |(limit, size, has_nul)| scan_skip(limit, size, has_nul),
+                    parse_skip,
+                    encode_skip,
+                ),
+                ("ClaimScan", "symbol_answer") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    parse_symbol_scan,
+                    |(limit, cited, entries)| symbol_answer(limit, &cited, &entries),
+                    parse_search_answer,
+                    encode_search_answer,
+                ),
+                ("ClaimScan", "snippet_search") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let object = expect_object(value, "snippetSearch input");
+                        (
+                            expect_u64(get(object, "limit", "snippetSearch input"), "limit"),
+                            expect_u64(get(object, "cited", "snippetSearch input"), "cited"),
+                            parse_vec(
+                                get(object, "entries", "snippetSearch input"),
+                                "SnippetEntry list",
+                                |entry| {
+                                    let object = expect_object(entry, "SnippetEntry");
+                                    let field = |key| get(object, key, "SnippetEntry");
+                                    SnippetEntry {
+                                        path: expect_u64(field("path"), "path"),
+                                        size: expect_u64(field("size"), "size"),
+                                        has_nul: expect_bool(field("hasNul"), "hasNul"),
+                                        has_snippet: expect_bool(field("hasSnippet"), "hasSnippet"),
+                                    }
+                                },
+                            ),
+                        )
+                    },
+                    |(limit, cited, entries)| snippet_search(limit, &cited, &entries),
+                    |value| {
+                        let object = expect_object(value, "SnippetSearch");
+                        SnippetSearch {
+                            hits: parse_vec(get(object, "hits", "SnippetSearch"), "hits", |hit| {
+                                expect_u64(hit, "hit")
+                            }),
+                            skipped: parse_skip_counts(get(object, "skipped", "SnippetSearch")),
+                        }
+                    },
+                    |search| {
+                        json!({
+                            "hits": search.hits,
+                            "skipped": encode_skip_counts(search.skipped),
+                        })
+                    },
+                ),
                 ("ClaimScan", "claim_status") => replay(
                     model,
                     rust_name,
@@ -3047,14 +3233,8 @@ mod tests {
                     model,
                     rust_name,
                     cases,
-                    |value| {
-                        let object = expect_object(value, "firstSymbolHit input");
-                        (
-                            parse_cited(get(object, "cited", "firstSymbolHit input")),
-                            parse_scan_entries(get(object, "entries", "firstSymbolHit input")),
-                        )
-                    },
-                    |(cited, entries)| first_symbol_hit(&cited_refs(&cited), &entries),
+                    parse_symbol_scan,
+                    |(limit, cited, entries)| first_symbol_hit(limit, &cited, &entries),
                     |value| parse_opt_u64(value, "firstSymbolHit output"),
                     |value| json!(value),
                 ),
@@ -4052,7 +4232,7 @@ mod tests {
     #[test]
     fn replays_claim_scan_oracle_vectors() {
         let (functions, cases) = replay_model("ClaimScan", CLAIM_SCAN_JSON);
-        assert_eq!((functions, cases), (4, 222));
+        assert_eq!((functions, cases), (8, 1233));
     }
 
     #[test]
@@ -4144,7 +4324,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_111_function_entries_and_61956_cases() {
+    fn oracle_files_contain_all_115_function_entries_and_62967_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -4155,7 +4335,7 @@ mod tests {
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 10, 713),
             ("RepoScope", REPO_SCOPE_JSON, 7, 769),
-            ("ClaimScan", CLAIM_SCAN_JSON, 4, 222),
+            ("ClaimScan", CLAIM_SCAN_JSON, 8, 1233),
             ("Lexical", LEXICAL_JSON, 2, 4090),
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
             ("Bundle", BUNDLE_JSON, 7, 719),
@@ -4180,7 +4360,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 111);
-        assert_eq!(total_cases, 61956);
+        assert_eq!(total_functions, 115);
+        assert_eq!(total_cases, 62967);
     }
 }
