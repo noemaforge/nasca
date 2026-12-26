@@ -26,7 +26,7 @@ use url::Url;
 use crate::app::{EVIDENCE_FILENAME, OPENAPI_FILENAME};
 use crate::core::fence::{Grant, Refusal};
 use crate::core::fingerprint::resolve_local_ref;
-use crate::core::path_template::is_plausible_regex;
+use crate::core::portable_regex::is_portable_pattern;
 use crate::core::serve::{
     GENERIC_TOOL, Operation, Outcome, Surface, call, split, surface as make_surface,
 };
@@ -77,8 +77,8 @@ const TRANSPORT_HEADERS: [&str; 15] = [
     "upgrade",
 ];
 
-/// Headers that a proxy sets, and that servers believe about the path, the host or the
-/// client.
+/// Headers that a proxy sets, and that servers believe about the path, the host, the
+/// client or the user.
 const PROXY_HEADERS: [&str; 13] = [
     "cf-connecting-ip",
     "client-ip",
@@ -118,9 +118,16 @@ fn is_transport_header(name: &str) -> bool {
     let name = plain_name(name);
     TRANSPORT_HEADERS.contains(&name.as_str())
         || PROXY_HEADERS.contains(&name.as_str())
-        || ["x-forwarded", "x-envoy-", "proxy-"]
-            .iter()
-            .any(|start| name.starts_with(start))
+        || [
+            "x-forwarded",
+            "x-envoy-",
+            "proxy-",
+            "remote-",
+            "x-remote-",
+            "x-auth-request-",
+        ]
+        .iter()
+        .any(|start| name.starts_with(start))
 }
 
 /// Where the contract comes from.
@@ -991,7 +998,7 @@ impl Endpoint {
                     || parameter.get("content").is_some()
                     || parameter
                         .get("schema")
-                        .is_some_and(|schema| !is_writable(contract, schema, true, 0)),
+                        .is_some_and(|schema| !is_writable(contract, schema, true, &mut 200)),
             });
         }
         let path = split_path(&operation.path, &parameters);
@@ -1228,6 +1235,13 @@ impl Endpoint {
                 }
             }
         }
+        // The whole segment counts: `{a}{b}` can put `%2` and `F` together.
+        if !path_values.is_empty() && path.split('/').any(leads_elsewhere) {
+            return Err(CallError::arguments(
+                "a path parameter must not be `.` or `..`, or have a slash or a backslash, \
+                 also not encoded",
+            ));
+        }
         request.url.set_path(&path);
         if request.url.path() != path {
             return Err(CallError::new(
@@ -1345,44 +1359,32 @@ fn texts(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// One path segment. An empty segment, a dot segment and a slash would lead to
-/// another path. Encoding a slash is not enough: many servers decode the path before
-/// they look for the route, and some decode it twice.
+/// The encoded value of a path argument, which must not be empty.
 fn path_value(label: &str, values: &[String]) -> Result<String, CallError> {
-    let whole = values.concat();
-    if whole.is_empty() || whole == "." || whole == ".." {
-        return Err(CallError::arguments(format!(
-            "{label} must not be empty, `.` or `..`"
-        )));
-    }
-    let mut decoded = whole.into_bytes();
-    let mut rounds = 0;
-    loop {
-        if decoded.iter().any(|byte| matches!(byte, b'/' | b'\\')) {
-            return Err(CallError::arguments(format!(
-                "{label} must not contain a slash or a backslash, also not encoded"
-            )));
-        }
-        let next = percent_decoded(&decoded);
-        if next == decoded {
-            break;
-        }
-        // Nobody encodes a value this often, and each round reads all of it.
-        rounds += 1;
-        if rounds > 4 {
-            return Err(CallError::arguments(format!(
-                "{label} is percent-encoded too many times"
-            )));
-        }
-        decoded = next;
-    }
-    if decoded == b"." || decoded == b".." {
-        return Err(CallError::arguments(format!(
-            "{label} must not be an encoded `.` or `..`"
-        )));
+    if values.iter().all(String::is_empty) {
+        return Err(CallError::arguments(format!("{label} must not be empty")));
     }
     let values: Vec<String> = values.iter().map(|one| encode_path_segment(one)).collect();
     Ok(values.join(","))
+}
+
+/// Whether a path segment is a dot segment or has a slash once it is decoded. Encoding
+/// a slash is not enough: many servers decode the path before they look for the route,
+/// and some decode it twice.
+fn leads_elsewhere(segment: &str) -> bool {
+    let mut text = segment.as_bytes().to_vec();
+    // Nobody encodes a value more often, and each round reads all of it.
+    for _ in 0..6 {
+        if text == b"." || text == b".." || text.iter().any(|byte| matches!(byte, b'/' | b'\\')) {
+            return true;
+        }
+        let next = percent_decoded(&text);
+        if next == text {
+            return false;
+        }
+        text = next;
+    }
+    true
 }
 
 /// Decode `%XX` once. The result is shorter, or the same.
@@ -1542,22 +1544,21 @@ fn api_keys(contract: &Value) -> BTreeSet<(String, String)> {
 }
 
 /// Whether some value of the schema is a scalar, or with `lists` a list of scalars.
-/// Nasca writes nothing else into a URL or a header.
-fn is_writable(contract: &Value, schema: &Value, lists: bool, depth: usize) -> bool {
-    // A schema that refers to itself this often is no scalar.
-    if depth > 16 {
+/// Nasca writes nothing else into a URL or a header. `budget` is how many schemas may
+/// still be looked at: one that refers to itself could take forever.
+fn is_writable(contract: &Value, schema: &Value, lists: bool, budget: &mut usize) -> bool {
+    let Some(left) = budget.checked_sub(1) else {
         return false;
-    }
+    };
+    *budget = left;
     let schema = resolve_local_ref(contract, schema, 0);
-    let writable = |schema: &Value| is_writable(contract, schema, lists, depth + 1);
-    let part = |key: &str| schema.get(key).and_then(Value::as_array);
-    let by_type = |name: &str| match name {
+    let mut by_type = |name: &str| match name {
         "string" | "number" | "integer" | "boolean" => true,
         "array" => {
             lists
                 && schema
                     .get("items")
-                    .is_none_or(|items| is_writable(contract, items, false, depth + 1))
+                    .is_none_or(|items| is_writable(contract, items, false, budget))
         }
         _ => false,
     };
@@ -1566,33 +1567,14 @@ fn is_writable(contract: &Value, schema: &Value, lists: bool, depth: usize) -> b
         Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).any(by_type),
         _ => schema.get("properties").is_none(),
     };
-    own && part("allOf").is_none_or(|all| all.iter().all(writable))
-        && ["anyOf", "oneOf"]
-            .into_iter()
-            .filter_map(part)
-            .all(|any| any.iter().any(writable))
-}
-
-/// Whether a pattern is one that JSON Schema can have. Clients compile it as ECMA-262
-/// with the `u` flag, and one that does not compile can cost them the whole tool list.
-/// Python and Go have groups, flags and escapes that ECMA-262 lacks.
-fn is_portable_pattern(pattern: &str) -> bool {
-    let mut rest = pattern.chars();
-    while let Some(c) = rest.next() {
-        if c == '\\'
-            && !rest.next().is_some_and(|c| {
-                c.is_ascii_digit() || r"^$\.*+?()[]{}|/-dDwWsSbBfnrtvcxupPk".contains(c)
-            })
-        {
-            return false;
-        }
-    }
-    let groups_are_known = pattern.split("(?").skip(1).all(|group| {
-        [":", "=", "!", "<"]
-            .iter()
-            .any(|kind| group.starts_with(kind))
-    });
-    groups_are_known && is_plausible_regex(pattern)
+    let part = |key: &str| schema.get(key).and_then(Value::as_array);
+    own && part("allOf").is_none_or(|all| {
+        all.iter()
+            .all(|one| is_writable(contract, one, lists, budget))
+    }) && ["anyOf", "oneOf"].into_iter().filter_map(part).all(|any| {
+        any.iter()
+            .any(|one| is_writable(contract, one, lists, budget))
+    })
 }
 
 fn scheme_header(scheme: &Value) -> Option<(String, &'static str)> {
@@ -1616,12 +1598,16 @@ fn scheme_header(scheme: &Value) -> Option<(String, &'static str)> {
 }
 
 /// Schemas without prose, with the component schemas they need as `$defs`.
+///
+/// They allow every value that the contract allows, and perhaps more: a client that
+/// checks arguments must not refuse a call that the API takes. So only keywords stay for
+/// which leaving something out below them, however deep, cannot make a schema stricter.
+/// `not`, `if`, `contains` and `unevaluatedProperties` are not among them, and `oneOf`
+/// becomes `anyOf`.
 struct Definitions<'a> {
     contract: &'a Value,
     pending: Vec<String>,
     seen: BTreeSet<String>,
-    /// Whether something that restricts values was left out.
-    lost: bool,
 }
 
 impl<'a> Definitions<'a> {
@@ -1630,7 +1616,6 @@ impl<'a> Definitions<'a> {
             contract,
             pending: Vec::new(),
             seen: BTreeSet::new(),
-            lost: false,
         }
     }
 
@@ -1641,45 +1626,36 @@ impl<'a> Definitions<'a> {
 
     fn schema(&mut self, schema: &Value) -> Value {
         let Value::Object(members) = schema else {
-            self.lost |= !schema.is_boolean();
             return Value::Bool(schema.as_bool().unwrap_or(true));
         };
-        // Without its patterns, a schema would refuse the names that they allow.
-        let patterns = members.get("patternProperties").and_then(Value::as_object);
-        let open = patterns.is_some_and(|map| !map.keys().all(|key| is_portable_pattern(key)));
         let mut out = Map::new();
         for (key, value) in members {
-            let by_name = matches!(
-                key.as_str(),
-                "patternProperties" | "additionalProperties" | "unevaluatedProperties"
-            );
-            let kept = if open && by_name {
-                None
-            } else {
-                self.keyword(key, value)
-            };
-            match kept {
-                Some(value) => {
-                    out.insert(key.clone(), value);
-                }
-                None => {
-                    self.lost |= !matches!(
-                        key.as_str(),
-                        "title" | "description" | "$comment" | "example" | "examples"
-                    ) && !key.starts_with("x-");
-                }
+            if let Some(value) = self.keyword(key, value) {
+                out.insert(key.clone(), value);
             }
         }
+        // These are about what the others leave over, so they go when one of them went.
+        for (rest, others) in [
+            (
+                "additionalProperties",
+                &["properties", "patternProperties"][..],
+            ),
+            ("items", &["prefixItems"][..]),
+        ] {
+            if others
+                .iter()
+                .any(|key| members.contains_key(*key) && !out.contains_key(*key))
+            {
+                out.remove(rest);
+            }
+        }
+        if let Some(one_of) = members.get("oneOf")
+            && !out.contains_key("anyOf")
+            && let Some(any_of) = self.keyword("anyOf", one_of)
+        {
+            out.insert("anyOf".to_owned(), any_of);
+        }
         Value::Object(out)
-    }
-
-    /// Like [`Self::schema`], but `None` when something was lost. In places where
-    /// matching more values allows fewer, a schema must be exact.
-    fn exact(&mut self, schema: &Value) -> Option<Value> {
-        let before = std::mem::take(&mut self.lost);
-        let out = self.schema(schema);
-        let lost = std::mem::replace(&mut self.lost, before);
-        (!lost).then_some(out)
     }
 
     /// The value of a keyword, or `None` to leave it out. Only keywords of JSON Schema
@@ -1705,31 +1681,23 @@ impl<'a> Definitions<'a> {
                 return Some(json!(format!("#/$defs/{token}")));
             }
             "properties" | "patternProperties" | "dependentSchemas" => {
-                let map = value.as_object()?.iter();
+                let map = value.as_object()?;
+                if key == "patternProperties" && !map.keys().all(|key| is_portable_pattern(key)) {
+                    return None;
+                }
                 return Some(Value::Object(
-                    map.map(|(name, one)| (name.clone(), self.schema(one)))
+                    map.iter()
+                        .map(|(name, one)| (name.clone(), self.schema(one)))
                         .collect(),
                 ));
             }
-            "oneOf" => {
-                let list = value.as_array().filter(|list| !list.is_empty())?;
-                let list: Option<Vec<Value>> = list.iter().map(|one| self.exact(one)).collect();
-                return list.map(Value::Array);
-            }
-            "not" | "if" | "contains" => return self.exact(value),
             "allOf" | "anyOf" | "prefixItems" => {
                 let list = value.as_array().filter(|list| !list.is_empty())?;
                 return Some(Value::Array(
                     list.iter().map(|one| self.schema(one)).collect(),
                 ));
             }
-            "items"
-            | "additionalProperties"
-            | "then"
-            | "else"
-            | "propertyNames"
-            | "unevaluatedItems"
-            | "unevaluatedProperties" => {
+            "items" | "additionalProperties" | "propertyNames" => {
                 return is_schema(value).then(|| self.schema(value));
             }
             "type" => {
@@ -1756,7 +1724,7 @@ impl<'a> Definitions<'a> {
             "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
             "multipleOf" => value.as_f64().is_some_and(|number| number > 0.0),
             "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties"
-            | "maxProperties" | "minContains" | "maxContains" => value.is_u64(),
+            | "maxProperties" => value.is_u64(),
             "uniqueItems" | "deprecated" | "readOnly" | "writeOnly" => value.is_boolean(),
             "required" => names(value),
             "dependentRequired" => value.as_object().is_some_and(|map| map.values().all(names)),

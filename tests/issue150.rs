@@ -734,6 +734,7 @@ paths:
         - {name: _method, in: query, schema: {type: string}}
         - {name: "_method[]", in: query, schema: {type: string}}
         - {name: X-Real-IP, in: header, schema: {type: string}}
+        - {name: X-Remote-User, in: header, schema: {type: string}}
         - {name: Via, in: header, schema: {type: string}}
         - {name: Proxy-Authenticate, in: header, schema: {type: string}}
         - {name: "a&b=c", in: query, schema: {type: string}}
@@ -744,6 +745,7 @@ paths:
         - {name: maybe, in: query, schema: {type: [object, "null"]}}
         - {name: either, in: query, schema: {anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}}
         - {name: rows, in: query, schema: {type: array, items: {properties: {a: {}}}}}
+        - {name: loop, in: query, schema: {$ref: "#/components/schemas/Loop"}}
         - {name: id, in: query, schema: {anyOf: [{type: integer}, {type: "null"}]}}
       responses: {"200": {description: OK}}
   /plain:
@@ -777,6 +779,10 @@ paths:
       operationId: constrained
       parameters:
         - {name: id, in: path, required: true, schema: {type: integer}}
+      responses: {"200": {description: OK}}
+  "/pair/{a}{b}":
+    get:
+      operationId: pair
       responses: {"200": {description: OK}}
   "/literal?a#b":
     get:
@@ -813,6 +819,12 @@ components:
     cookie: {type: apiKey, in: cookie, name: session}
     host: {type: apiKey, in: header, name: Host}
   schemas:
+    Loop:
+      anyOf:
+        - {$ref: "#/components/schemas/Loop"}
+        - {$ref: "#/components/schemas/Loop"}
+        - {$ref: "#/components/schemas/Loop"}
+        - {$ref: "#/components/schemas/Loop"}
     Obj:
       type: object
       title: PROSE
@@ -833,6 +845,8 @@ components:
         exact: {oneOf: [{type: integer, description: PROSE}, {type: string}]}
         never: {not: {type: string, note: PROSE}}
         names: {patternProperties: {"^a\\Z": {}}, additionalProperties: false, minProperties: 1}
+        rest: {allOf: [{patternProperties: {"(?i)a": {}}}], properties: {}, unevaluatedProperties: false}
+        two: {anyOf: [{type: string}, {type: "null"}], oneOf: [{type: string}]}
         next: {$dynamicRef: "#meta", anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}
 "##;
 
@@ -870,7 +884,7 @@ fn an_agent_sets_no_credential_host_path_or_method() {
     assert_eq!(
         query,
         [
-            "a&b=c", "either", "filter", "id", "list", "maybe", "obj", "rows"
+            "a&b=c", "either", "filter", "id", "list", "loop", "maybe", "obj", "rows"
         ]
     );
     let description = keys["description"].as_str().unwrap();
@@ -893,6 +907,7 @@ fn an_agent_sets_no_credential_host_path_or_method() {
         ("header", "X-Forwarded-Host"),
         ("header", "X-Real-IP"),
         ("header", "Via"),
+        ("header", "X-Remote-User"),
         ("header", "Proxy-Authenticate"),
         ("header", "X_HTTP_METHOD_OVERRIDE"),
         ("header", "authorization"),
@@ -922,6 +937,10 @@ fn an_agent_sets_no_credential_host_path_or_method() {
     );
     client.call("constrained", &json!({"path": {"id": 7}}));
     client.call("literal", &json!({}));
+    for (a, b) in [("%2", "F"), (".", "."), ("%", "5c")] {
+        let arguments = json!({"path": {"a": a, "b": b}});
+        assert_eq!(client.refused("pair", &arguments), "invalid_arguments");
+    }
     assert_eq!(client.refused("up", &json!({})), "unsupported_path");
     assert_eq!(
         first_lines(&log),
@@ -1001,10 +1020,12 @@ fn schemas_are_valid_complete_and_without_prose() {
                 "python": {"type": "string"},
                 "flags": {},
                 "end": {},
-                "one": {},
-                "exact": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+                "one": {"anyOf": [{}, {"type": "string"}]},
+                "exact": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
                 "never": {},
                 "names": {"minProperties": 1},
+                "rest": {"allOf": [{}], "properties": {}},
+                "two": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                 "next": {"anyOf": [{"$ref": "#/$defs/Obj"}, {"type": "null"}]},
             },
         })

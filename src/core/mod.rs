@@ -28,6 +28,7 @@ pub mod param_key;
 pub mod param_source;
 pub mod path_template;
 pub mod port_gate;
+pub mod portable_regex;
 pub mod probe;
 pub mod probe_replay;
 pub mod repo_scope;
