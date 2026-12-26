@@ -1,0 +1,133 @@
+---
+title: "Nasca 0.8.0"
+description: "Let an agent call an API by its contract, export signed contract bundles, pin contracts with a lock file, probe with invalid input, and port to more languages, with a stricter port gate and more accurate citations."
+sidebar:
+  label: "0.8.0"
+  order: 0
+---
+
+import { Badge } from '@astrojs/starlight/components';
+
+Nasca 0.8.0 puts the contract to work after it is written: an agent can call
+the API by it, a bundle carries it to another repository, and a lock file
+pins it. It also reads more languages, gates ports more strictly, and shows
+what a contract still leaves open. New decisions are modelled in Lean first,
+and the audit now covers 665 theorems. As before, the binary makes no model
+calls.
+
+For the full list, see the [0.8.0 changelog entry](https://github.com/noemaforge/nasca/blob/main/CHANGELOG.md#080---2026-12-26).
+
+Install or upgrade with `brew install noemaforge/tap/nasca` /
+`brew upgrade nasca`, or `cargo install nasca --locked`. See
+[Installation](../installation.mdx) for other options.
+
+## Before you upgrade
+
+<Badge text="Changed" variant="caution" />
+
+- **The workspace format is now version 6.** Nasca 0.8.0 upgrades
+  `.nasca/state.db` the first time it opens it and keeps your tasks,
+  fragments and probe runs. Nasca 0.7.0 cannot open the upgraded file, so
+  copy `.nasca/` first if you may go back.
+- **A parameter must be named by the key that the code reads (#162).** A
+  contract that names one after the variable instead now fails
+  `nasca verify` with `anchorMismatch`.
+- **Python enums and Rust enums without payloads must be drafted again
+  (#164).** `nasca discover` adds a `requeue` task for each.
+- **The port gate checks the port's evidence (#186).** An empty or malformed
+  `evidence.json` no longer passes. A port that adds an endpoint without
+  evidence exits `4` instead of `3`.
+- **`evidence.json` has format version `1.2`.** The contract fingerprint does
+  not change.
+- **Workflows that pin the Action** (`noemaforge/nasca@v0.7.0`) need the new
+  tag.
+
+## Call an API by its contract (#150)
+
+<Badge text="Added" variant="success" />
+
+`nasca serve` offers the operations of a contract as MCP tools with typed
+arguments. Only `GET` operations on this machine are offered, unless you
+start it with `--allow-mutations`, or with both `--allow-remote` and
+`--confirm-remote`. It serves a workspace, or an exported bundle without a
+repository.
+
+`nasca export --format agent [--budget N]` prints a contract view of at most
+`N` characters for an agent's context, and counts what it leaves out (#147).
+
+## Export, sign and pin contracts
+
+<Badge text="Added" variant="success" />
+
+- **Bundles (#136):** `nasca export --out DIR` writes the contract, its
+  evidence, a source map and an operation index as one self-contained
+  directory.
+- **Signatures (#146):** `nasca keygen` makes a key, `--sign-key` signs a
+  bundle, and `nasca verify --bundle` accepts it only when a trusted key
+  signed it and no file changed.
+- **Lock file (#146):** `nasca lock` pins the contract and its evidence.
+  `nasca verify` and `nasca check` then fail on drift.
+
+## Probing
+
+<Badge text="Added" variant="success" />
+
+- **Invalid input (#149):** `nasca probe --plan-from-spec --negative` writes
+  steps that break one rule of the contract and expect a refusal. Steps that
+  can change data are commented out.
+- **Captured examples (#148):** `--capture-examples` keeps successful JSON
+  responses, and `nasca assemble --examples redact|skip|drop` decides what
+  the contract shows of them. The bodies are stored unfiltered in
+  `.nasca/state.db` until you use `drop`.
+- **Comparing a port (#142):** `nasca port check-plan` and
+  `nasca port compare-probes` replay one plan against the original and the
+  port. The comparison is advisory and does not replace the port gate.
+
+## Porting and other languages
+
+<Badge text="Added" variant="success" />
+
+- `register-route` accepts ordinary route declarations from Spring, Rails,
+  Phoenix, Sinatra, Erlang, Zig, ASP.NET, Ktor, Laravel, Blood and Flask
+  (#185, #191).
+- Comments and strings follow the rules of each file's own language, so an
+  apostrophe in a comment no longer breaks later citations (#184).
+- The port gate accepts a port that writes out a schema that the original
+  refers to, if both say the same (#190).
+- An API key and a response header may cite the call that reads or sets them
+  (#192, #193).
+
+## What a contract says, and does not
+
+<Badge text="Added" variant="success" />
+
+- Drafts can state allowed values, bounds and patterns, each with its own
+  citation (#159).
+- `nasca assemble` and `nasca verify` end with what the contract still leaves
+  open (#163).
+- `nasca review-security` names elements that look like secrets, personal,
+  financial or health data (#145). It is advisory and gates nothing.
+- `nasca verify-citations` says when a search skipped large or binary files
+  (#177).
+
+## Notable fixes
+
+<Badge text="Fixed" variant="note" />
+
+- Operations and parameters beside the `$ref` of a path item are no longer
+  ignored.
+- A probe step finds routes whose parameters have a constraint, and confirms
+  none when several stored routes share its path.
+- `/v1/{name}:cancel` keeps its literal colon in the contract.
+- `nasca citations --changed` reports a claim whose file or lines do not
+  exist as `not_found`, not as unchanged (#176).
+- Completeness rows use the same pointers as `openapi.yaml` (#158). The SARIF
+  fingerprints of those results change once.
+
+## Known limits
+
+- `register-route` still refuses Django, Next.js and Gleam routes.
+- The security review guesses from names and formats, so it can miss
+  sensitive data and flag harmless fields.
+- `verify --strict` compares YAML keys that are not text by value, so a path
+  item key written as `0x10` can be missed.

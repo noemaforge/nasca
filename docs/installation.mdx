@@ -5,7 +5,7 @@ description: "Install the Nasca binary from crates.io with cargo install, or bui
 
 import { Aside } from '@astrojs/starlight/components';
 
-Nasca is a single Rust binary named `nasca` (version `0.7.0`). Building it
+Nasca is a single Rust binary named `nasca` (version `0.8.0`). Building it
 needs **Rust 1.96 or newer** (edition 2024); nothing else is required at
 runtime. SQLite is bundled through `rusqlite`, and Vimanam is an optional
 external tool, not a dependency.
@@ -33,7 +33,7 @@ this installs the latest version. Upgrade with `brew upgrade nasca`.
 
 ## Install from crates.io
 
-`nasca` 0.7.0 is published on crates.io. This is the source-build install:
+`nasca` 0.8.0 is published on crates.io. This is the source-build install:
 
 ```bash
 cargo install nasca --locked
@@ -158,7 +158,7 @@ installing. An unknown shell name is a usage error (exit code `2`).
 ## Verify the install
 
 ```bash
-nasca --version   # nasca 0.7.0
+nasca --version   # nasca 0.8.0
 nasca --help      # every subcommand and flag
 ```
 

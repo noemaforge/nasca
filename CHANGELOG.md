@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - `nasca serve` lets an agent call an API over MCP by its contract (issue #150). Only
@@ -998,7 +1000,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CLI and MCP reference, evidence and citations, adapters, probing, benchmarks,
   and the Lean proofs.
 
-[Unreleased]: https://github.com/noemaforge/nasca/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/noemaforge/nasca/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/noemaforge/nasca/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/noemaforge/nasca/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/noemaforge/nasca/compare/v0.5.2...v0.6.0
+[0.5.2]: https://github.com/noemaforge/nasca/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/noemaforge/nasca/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/noemaforge/nasca/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/noemaforge/nasca/compare/v0.3.0...v0.4.0

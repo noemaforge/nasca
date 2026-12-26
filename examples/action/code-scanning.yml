@@ -25,10 +25,10 @@ jobs:
       # `report` exports the workspace findings (and re-verifies citations and
       # evaluates nasca.toml when present). Use `command: verify` or
       # `command: policy` for stale citations or policy violations only.
-      - uses: noemaforge/nasca@v0.7.0
+      - uses: noemaforge/nasca@v0.8.0
         id: nasca
         with:
-          version: v0.7.0
+          version: v0.8.0
           command: report
           sarif: true
 

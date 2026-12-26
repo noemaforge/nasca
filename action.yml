@@ -131,7 +131,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Nasca release tag to install (v0.7.0) or `latest`. Default: the action ref when it is a v* tag, else latest."
+    description: "Nasca release tag to install (v0.8.0) or `latest`. Default: the action ref when it is a v* tag, else latest."
     required: false
     default: ""
   install-method:

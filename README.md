@@ -48,7 +48,7 @@ option, prebuilt binaries per release, and where to put completion scripts.
 ## Quickstart
 
 ```bash
-nasca --version                 # nasca 0.7.0
+nasca --version                 # nasca 0.8.0
 nasca demo                      # bundled axum fixture, offline, no model calls
 ```
 
