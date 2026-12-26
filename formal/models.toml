@@ -57,7 +57,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Probe.lean"
-read_against = "1746be3f6d80"
+read_against = "6106e6dbc470"
 read_digest = "v1:sha256:35f2c9e938f0d3638ae620df4800fa2fc3e8a8e73e7f2f1d923de9034958ebc8"
 rust = [
   "src/core/probe.rs",
@@ -73,8 +73,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "1746be3f6d80"
-read_digest = "v1:sha256:6ae523bfc98693280421db53fcf7c452652380f82caff22e085ae87c305bf62a"
+read_against = "6106e6dbc470"
+read_digest = "v1:sha256:8001673433d0beb9da616d158f48a56670537d26fac9b9019f2822faae492d3f"
 rust = [
   "src/core/fingerprint.rs",
 ]
