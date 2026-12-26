@@ -509,13 +509,15 @@ fn citations_changed_from_a_subdirectory_finds_direct_hits() {
 #[test]
 fn citations_summary_counts_filtered_claims_separately() {
     let lab = lab();
-    let base = lab.git(&lab.own, &["rev-parse", "HEAD"]).trim().to_owned();
+    // The considered claim's file must exist at the base: a claim about a
+    // file that is new at the head is `not_found` (issue #176).
+    write(&lab.own, "src/other.rs", "pub fn other() {}\n");
+    let base = lab.commit_all(&lab.own, "other");
     write(
         &lab.own,
         "src/lib.rs",
         "pub fn handler() -> u32 {\n    helper() + 1\n}\n",
     );
-    write(&lab.own, "src/other.rs", "pub fn other() {}\n");
     let head = lab.commit_all(&lab.own, "edit");
     let claims = lab.claims(
         "summary.json",

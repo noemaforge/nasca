@@ -54,7 +54,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Fingerprint.lean` | Structural-vs-prose canonical split, deterministic/permutation-invariant fingerprinting, prose-edit invariance, anchored schema diff/rename detection with cascade/swap/ref suppression, and structural completeness — mirrors `src/core/fingerprint.rs`. |
 | `NascaProofs/PortGate.lean` | Delta classification and relaxation flags, port-evidence and version-skew rules, failure priority/exit mapping, and zero-flag pass iff equality — mirrors `src/core/port_gate.rs`. |
 | `NascaProofs/RepoScope.lean` | Workspace-root classification against the enclosing git work tree, the pin and read decisions, and root/repository path translation (issue #153) — mirrors `src/core/repo_scope.rs`. |
-| `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, and repository-wide symbol-scan eligibility — mirrors `src/core/claim_scan.rs`. |
+| `NascaProofs/ClaimScan.lean` | Claims-query status and summary accounting, claims missing at the base, repository-wide symbol-scan eligibility, and what a search may say after skipping files — mirrors `src/core/claim_scan.rs`. |
 | `NascaProofs/Lexical.lean` | Comment and quote rules per language family for files without a dedicated lexer (issue #184) — mirrors `src/core/lexical.rs`. |
 | `NascaProofs/RouteAnchor.lean` | Which token spans declare a route, for `register-route` in files without an adapter (issues #185 and #191) — mirrors `src/core/route_anchor.rs`. |
 | `NascaProofs/Bundle.lean` | What an exported contract bundle may claim (issue #136) — mirrors `src/core/bundle.rs`. |
@@ -88,7 +88,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(540 in total), including all supporting lemmas, and
+(560 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 

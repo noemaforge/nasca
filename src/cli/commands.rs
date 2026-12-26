@@ -717,7 +717,7 @@ pub struct KeygenArgs {
     pub out: PathBuf,
 }
 
-/// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N]`.
+/// Arguments for `nasca verify-citations CLAIMS [--rev REF] [--max-span N] [--ignore-indent] [--per-claim-errors] [--relocate-across-files] [--from REV] [--relocation-limit N] [--max-file-bytes N]`.
 #[derive(Debug, Args)]
 pub struct VerifyCitationsArgs {
     /// JSON array of citations (`id`, `file`, `start_line`, `end_line`,
@@ -749,7 +749,10 @@ pub struct VerifyCitationsArgs {
 
     /// Suggest relocation candidates in other files for failed snippet claims.
     /// The citation still fails; rename matches are checked first, then all
-    /// eligible regular blobs at the target commit share one batch scan.
+    /// other regular files at the target commit share one search. The search
+    /// skips files larger than `--max-file-bytes` and files with a NUL byte;
+    /// a claim whose search skipped files has `search_skipped`, and `searches`
+    /// lists those files.
     #[arg(long = "relocate-across-files")]
     pub relocate_across_files: bool,
 
@@ -769,6 +772,18 @@ pub struct VerifyCitationsArgs {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub relocation_limit: u32,
+
+    /// Largest file, in bytes, read when searching the repository for a
+    /// symbol that is not in its cited file, or for a snippet with
+    /// `--relocate-across-files` (default 1048576, 1 MiB; 0 removes the
+    /// limit). Files with a NUL byte are always skipped. The cited files
+    /// themselves are read whatever their size.
+    #[arg(
+        long = "max-file-bytes",
+        value_name = "N",
+        default_value_t = crate::verify_citations::DEFAULT_MAX_FILE_BYTES
+    )]
+    pub max_file_bytes: u64,
 }
 
 /// Arguments for `nasca find-schema`.
@@ -857,6 +872,12 @@ pub struct CitationsArgs {
 
     /// Git range `A..B`; returns claims citing lines changed, removed, or
     /// moved to a renamed file between A and B. Requires `--claims`.
+    ///
+    /// Claims are read as citing A. A claim whose file or lines do not exist
+    /// at A is returned as `not_found`. For claims that cite the newer commit,
+    /// reverse the range: `--changed NEW..OLD`. Reasons then describe going
+    /// from NEW back to OLD, so a line added since OLD reads `removed`, and a
+    /// line in a file renamed since OLD reads `renamed`.
     #[arg(long = "changed", value_name = "A..B")]
     pub changed: Option<String>,
 
@@ -1699,7 +1720,8 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     .with_per_claim_errors(args.per_claim_errors)
                     .with_relocate_across_files(args.relocate_across_files)
                     .with_from(args.from)
-                    .with_relocation_limit(args.relocation_limit as usize);
+                    .with_relocation_limit(args.relocation_limit as usize)
+                    .with_max_file_bytes(args.max_file_bytes);
             let report = crate::verify_citations::run(&repo, &options).map_err(|err| {
                 CliError::with_exit_code(err.code(), err.to_string(), err.exit_code())
             })?;
@@ -3396,11 +3418,14 @@ fn print_claims_citations_human(
 ) -> Result<(), CliError> {
     let mut out = String::new();
     out.push_str(&format!(
-        "citations --claims (no workspace): {} checked, {} direct, {} nearby, {} not comparable\n",
+        "citations --claims (no workspace): {} checked, {} direct, {} nearby, {} not comparable, {} not found, {} unchanged, {} filtered\n",
         report.summary.checked,
         report.summary.direct,
         report.summary.nearby,
-        report.summary.not_comparable
+        report.summary.not_comparable,
+        report.summary.not_found,
+        report.summary.unchanged,
+        report.summary.filtered
     ));
     for result in &report.results {
         let id = escape_human_id(&result.id);
@@ -3548,7 +3573,46 @@ fn print_verify_citations_human(
                 ));
             }
         }
+        if let Some(skipped) = result.search_skipped {
+            out.push_str(&format!(
+                "    snippet {}\n",
+                crate::verify_citations::describe_skipped(skipped)
+            ));
+        }
         print_symbol_results(&mut out, &result.symbols);
+    }
+    for search in &report.searches {
+        if search.skipped.total() == 0 {
+            continue;
+        }
+        let limit = match search.max_file_bytes {
+            0 => "no size limit".to_owned(),
+            limit => format!("limit {limit} bytes"),
+        };
+        out.push_str(&format!(
+            "search at {} skipped {} file(s) ({limit}): {} too large, {} binary\n",
+            crate::verify_citations::short_commit(&search.commit),
+            search.skipped.total(),
+            search.skipped.too_large,
+            search.skipped.binary
+        ));
+        for file in &search.skipped_files {
+            out.push_str(&format!(
+                "  {}: {}",
+                escape_human_id(&file.file),
+                file.reason.as_str()
+            ));
+            if let Some(bytes) = file.bytes {
+                out.push_str(&format!(" ({bytes} bytes)"));
+            }
+            out.push('\n');
+        }
+        if search.skipped_files_truncated {
+            out.push_str(&format!(
+                "  ... and {} more\n",
+                search.skipped.total() - search.skipped_files.len()
+            ));
+        }
     }
     let label = if report.exit_code == 0 {
         "pass"
@@ -3587,6 +3651,12 @@ fn print_symbol_results(
             }
             (None, Some(line)) => out.push_str(&format!(" at line {line}")),
             _ => {}
+        }
+        if let Some(skipped) = symbol.search_skipped {
+            out.push_str(&format!(
+                " ({})",
+                crate::verify_citations::describe_skipped(skipped)
+            ));
         }
         out.push('\n');
     }
