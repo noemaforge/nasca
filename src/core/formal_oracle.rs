@@ -960,11 +960,7 @@ mod tests {
                 [tag, value] if tag == "text" => {
                     Sent::Text(expect_str(value, "Sent.text").to_owned())
                 }
-                [tag, value] if tag == "int" => {
-                    let value = value.as_i64().map(i128::from);
-                    let large = || other[1].as_u64().map(i128::from);
-                    Sent::Int(value.or_else(large).expect("Sent.int"))
-                }
+                [tag, value] if tag == "int" => Sent::Int(value.as_i64().expect("Sent.int")),
                 [tag, value] if tag == "bool" => Sent::Bool(expect_bool(value, "Sent.bool")),
                 _ => panic!("unknown Sent {other}"),
             },
@@ -4026,7 +4022,7 @@ mod tests {
     #[test]
     fn replays_probe_oracle_vectors() {
         let (functions, cases) = replay_model("Probe", PROBE_JSON);
-        assert_eq!((functions, cases), (9, 6503));
+        assert_eq!((functions, cases), (9, 6971));
     }
 
     #[test]
@@ -4148,13 +4144,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_111_function_entries_and_61488_cases() {
+    fn oracle_files_contain_all_111_function_entries_and_61956_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 5usize, 176usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
-            ("Probe", PROBE_JSON, 9, 6503),
+            ("Probe", PROBE_JSON, 9, 6971),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 10, 713),
@@ -4185,6 +4181,6 @@ mod tests {
             total_cases += cases;
         }
         assert_eq!(total_functions, 111);
-        assert_eq!(total_cases, 61488);
+        assert_eq!(total_cases, 61956);
     }
 }

@@ -186,7 +186,7 @@ def expectedLists : List (List Nat) :=
 
 def statuses : List Nat :=
   [100, 199, 200, 204, 299, 300, 302, 399, 400, 401, 403, 404, 405, 406, 407,
-   408, 409, 415, 422, 425, 429, 499, 500, 503, 599]
+   408, 409, 413, 415, 422, 425, 428, 429, 431, 499, 500, 503, 599]
 
 def negativeCases : List (Place × List Nat × Nat × ProbeState) :=
   (allPlaces.flatMap fun place =>
@@ -217,6 +217,9 @@ def fieldChanges : List (Field → Field) := [
   fun f => { f with maximum := some 100 },
   fun f => { f with exclusiveMaximum := some (-1) },
   fun f => { f with maximum := some 9223372036854775807, exclusiveMaximum := some 2 },
+  fun f => { f with minimum := some (-9223372036854775808) },
+  fun f => { f with minimum := some (-9007199254740987), maximum := some 9007199254740987 },
+  fun f => { f with enumInts := [1, 9007199254740988] },
   fun f => { f with minLength := some 0 },
   fun f => { f with minLength := some 1 },
   fun f => { f with minLength := some 2 },

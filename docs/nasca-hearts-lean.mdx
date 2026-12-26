@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 537
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 540
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -86,7 +86,7 @@ Repository layout:
 | `formal/NascaProofs/SchemaInline.lean` | When a port may write out a schema that the original refers to. Mirrors `src/core/schema_inline.rs`. |
 | `formal/NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails. Mirrors `src/core/constraint.rs`. |
 | `formal/NascaProofs/GapSummary.lean` | The short completeness summary, and the emitted pointer of a completeness row. Mirrors `src/core/gap_summary.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (537 in total). |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (540 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -122,7 +122,7 @@ from a repository checkout.
 | `SchemaInline.lean` | `src/core/schema_inline.rs` | `Schema`, `align`, `replaced`, `alignContracts` | `Nasca.SchemaInline.pass_means_same_shape`, `Nasca.SchemaInline.written_out_aligns`, `Nasca.SchemaInline.unexplained_schema_is_reported` |
 | `Constraint.lean` | `src/core/constraint.rs` | `valueAnchors`, `boundAnchors`, `keptValues`, `keptBounds`, `written` | `Nasca.Constraint.text_anchors_iff`, `Nasca.Constraint.bound_anchors_iff`, `Nasca.Constraint.dropping_widens`, `Nasca.Constraint.null_iff_nullable` |
 | `GapSummary.lean` | `src/core/gap_summary.rs` | `summarize`, `rebase` | `Nasca.GapSummary.summary_gap_iff`, `Nasca.GapSummary.parts_add_up`, `Nasca.GapSummary.gaps_add_up`, `Nasca.GapSummary.rebase_injective` |
-| `Audit.lean` | none (the axiom audit) | 537 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Audit.lean` | none (the axiom audit) | 540 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -309,7 +309,7 @@ trust boundary:
   no `observed` upgrade on mismatch, citation preservation on confirmation,
   and termination on clean runs. The citation is an opaque token preserved
   unchanged; token allocation is Rust's job. A negative step passes only on a
-  4xx answer that judges the input, and each generated input breaks the rule
+  4xx answer that judges the input or that the plan names, and each generated input breaks the rule
   that it is made for. Regular expressions are an argument, not modelled.
 - `Brief`: finite reference closure, cycle/backedge detection, checklist
   identity, and manifest scope. Schema and operation names are opaque natural

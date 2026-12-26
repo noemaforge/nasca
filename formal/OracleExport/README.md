@@ -108,7 +108,7 @@ T2.7 decoder must map:
   and `reconcile` (all 256 observations against a fixed state plus every
   verdict x 21 states). For negative steps: `reconcileNegative` (4 places x
   statuses 100 to 599, plus named statuses and every state),
-  `negativeAllowed`, `fuzz` (4 places x 7 types x 23 sets of constraints x 5
+  `negativeAllowed`, `fuzz` (4 places x 7 types x 26 sets of constraints x 5
   seeds), and `fuzzPattern`.
 - **Brief**: `closure` (cyclic/acyclic fixed points), `checklist`,
   `manifestContains`, `closesCycle`, and `isBackedge`.

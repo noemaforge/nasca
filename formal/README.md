@@ -88,7 +88,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(537 in total), including all supporting lemmas, and
+(540 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -142,13 +142,14 @@ audit or uses an axiom outside Lean's standard set.
 | `negative_confirm_never_upgrades` | A negative step changes neither the evidence nor the citation of an element. |
 | `garbage_accepted_is_failure` / `server_error_is_failure` | A 2xx or 5xx answer to contract-violating input fails and requeues, whatever the plan expects. |
 | `rejected_is_4xx` / `named_statuses_are_exact` | Only a 4xx answer passes, and only a named one when the plan names statuses. |
-| `blocked_needs_naming` | A refusal that says nothing about the input, such as a 401, passes only when the plan names it. |
+| `unjudged_needs_naming` | A refusal that is not about the input, such as a 401 or a 428, passes only when the plan names it. |
 | `negative_requeue_iff` | A requeue task is emitted exactly for a failure. |
 | `mutation_needs_opt_in` | Without the plan's opt-in, a negative step is a `GET`. |
 | `fuzz_deterministic` | The same seed gives the same inputs. |
-| `fuzz_violates` / `fuzzPattern_violates` | Each generated input breaks the rule that it is made for, so a server that follows the contract is never reported for accepting it. |
+| `fuzz_violates` / `fuzzPattern_violates` | Each generated input breaks the rule that it is made for. |
+| `fuzz_ints_exact` / `doubles_keep_order` | Generated integers are within ±(2^53 − 1), so a server that reads numbers as doubles sees them on the same side of the bound. |
 | `fuzz_keeps_path` | A path parameter is never left out or emptied. |
-| Supporting lemmas (`word_unreadable`, `wrongValues_wrong`, `length_le_longest`, `le_greatest`, and one `…Case_violates` for each rule) | One rule each of `fuzz_violates`. |
+| Supporting lemmas (`word_unreadable`, `wrongValues_wrong`, `length_le_longest`, `le_greatest`, `mem_intCase`, and one `…Case_violates` for each rule) | One rule each of `fuzz_violates`. |
 
 ### `Brief.lean` (`src/core/brief.rs`)
 

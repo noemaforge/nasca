@@ -58,8 +58,11 @@ field, a seed and the number of the field.
 * Whether a text matches a pattern is an argument (`accepts`): regular
   expressions are not modelled.
 * That a server reads the changed field at all, and that the rest of the
-  request is valid, is not modelled. A 4xx for another reason looks the same,
-  apart from the statuses in `blocks`.
+  request is valid, is not modelled. A 400 for another reason looks the same,
+  and so does a 404 for a path value that the server looked up without checking
+  it. A redirect is `unexpected`, although it can lead to a login page.
+* Integers stay within `intLimit`, so a server that reads numbers as doubles
+  sees them on the same side of the bound (`doubles_keep_order`).
 -/
 
 import NascaProofs.Evidence
@@ -237,11 +240,12 @@ inductive NegativeVerdict
   | blocked
   deriving DecidableEq, Repr
 
-/-- Statuses that say nothing about the input: credentials, method, media type
-and rate limits. A 404 is about the input only when that is in the path. -/
-def blocks (place : Place) (status : Nat) : Bool :=
-  [401, 403, 405, 406, 407, 408, 415, 425, 429].contains status
-    || (status == 404 && place != .path)
+/-- Statuses by which a server says that the input is invalid. All other 4xx
+statuses are about something else, such as credentials (401), the state of the
+resource (409, 412, 423, 428) or the rate of requests (429). A 404 is about the
+input only when that is in the path. -/
+def judges (place : Place) (status : Nat) : Bool :=
+  [400, 413, 414, 422, 431].contains status || (status == 404 && place == .path)
 
 /-- Judge the answer to a negative step. `expected` are the statuses that the
 plan names; none means any 4xx. -/
@@ -251,7 +255,7 @@ def negativeVerdict (place : Place) (expected : List Nat) (status : Nat) :
   else if 500 ≤ status then .serverError
   else if status < 400 then .unexpected
   else if expected.contains status then .rejected
-  else if blocks place status then .blocked
+  else if !judges place status then .blocked
   else if expected.isEmpty then .rejected
   else .unexpected
 
@@ -322,8 +326,8 @@ theorem rejected_is_4xx (place : Place) (expected : List Nat) (status : Nat)
 
 /-- An answer that does not judge the input passes only when the plan names
 its status. -/
-theorem blocked_needs_naming (place : Place) (expected : List Nat)
-    (status : Nat) (hb : blocks place status = true)
+theorem unjudged_needs_naming (place : Place) (expected : List Nat)
+    (status : Nat) (hj : judges place status = false)
     (h : negativeVerdict place expected status = .rejected) :
     status ∈ expected := by
   unfold negativeVerdict at h
@@ -417,8 +421,8 @@ boolean. -/
 def word (n : Nat) : List Char :=
   ['x', letter n, letter (n / 16), letter (n / 256), letter (n / 4096)]
 
-/-- Whether some common parser may read a text as this type. It errs on the
-side of yes. -/
+/-- Whether a parser may read a text as this type, judged by its first
+character. It errs on the side of yes for ASCII text. -/
 def mayRead (ty : PrimType) (text : List Char) : Bool :=
   match ty, text with
   | .int, c :: _ | .number, c :: _ => c.isDigit || "+-. iInN".toList.contains c
@@ -436,14 +440,14 @@ def hasType (ty : PrimType) : Sent → Bool
   | .emptyObject => ty = .object
 
 /-- JSON values that do not have a type, for the seed to choose from. Values
-that servers often convert on purpose, such as a number for a string, are left
-out. -/
+that servers often convert, such as a number for a string or `[]` for an
+object, are left out. -/
 def wrongValues (ty : PrimType) (text : List Char) : List Sent :=
   match ty with
   | .int | .number | .bool => [.text text, .emptyArray, .emptyObject]
   | .string => [.emptyArray, .emptyObject]
   | .array => [.text text, .bool true]
-  | .object => [.text text, .bool true, .emptyArray]
+  | .object => [.text text, .bool true]
   | .null => []
 
 /-- The longest of these texts. -/
@@ -457,6 +461,13 @@ def greatest (first : Int) (rest : List Int) : Int :=
 /-- The longest text that is made for `maxLength`. -/
 def lengthLimit : Nat := 1024
 
+/-- `2^53 - 1`: a double holds every integer up to here, and the next one. -/
+def intLimit : Int := 9007199254740991
+
+/-- An integer to send, unless a server may round it. -/
+def intCase (i : Int) : List Sent :=
+  if -intLimit ≤ i ∧ i ≤ intLimit then [.int i] else []
+
 def typeCase (n : Nat) (f : Field) : List Sent :=
   if f.place = .body then
     let values := wrongValues f.ty (word (n / 4))
@@ -467,7 +478,7 @@ def typeCase (n : Nat) (f : Field) : List Sent :=
 def enumCase (n : Nat) (f : Field) : List Sent :=
   match f.enumTexts, f.enumInts with
   | [], [] => []
-  | [], i :: is => [.int (greatest i is + 1 + (n % 8 : Nat))]
+  | [], i :: is => intCase (greatest i is + 1 + (n % 8 : Nat))
   | ts, [] => [.text (List.replicate (longest ts) 'x' ++ word n)]
   -- Mixed values: `validate_at` refuses them.
   | _, _ => []
@@ -477,23 +488,24 @@ def numeric (f : Field) : Bool := f.ty = .int || f.ty = .number
 def minimumCase (n : Nat) (f : Field) : List Sent :=
   if numeric f then
     match f.minimum, f.exclusiveMinimum with
-    | some m, _ => [.int (m - 1 - (n % 8 : Nat))]
-    | none, some m => [.int (m - (n % 8 : Nat))]
+    | some m, _ => intCase (m - 1 - (n % 8 : Nat))
+    | none, some m => intCase (m - (n % 8 : Nat))
     | none, none => []
   else []
 
 def maximumCase (n : Nat) (f : Field) : List Sent :=
   if numeric f then
     match f.maximum, f.exclusiveMaximum with
-    | some m, _ => [.int (m + 1 + (n % 8 : Nat))]
-    | none, some m => [.int (m + (n % 8 : Nat))]
+    | some m, _ => intCase (m + 1 + (n % 8 : Nat))
+    | none, some m => intCase (m + (n % 8 : Nat))
     | none, none => []
   else []
 
-/-- An empty path segment is another path, so a path keeps one character. -/
+/-- An empty path segment is another path, and an empty query parameter or
+header is often read as an absent one, so these keep one character. -/
 def shortest : Place → Nat
-  | .path => 1
-  | _ => 0
+  | .body => 0
+  | _ => 1
 
 def minLengthCase (n : Nat) (f : Field) : List Sent :=
   match f.minLength with
@@ -592,6 +604,14 @@ theorem le_greatest (first : Int) (rest : List Int) :
     · omega
     · have := ih i (.inr h); omega
 
+theorem mem_intCase (i : Int) (v : Sent) (h : v ∈ intCase i) :
+    v = .int i ∧ -intLimit ≤ i ∧ i ≤ intLimit := by
+  unfold intCase at h
+  split at h
+  · rename_i hi
+    exact ⟨List.mem_singleton.mp h, hi⟩
+  · simp at h
+
 theorem typeCase_violates (n : Nat) (f : Field) :
     ∀ v ∈ typeCase n f, Violates f .type v := by
   intro v hv
@@ -615,8 +635,7 @@ theorem enumCase_violates (n : Nat) (f : Field) :
   split at hv
   · simp at hv
   · rename_i i is ht hi
-    simp only [List.mem_singleton] at hv
-    refine .inr ⟨_, hv, by simp [hi], fun hmem => ?_⟩
+    refine .inr ⟨_, (mem_intCase _ v hv).1, by simp [hi], fun hmem => ?_⟩
     rw [hi] at hmem
     have := le_greatest i is _ hmem
     omega
@@ -635,11 +654,9 @@ theorem minimumCase_violates (n : Nat) (f : Field) :
   split at hv
   · split at hv
     · rename_i m hm
-      simp only [List.mem_singleton] at hv
-      exact ⟨_, hv, .inl ⟨m, hm, by omega⟩⟩
+      exact ⟨_, (mem_intCase _ v hv).1, .inl ⟨m, hm, by omega⟩⟩
     · rename_i m _ hm
-      simp only [List.mem_singleton] at hv
-      exact ⟨_, hv, .inr ⟨m, hm, by omega⟩⟩
+      exact ⟨_, (mem_intCase _ v hv).1, .inr ⟨m, hm, by omega⟩⟩
     · simp at hv
   · simp at hv
 
@@ -650,11 +667,9 @@ theorem maximumCase_violates (n : Nat) (f : Field) :
   split at hv
   · split at hv
     · rename_i m hm
-      simp only [List.mem_singleton] at hv
-      exact ⟨_, hv, .inl ⟨m, hm, by omega⟩⟩
+      exact ⟨_, (mem_intCase _ v hv).1, .inl ⟨m, hm, by omega⟩⟩
     · rename_i m _ hm
-      simp only [List.mem_singleton] at hv
-      exact ⟨_, hv, .inr ⟨m, hm, by omega⟩⟩
+      exact ⟨_, (mem_intCase _ v hv).1, .inr ⟨m, hm, by omega⟩⟩
     · simp at hv
   · simp at hv
 
@@ -714,8 +729,8 @@ theorem fuzz_deterministic (seed₁ seed₂ index : Nat) (f : Field)
     (h : seed₁ = seed₂) : fuzz seed₁ index f = fuzz seed₂ index f := by
   rw [h]
 
-/-- Each generated input breaks the rule that it is made for. A server that
-follows the contract is therefore never asked to refuse valid input. -/
+/-- Each generated input breaks the rule that it is made for, so a server that
+follows the contract is not asked to refuse valid input. -/
 theorem fuzz_violates (seed index : Nat) (f : Field) :
     ∀ m ∈ fuzz seed index f, Violates f m.rule m.sent := by
   intro m hm
@@ -739,6 +754,63 @@ theorem fuzzPattern_violates (seed index : Nat) (accepts : List Char → Bool)
   obtain ⟨t, ht, rfl⟩ := h
   exact ⟨t, rfl, by simpa using List.find?_some ht⟩
 
+/-- Each generated integer is one that a double holds. -/
+theorem fuzz_ints_exact (seed index : Nat) (f : Field) (rule : Rule) (i : Int)
+    (h : ⟨rule, .int i⟩ ∈ fuzz seed index f) :
+    -intLimit ≤ i ∧ i ≤ intLimit := by
+  have key : ∀ j, Sent.int i ∈ intCase j → -intLimit ≤ i ∧ i ≤ intLimit := by
+    intro j hj
+    obtain ⟨he, hl⟩ := mem_intCase j _ hj
+    cases he
+    exact hl
+  simp only [fuzz, List.mem_append, List.mem_map] at h
+  rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h <;>
+    obtain ⟨v, hv, he⟩ := h <;> cases he
+  · unfold requiredCase at hv
+    split at hv <;> simp at hv
+  · unfold typeCase at hv
+    split at hv
+    · have hm := List.mem_of_getElem? (Option.mem_toList.mp hv)
+      revert hm
+      cases f.ty <;> simp [wrongValues]
+    · split at hv <;> simp at hv
+  · unfold enumCase at hv
+    split at hv <;> first | exact key _ hv | simp at hv
+  · unfold minimumCase at hv
+    repeat' split at hv
+    all_goals first | exact key _ hv | simp at hv
+  · unfold maximumCase at hv
+    repeat' split at hv
+    all_goals first | exact key _ hv | simp at hv
+  · unfold minLengthCase at hv
+    repeat' split at hv
+    all_goals simp at hv
+  · unfold maxLengthCase at hv
+    repeat' split at hv
+    all_goals simp at hv
+  · unfold minItemsCase at hv
+    repeat' split at hv
+    all_goals simp at hv
+
+/-- A server that rounds numbers still sees a generated integer on the same
+side of a bound. `round` is any rounding that keeps the order and the integers
+that a double holds. -/
+theorem doubles_keep_order (round : Int → Int)
+    (mono : ∀ a b, a ≤ b → round a ≤ round b)
+    (exact_ : ∀ a, -(intLimit + 1) ≤ a → a ≤ intLimit + 1 → round a = a)
+    (i m : Int) (h : -intLimit ≤ i ∧ i ≤ intLimit) :
+    (m < i → round m < round i) ∧ (i < m → round i < round m) := by
+  have hi := exact_ i (by omega) (by omega)
+  constructor
+  · intro hm
+    have := mono m (i - 1) (by omega)
+    have := exact_ (i - 1) (by omega) (by omega)
+    omega
+  · intro hm
+    have := mono (i + 1) m (by omega)
+    have := exact_ (i + 1) (by omega) (by omega)
+    omega
+
 /-- A path parameter is never left out or emptied, so the request still goes
 to the operation. -/
 theorem fuzz_keeps_path (seed index : Nat) (f : Field) (h : f.place = .path) :
@@ -753,13 +825,19 @@ theorem fuzz_keeps_path (seed index : Nat) (f : Field) (h : f.place = .path) :
     · contradiction
     · split at hv <;> simp_all [word]
   · unfold enumCase at hv
-    split at hv <;> simp_all [word]
+    split at hv <;> first
+      | simp [(mem_intCase _ v hv).1]
+      | simp_all [word]
   · unfold minimumCase at hv
     repeat' split at hv
-    all_goals simp_all
+    all_goals first
+      | simp [(mem_intCase _ v hv).1]
+      | simp at hv
   · unfold maximumCase at hv
     repeat' split at hv
-    all_goals simp_all
+    all_goals first
+      | simp [(mem_intCase _ v hv).1]
+      | simp at hv
   · simp only [minLengthCase, h, shortest] at hv
     repeat' split at hv
     all_goals simp_all

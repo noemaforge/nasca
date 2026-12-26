@@ -286,6 +286,19 @@ pub enum Place {
     Body,
 }
 
+impl Place {
+    /// The spelling in a probe plan.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "header",
+            Self::Body => "body",
+        }
+    }
+}
+
 /// What the answer to contract-violating input shows.
 ///
 /// Mirrors `NegativeVerdict` in `formal/NascaProofs/Probe.lean`.
@@ -304,11 +317,12 @@ pub enum NegativeVerdict {
     Blocked,
 }
 
-/// Statuses that say nothing about the input. A 404 is about the input only
-/// when that is in the path.
-fn blocks(place: Place, status: u16) -> bool {
-    matches!(status, 401 | 403 | 405 | 406 | 407 | 408 | 415 | 425 | 429)
-        || (status == 404 && place != Place::Path)
+/// Statuses by which a server says that the input is invalid. All other 4xx
+/// statuses are about something else, such as credentials, the state of the
+/// resource or the rate of requests. A 404 is about the input only when that is
+/// in the path.
+fn judges(place: Place, status: u16) -> bool {
+    matches!(status, 400 | 413 | 414 | 422 | 431) || (status == 404 && place == Place::Path)
 }
 
 /// Judge the answer to a negative step. `expected` are the statuses that the
@@ -322,7 +336,7 @@ pub fn negative_verdict(place: Place, expected: &[u16], status: u16) -> Negative
         500.. => NegativeVerdict::ServerError,
         0..=399 => NegativeVerdict::Unexpected,
         _ if expected.contains(&status) => NegativeVerdict::Rejected,
-        _ if blocks(place, status) => NegativeVerdict::Blocked,
+        _ if !judges(place, status) => NegativeVerdict::Blocked,
         _ if expected.is_empty() => NegativeVerdict::Rejected,
         _ => NegativeVerdict::Unexpected,
     }
@@ -411,6 +425,24 @@ pub enum Rule {
     Pattern,
 }
 
+impl Rule {
+    /// The JSON Schema keyword that states the rule.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Type => "type",
+            Self::Enum => "enum",
+            Self::Minimum => "minimum",
+            Self::Maximum => "maximum",
+            Self::MinLength => "minLength",
+            Self::MaxLength => "maxLength",
+            Self::MinItems => "minItems",
+            Self::Pattern => "pattern",
+        }
+    }
+}
+
 /// What is sent in the place of a valid value.
 ///
 /// Mirrors `Sent` in `formal/NascaProofs/Probe.lean`.
@@ -421,7 +453,7 @@ pub enum Sent {
     /// A JSON string in a body, the raw text elsewhere.
     Text(String),
     /// An integer.
-    Int(i128),
+    Int(i64),
     /// A boolean.
     Bool(bool),
     /// `[]`
@@ -475,6 +507,17 @@ pub struct Mutation {
 /// The longest text that is made for `maxLength`.
 const LENGTH_LIMIT: u64 = 1024;
 
+/// `2^53 - 1`: a double holds every integer up to here, and the next one.
+const INT_LIMIT: i128 = 9_007_199_254_740_991;
+
+/// An integer to send, unless a server may round it.
+fn int_case(value: i128) -> Option<Sent> {
+    (-INT_LIMIT..=INT_LIMIT)
+        .contains(&value)
+        .then(|| i64::try_from(value).ok().map(Sent::Int))
+        .flatten()
+}
+
 /// 32 bits that depend on the seed and on what they are for.
 const fn draw(seed: u64, index: u64, rule: u64) -> u64 {
     let key = index.wrapping_mul(16).wrapping_add(rule);
@@ -496,8 +539,8 @@ fn xs(count: u64) -> String {
     "x".repeat(usize::try_from(count).unwrap_or(0))
 }
 
-/// JSON values that do not have a type. Values that servers often convert on
-/// purpose, such as a number for a string, are left out.
+/// JSON values that do not have a type. Values that servers often convert,
+/// such as a number for a string or `[]` for an object, are left out.
 fn wrong_values(ty: PrimType, text: String) -> Vec<Sent> {
     match ty {
         PrimType::Int | PrimType::Number | PrimType::Bool => {
@@ -505,7 +548,7 @@ fn wrong_values(ty: PrimType, text: String) -> Vec<Sent> {
         }
         PrimType::String => vec![Sent::EmptyArray, Sent::EmptyObject],
         PrimType::Array => vec![Sent::Text(text), Sent::Bool(true)],
-        PrimType::Object => vec![Sent::Text(text), Sent::Bool(true), Sent::EmptyArray],
+        PrimType::Object => vec![Sent::Text(text), Sent::Bool(true)],
         PrimType::Null => Vec::new(),
     }
 }
@@ -528,7 +571,7 @@ fn enum_case(n: u64, field: &Field) -> Option<Sent> {
         .map(|text| text.chars().count())
         .max();
     match (longest, field.enum_ints.iter().max()) {
-        (None, Some(greatest)) => Some(Sent::Int(i128::from(*greatest) + 1 + i128::from(n % 8))),
+        (None, Some(greatest)) => int_case(i128::from(*greatest) + 1 + i128::from(n % 8)),
         (Some(longest), None) => Some(Sent::Text("x".repeat(longest) + &word(n))),
         // Mixed values: `validate_at` refuses them.
         (None, None) | (Some(_), Some(_)) => None,
@@ -545,7 +588,7 @@ fn minimum_case(n: u64, field: &Field) -> Option<Sent> {
         (None, Some(minimum)) => i128::from(minimum),
         (None, None) => return None,
     };
-    numeric(field).then(|| Sent::Int(least_below - i128::from(n % 8)))
+    int_case(least_below - i128::from(n % 8)).filter(|_| numeric(field))
 }
 
 fn maximum_case(n: u64, field: &Field) -> Option<Sent> {
@@ -554,12 +597,13 @@ fn maximum_case(n: u64, field: &Field) -> Option<Sent> {
         (None, Some(maximum)) => i128::from(maximum),
         (None, None) => return None,
     };
-    numeric(field).then(|| Sent::Int(least_above + i128::from(n % 8)))
+    int_case(least_above + i128::from(n % 8)).filter(|_| numeric(field))
 }
 
 fn min_length_case(n: u64, field: &Field) -> Option<Sent> {
-    // An empty path segment is another path, so a path keeps one character.
-    let shortest = u64::from(field.place == Place::Path);
+    // An empty path segment is another path, and an empty query parameter or
+    // header is often read as an absent one, so these keep one character.
+    let shortest = u64::from(field.place != Place::Body);
     let minimum = field.min_length?;
     (field.ty == PrimType::String && shortest < minimum && minimum <= LENGTH_LIMIT)
         .then(|| Sent::Text(xs(shortest + n % (minimum - shortest))))

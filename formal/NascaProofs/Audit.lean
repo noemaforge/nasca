@@ -116,7 +116,7 @@ import NascaProofs.GapSummary
 #print axioms Nasca.Probe.garbage_accepted_is_failure
 #print axioms Nasca.Probe.server_error_is_failure
 #print axioms Nasca.Probe.rejected_is_4xx
-#print axioms Nasca.Probe.blocked_needs_naming
+#print axioms Nasca.Probe.unjudged_needs_naming
 #print axioms Nasca.Probe.named_statuses_are_exact
 #print axioms Nasca.Probe.negative_requeue_iff
 #print axioms Nasca.Probe.mutation_needs_opt_in
@@ -136,6 +136,9 @@ import NascaProofs.GapSummary
 #print axioms Nasca.Probe.fuzz_violates
 #print axioms Nasca.Probe.fuzzPattern_violates
 #print axioms Nasca.Probe.fuzz_keeps_path
+#print axioms Nasca.Probe.mem_intCase
+#print axioms Nasca.Probe.fuzz_ints_exact
+#print axioms Nasca.Probe.doubles_keep_order
 
 #print axioms Nasca.Brief.mem_insertNat
 #print axioms Nasca.Brief.insertNat_of_mem
