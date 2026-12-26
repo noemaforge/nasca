@@ -242,7 +242,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Serve.lean"
-read_against = "01ccf1c87b7c"
+read_against = "7e19ccf6b34a"
 read_digest = "v1:sha256:edf42183530dfc8b14e384db8b55e66a8b5e06e4f97f3c413daf8b13fa8388e6"
 # Reading the contract, and writing arguments and the credential into a request
 # (`src/serve.rs`), are outside the model. The model's comment states what it owes it.
