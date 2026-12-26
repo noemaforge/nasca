@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 673
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 685
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -88,7 +88,7 @@ Repository layout:
 | `formal/NascaProofs/GapSummary.lean` | The short completeness summary, and the emitted pointer of a completeness row. Mirrors `src/core/gap_summary.rs`. |
 | `formal/NascaProofs/Security.lean` | Which contract elements look sensitive, and how a person's overrides win. Mirrors `src/core/security.rs`. |
 | `formal/NascaProofs/Serve.lean` | Which operations an agent can call through `nasca serve`, and the one fence in front of every request. Mirrors `src/core/serve.rs` and `src/core/fence.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (673 in total). |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (685 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -126,7 +126,7 @@ from a repository checkout.
 | `GapSummary.lean` | `src/core/gap_summary.rs` | `summarize`, `rebase` | `Nasca.GapSummary.summary_gap_iff`, `Nasca.GapSummary.parts_add_up`, `Nasca.GapSummary.gaps_add_up`, `Nasca.GapSummary.rebase_injective` |
 | `Security.lean` | `src/core/security.rs` | `words`, `classify`, `judge`, `review` | `Nasca.Security.classification_deterministic`, `Nasca.Security.override_dominates`, `Nasca.Security.no_finding_without_element`, `Nasca.Security.sensitive_is_reported` |
 | `Serve.lean` | `src/core/serve.rs`, `src/core/fence.rs` | `is_local`, `fence`, `surface`, `call` | `Nasca.Serve.no_mutation_tool_without_opt_in`, `Nasca.Serve.remote_requires_dual_flags`, `Nasca.Serve.threshold_collapse_deterministic`, `Nasca.Serve.sent_passed_the_fence` |
-| `Audit.lean` | none (the axiom audit) | 673 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Audit.lean` | none (the axiom audit) | 685 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 

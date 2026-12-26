@@ -23,14 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is `r.req.header("X-Key")` in a mounted handler. A call that is given another
   request, such as `http.header_str(resp.req, rx, "X-Key")`, is not.
 
-- Blood's `r"..."` strings are read as raw text. The backslash in `r"C:\"` was taken
+- Blood's string literals are read by Blood's own rules, over several lines and inside
+  each other. The backslash in `r"C:\"` was taken
   for an escape, so the string ran on to the next quote and code and text changed
   places in the rest of the line: a lookup there could be dropped, and one that was
   only text, as in `f(r"\", r#"req.header("X-Max")"#)`, was accepted. The same holds
   inside an expression, as in `"${f(r"\")}"`, and for the `${` in `r"${"` and `b"${"`,
-  which starts no expression. An `r"..."` string that spans lines is blank, like other
-  such strings, so its text is no longer evidence. No other language is read
-  differently. Modelled and proved in `formal/NascaProofs/Lexical.lean`.
+  which starts no expression, as `"$${"` does not. Any string that spans lines is
+  blank, like such strings in other languages, so its text is no longer evidence. No
+  other language is read differently. Modelled and proved in `formal/NascaProofs/Lexical.lean`.
 
 ## [0.8.0] - 2026-12-26
 

@@ -403,11 +403,12 @@ Other languages have their own rules:
   | SQL | `'`, `"` |
   | C# | `@"`; `"""` and longer |
   | C, C++ | `R"( )"`, `R"id( )id"` |
-  | Swift, Blood | `#" "#`, `#""" """#` and more `#`; also Blood `r" "` |
+  | Swift | `#" "#`, `#""" """#` and more `#` |
+  | Blood | `"`, `b" "`, `r" "`, `r#" "#` and more `#`, `"""` |
   | Ruby, Perl | heredocs |
   | Lua, CMake | `[[ ]]`, `[=[ ]=]` and higher levels |
   | Zig | `\\` lines |
-  | Java, Kotlin, Scala, Swift, Dart, Groovy, Blood, Elixir, Erlang, Haskell, F#, TOML, GraphQL, Starlark and unlisted languages | `"""` |
+  | Java, Kotlin, Scala, Swift, Dart, Groovy, Elixir, Erlang, Haskell, F#, TOML, GraphQL, Starlark and unlisted languages | `"""` |
 
   Every other quoted string ends with its line. A block comment, a string that
   spans lines or a heredoc opens only when its end occurs later in the file.
@@ -418,8 +419,9 @@ Other languages have their own rules:
 
   An expression inside a string, as in `"${x ?: "y"}/*"`, belongs to the string
   in Kotlin, Scala, Swift, C# (`$"`), Dart, Groovy, V, Blood, Elixir, Ruby and
-  PHP (`{$`), when it ends on the same line. Blood's `r"C:\"` and `b"${"` hold no
-  expression, and in `r" "` a backslash is text.
+  PHP (`{$`), when it ends on the same line, and in Blood on any line. Blood's
+  `r"C:\"`, `b"${"` and `"$${"` hold no expression, and in `r" "` a backslash is
+  text.
 
   These rules are proved in `formal/NascaProofs/Lexical.lean`. The following
   are not recognised, and their text is read as code:
@@ -428,8 +430,8 @@ Other languages have their own rules:
     by a backslash;
   - a form that `#_` or `(comment ...)` discards, beyond the line with `#_`;
   - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, `.env`,
-    PowerShell, CMake, Crystal, Haskell, Blood and unlisted languages such as
-    Julia, YAML quoted scalars, HTML and XML attribute values, and Erlang quoted
+    PowerShell, CMake, Crystal, Haskell and unlisted languages such as Julia,
+    YAML quoted scalars, HTML and XML attribute values, and Erlang quoted
     atoms;
   - a string continued by a backslash at the end of the line, as in C, C++, CSS,
     Groovy, Lua and Starlark;

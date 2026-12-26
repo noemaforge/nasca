@@ -75,7 +75,8 @@ pub enum RawStyle {
     Pipe,
     /// `R"id(...)id"`, `r"..."` in R: C++, R.
     Paren,
-    /// `#"..."#`, `#"""..."""#`: Swift, Blood.
+    /// `#"..."#`, `#"""..."""#`: Swift. In Blood a `#"` is an error, and its text
+    /// is no evidence; [`Rules::literals`] reads `r#"..."#`.
     Hash,
     /// Three or more quotes, closed by as many: C#.
     Quotes,
@@ -139,10 +140,9 @@ pub struct Rules {
     pub hole: Option<Hole>,
     /// `@"..."` strings, which span lines and have no backslash escapes.
     pub verbatim: bool,
-    /// `r"..."` strings, which span lines and have neither escapes nor
-    /// expressions, and `b"..."` strings, which have no expressions: Blood.
-    /// [`RawStyle::Hash`] covers `r#"..."#`.
-    pub prefixes: bool,
+    /// Blood's string literals, which may span lines and stand inside each
+    /// other. [`Literals`] reads them.
+    pub literals: bool,
     /// Whether `\` may be an ordinary character before a closing `'`: SQL.
     pub raw_close: bool,
     /// V's character literals in backquotes.
@@ -193,7 +193,7 @@ pub enum Family {
     Zig,
     /// Gleam: `//`.
     Gleam,
-    /// Blood: `//`, and `"""`, `r"..."` and `b"..."` strings.
+    /// Blood: `//`, and string literals that span lines.
     Blood,
     /// PHP: `//`, `#` (but not `#[`), `/* */`, heredocs, `?> <?`.
     Php,
@@ -287,7 +287,7 @@ const fn plain(
         raw: RawStyle::None,
         hole: None,
         verbatim: false,
-        prefixes: false,
+        literals: false,
         raw_close: false,
         rune: false,
         char_prefix: None,
@@ -364,10 +364,8 @@ pub const fn rules_of(family: Family) -> Rules {
             ..plain(&["//"], &[], Character)
         },
         Family::Blood => Rules {
-            triple: Triple::Escaped,
             raw: RawStyle::Hash,
-            hole: hole("${", false),
-            prefixes: true,
+            literals: true,
             ..plain(&["//"], &[], Character)
         },
         Family::Php => Rules {
@@ -584,6 +582,9 @@ enum State {
     },
     /// The tail of a closing delimiter.
     Closing(usize),
+    /// In a literal of Blood that ends this many characters from here, the ends
+    /// of lines included.
+    Long(usize),
     Triple {
         quote: char,
         skip: usize,
@@ -674,42 +675,6 @@ fn char_close(quote: char, text: &str) -> Option<usize> {
     (first != quote && second == quote).then_some(2)
 }
 
-/// Whether `c` ends a name, so that a letter after it is not a prefix:
-/// `tr"..."` calls `tr.begin` in Blood.
-fn ends_name(before: Option<char>) -> bool {
-    before.is_some_and(is_name)
-}
-
-/// Closing distance of the string whose prefix is `c`: `r"..."` or `b"..."`.
-/// `rest` starts with the opening quote.
-fn prefixed_close(rules: &Rules, before: Option<char>, c: char, rest: &str) -> Option<usize> {
-    if !rules.prefixes || ends_name(before) {
-        return None;
-    }
-    let body = rest.strip_prefix('"')?;
-    let left = match c {
-        'r' => body.chars().position(|c| c == '"')? + 1,
-        'b' => string_close('"', body)?,
-        _ => return None,
-    };
-    Some(left + 1)
-}
-
-/// The same for `r#"..."#`, which only an expression inside a string asks for:
-/// elsewhere [`opens_raw`] finds it. One that does not close on the line takes
-/// the rest of it, and then the expression does not close there either.
-fn hashed_close(rules: &Rules, before: Option<char>, c: char, rest: &str) -> Option<usize> {
-    if !rules.prefixes || ends_name(before) || c != 'r' || !rest.starts_with('#') {
-        return None;
-    }
-    let hashes = take_while(rest, |c| c == '#');
-    let body = rest[hashes.len()..].strip_prefix('"')?;
-    let text = body
-        .split_once(&format!("\"{hashes}"))
-        .map_or(body, |(text, _)| text);
-    Some(text.chars().count() + 2 * (hashes.len() + 1))
-}
-
 /// Characters after the prefix `c` that belong to a character literal. Only
 /// those that could be misread matter.
 fn char_literal(rules: &Rules, c: char, rest: &str) -> Option<usize> {
@@ -741,16 +706,9 @@ impl Hole {
         }
     }
 
-    /// Updates the frames, innermost last, for the character `c`, which stands
-    /// after `before`, and returns how many characters to skip after it.
-    fn step(
-        self,
-        rules: &Rules,
-        frames: &mut Vec<Frame>,
-        before: Option<char>,
-        c: char,
-        text: &str,
-    ) -> usize {
+    /// Updates the frames, innermost last, for the character `c`, and returns
+    /// how many characters to skip after it.
+    fn step(self, rules: &Rules, frames: &mut Vec<Frame>, c: char, text: &str) -> usize {
         let rest = &text[c.len_utf8()..];
         let (open, close) = self.brackets();
         match frames.last_mut() {
@@ -768,10 +726,7 @@ impl Hole {
                 }
             }
             Some(Frame::Hole(depth)) => {
-                if let Some(left) = char_literal(rules, c, rest)
-                    .or_else(|| prefixed_close(rules, before, c, rest))
-                    .or_else(|| hashed_close(rules, before, c, rest))
-                {
+                if let Some(left) = char_literal(rules, c, rest) {
                     return left;
                 } else if self.dollar && text.starts_with("$\"") {
                     frames.push(Frame::Str('"', true));
@@ -803,14 +758,12 @@ impl Hole {
     fn close(self, rules: &Rules, innermost: Frame, text: &str) -> Option<usize> {
         let mut frames = vec![innermost];
         let mut skip = 0;
-        let mut before = None;
         for (count, (at, c)) in text.char_indices().enumerate() {
-            let before = before.replace(c);
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
-            skip = self.step(rules, &mut frames, before, c, &text[at..]);
+            skip = self.step(rules, &mut frames, c, &text[at..]);
             if frames.is_empty() {
                 return Some(count + 1);
             }
@@ -861,6 +814,170 @@ fn opens_string(rules: &Rules, c: char, rest: &str) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// What a literal of Blood is inside of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    /// `"..."`.
+    Str,
+    /// `"""`, which closes at the last three quotes of a run.
+    Triple,
+    /// `${...}`, inside this many brackets of its own.
+    Hole(usize),
+}
+
+/// Reads the string literals of Blood in a text:
+///
+/// - `"..."` and `"""` have escapes, `$$` for a dollar, and expressions `${...}`
+///   that may hold any other literal;
+/// - `r"..."` and `r#"..."#` have none of them;
+/// - `b"..."` has escapes only.
+///
+/// All of them may span lines. A letter is a prefix only at the start of a name:
+/// `tr"..."` calls `tr.begin` with an ordinary string.
+struct Literals<'t> {
+    text: &'t str,
+    /// Where the strings that were met end, by the place after their opening
+    /// quotes. Without it, text full of unclosed strings takes quadratic time.
+    ends: HashMap<(usize, bool), Option<usize>>,
+    /// The first place that has no closing quote with this many `#` ahead.
+    unclosed: HashMap<usize, usize>,
+}
+
+impl<'t> Literals<'t> {
+    fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            ends: HashMap::new(),
+            unclosed: HashMap::new(),
+        }
+    }
+
+    /// The end of the `r"..."`, `r#"..."#` or `b"..."` that starts at `at`, and
+    /// whether it has a `#`.
+    fn prefixed(&mut self, at: usize) -> Option<(usize, bool)> {
+        let (prefix, rest) = split_first(&self.text[at..])?;
+        if !matches!(prefix, 'r' | 'b') || self.text[..at].ends_with(is_name) {
+            return None;
+        }
+        if prefix == 'b' {
+            let body = rest.strip_prefix('"')?;
+            let left = string_close('"', body)?;
+            return Some((at + 2 + bytes(body, left), false));
+        }
+        let hashes = take_while(rest, |c| c == '#').len();
+        let start = at + 1 + hashes + 1;
+        if !rest[hashes..].starts_with('"')
+            || self
+                .unclosed
+                .get(&hashes)
+                .is_some_and(|from| *from <= start)
+        {
+            return None;
+        }
+        let closer = format!("\"{}", "#".repeat(hashes));
+        let Some(len) = self.text[start..].find(&closer) else {
+            self.unclosed.insert(hashes, start);
+            return None;
+        };
+        Some((start + len + closer.len(), hashes > 0))
+    }
+
+    /// The end of the string whose text starts at `start`, after its opening
+    /// quotes.
+    fn quoted(&mut self, triple: bool, start: usize) -> Option<usize> {
+        if let Some(end) = self.ends.get(&(start, triple)) {
+            return *end;
+        }
+        let open = |triple| if triple { Piece::Triple } else { Piece::Str };
+        let mut pieces = vec![(open(triple), start)];
+        let mut at = start;
+        let end = loop {
+            let Some((piece, opened)) = pieces.last_mut() else {
+                break Some(at);
+            };
+            let Some((c, rest)) = split_first(&self.text[at..]) else {
+                break None;
+            };
+            let next = at + c.len_utf8();
+            let closes = match piece {
+                Piece::Str => (c == '"').then_some(next),
+                Piece::Triple => {
+                    (c == '"' && rest.starts_with("\"\"") && !rest[2..].starts_with('"'))
+                        .then_some(next + 2)
+                }
+                Piece::Hole(depth) => {
+                    if let Some((end, _)) = self.prefixed(at) {
+                        at = end;
+                        continue;
+                    }
+                    at = next;
+                    match c {
+                        '"' => {
+                            let triple = rest.starts_with("\"\"");
+                            at += if triple { 2 } else { 0 };
+                            match self.ends.get(&(at, triple)) {
+                                Some(Some(end)) => at = *end,
+                                Some(None) => break None,
+                                None => pieces.push((open(triple), at)),
+                            }
+                        }
+                        '\'' => at += bytes(rest, char_close('\'', rest).unwrap_or(0)),
+                        '{' => *depth += 1,
+                        '}' if *depth > 0 => *depth -= 1,
+                        '}' => {
+                            pieces.pop();
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            };
+            if let Some(end) = closes {
+                self.ends
+                    .insert((*opened, *piece == Piece::Triple), Some(end));
+                pieces.pop();
+                at = end;
+                continue;
+            }
+            at = next;
+            if c == '\\' || (c == '$' && rest.starts_with(['$', '{'])) {
+                if c == '$' && rest.starts_with('{') {
+                    pieces.push((Piece::Hole(0), next));
+                }
+                at += bytes(rest, 1);
+            }
+        };
+        if end.is_none() {
+            for (piece, opened) in pieces {
+                if !matches!(piece, Piece::Hole(_)) {
+                    self.ends.insert((opened, piece == Piece::Triple), None);
+                }
+            }
+        }
+        end
+    }
+
+    /// The end of the literal that starts at `at`, and whether its text is blank
+    /// even when it ends on its line.
+    fn at(&mut self, at: usize) -> Option<(usize, bool)> {
+        let text = &self.text[at..];
+        if !text.starts_with('"') {
+            return self.prefixed(at);
+        }
+        if text.starts_with("\"\"\"")
+            && let Some(end) = self.quoted(true, at + 3)
+        {
+            return Some((end, true));
+        }
+        Some((self.quoted(false, at + 1)?, false))
+    }
+}
+
+/// How many bytes the first `count` characters of `text` have.
+fn bytes(text: &str, count: usize) -> usize {
+    text.chars().take(count).map(char::len_utf8).sum()
 }
 
 /// Length of the exception at the start of `text`.
@@ -965,6 +1082,14 @@ fn tail(skip: usize) -> State {
         State::Code
     } else {
         State::Closing(skip)
+    }
+}
+
+fn long_next(left: usize) -> State {
+    if left == 0 {
+        State::Code
+    } else {
+        State::Long(left)
     }
 }
 
@@ -1109,6 +1234,10 @@ type Positions = Vec<(usize, usize)>;
 struct Scanner<'a> {
     rules: Rules,
     lines: &'a [&'a str],
+    /// The whole text, for a family with [`Rules::literals`].
+    literals: RefCell<Literals<'a>>,
+    /// Where each line starts in it.
+    starts: Vec<usize>,
     words: RefCell<HashMap<String, Positions>>,
     /// The last line that closes a heredoc of each name, not indented and
     /// indented.
@@ -1131,10 +1260,20 @@ impl<'a> Place<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(rules: Rules, lines: &'a [&'a str]) -> Self {
+    /// `text` is `lines` joined, if the family's literals are read from it.
+    fn new(rules: Rules, lines: &'a [&'a str], text: &'a str) -> Self {
         Self {
             rules,
             lines,
+            literals: RefCell::new(Literals::new(text)),
+            starts: lines
+                .iter()
+                .scan(0, |next, line| {
+                    let start = *next;
+                    *next += line.len() + 1;
+                    Some(start)
+                })
+                .collect(),
             words: RefCell::default(),
             closing_lines: OnceCell::new(),
         }
@@ -1224,13 +1363,22 @@ impl<'a> Scanner<'a> {
                 })
     }
 
-    /// An `r"..."` string that goes on after this line.
-    fn opens_raw_text(&self, place: Place, before: Option<char>, c: char, rest: &str) -> bool {
-        self.rules.prefixes
-            && c == 'r'
-            && !ends_name(before)
-            && rest.starts_with('"')
-            && self.ahead("\"", place.line, place.at + 2) > 0
+    /// The literal of Blood that starts here. An `r"..."`, `b"..."` or `"..."` is
+    /// kept when it ends on this line.
+    fn opens_literal(&self, place: Place, c: char) -> Option<(State, bool)> {
+        if !self.rules.literals || !matches!(c, '"' | 'r' | 'b') {
+            return None;
+        }
+        let mut literals = self.literals.borrow_mut();
+        let at = self.starts[place.line] + place.at;
+        let (end, blank) = literals.at(at)?;
+        let rest = &literals.text[at + 1..end];
+        let left = rest.chars().count();
+        Some(if blank || rest.contains('\n') {
+            (State::Long(left), false)
+        } else {
+            (str_next(left), true)
+        })
     }
 
     /// A string that may go on after this line. It opens only when its closing
@@ -1278,18 +1426,8 @@ impl<'a> Scanner<'a> {
                 (State::Code, true)
             };
         }
-        let before = place.text[..place.at].chars().next_back();
-        if let Some(left) = prefixed_close(rules, before, c, rest) {
-            return (str_next(left), true);
-        }
-        if self.opens_raw_text(place, before, c, rest) {
-            let (quote, escapes, skip) = ('"', false, 1);
-            let state = State::Text {
-                quote,
-                escapes,
-                skip,
-            };
-            return (state, false);
+        if let Some(found) = self.opens_literal(place, c) {
+            return found;
         }
         if self.opens_triple(place) {
             return (State::Triple { quote: c, skip: 2 }, false);
@@ -1345,11 +1483,11 @@ impl<'a> Scanner<'a> {
         (run != 3).then_some(0)
     }
 
-    /// The same for a string that spans lines. One without escapes has no
-    /// expressions either. A doubled quote is text: that is how SQL and verbatim
-    /// strings write one, and elsewhere it is not valid code.
+    /// The same for a string that spans lines. A doubled quote is text: that
+    /// is how SQL and verbatim strings write one, and elsewhere it is not
+    /// valid code.
     fn step_text(&self, quote: char, escapes: bool, c: char, text: &str) -> Option<usize> {
-        if escapes && let Some(len) = hole_length(&self.rules, quote, text) {
+        if let Some(len) = hole_length(&self.rules, quote, text) {
             return Some(len - 1);
         }
         if escapes && c == '\\' {
@@ -1368,6 +1506,7 @@ impl<'a> Scanner<'a> {
             State::Code => return self.step_code(place, c),
             State::Str(left) => return (str_next(left.saturating_sub(1)), true),
             State::Closing(skip) => tail(skip.saturating_sub(1)),
+            State::Long(left) => long_next(left.saturating_sub(1)),
             State::Block { open, depth, skip } => match skip.checked_sub(1) {
                 Some(skip) => State::Block { open, depth, skip },
                 None => self.step_block(place, open, depth),
@@ -1438,7 +1577,9 @@ impl<'a> Scanner<'a> {
                 skip,
             },
             State::Section | State::Ended | State::Heredoc(_) => state,
-            State::Code | State::Str(_) | State::Line | State::Closing(_) => {
+            // The end of the line is one of its characters.
+            State::Long(left) if left > 1 => State::Long(left - 1),
+            State::Code | State::Long(_) | State::Str(_) | State::Line | State::Closing(_) => {
                 self.awaits(tags, number)
             }
         }
@@ -1489,7 +1630,13 @@ impl<'a> Scanner<'a> {
 /// line, with every kept character in its original column.
 #[must_use]
 pub fn scan_text(family: Family, lines: &[&str]) -> Vec<String> {
-    let scanner = Scanner::new(rules_of(family), lines);
+    let rules = rules_of(family);
+    let text = if rules.literals {
+        lines.join("\n")
+    } else {
+        String::new()
+    };
+    let scanner = Scanner::new(rules, lines, &text);
     let mut state = scanner.start_state();
     let mut scanned = Vec::with_capacity(lines.len());
     for (number, line) in lines.iter().enumerate() {
@@ -1533,15 +1680,18 @@ pub fn string_span_at(family: Family, text: &str, at: usize) -> Option<Span> {
     let content_start = at + 1;
     let line = text[content_start..].split('\n').next().unwrap_or_default();
     let verbatim = before(1) == Some('@') || (before(1) == Some('$') && before(2) == Some('@'));
-    let prefixed = before(1).filter(|_| quote == b'"').and_then(|prefix| {
-        prefixed_close(&rules, before(2), prefix, &text[at..at + 1 + line.len()])
-    });
-    let raw = rules.prefixes && before(1) == Some('r') && !ends_name(before(2));
-    let close = if let Some(left) = prefixed {
-        Some(left - 1)
-    } else if quote == b'"' && raw {
-        None
-    } else if quote == b'"' && rules.verbatim && verbatim {
+    if rules.literals && quote == b'"' {
+        let prefixed = matches!(before(1), Some('r' | 'b')) && !before(2).is_some_and(is_name);
+        let mut literals = Literals::new(&text[..content_start + line.len()]);
+        if let Some((end, false)) = literals.at(at - usize::from(prefixed)) {
+            return Some(Span {
+                content_start,
+                content_end: end - 1,
+                quote,
+            });
+        }
+    }
+    let close = if quote == b'"' && rules.verbatim && verbatim {
         verbatim_close(line)
     } else if quote == b'"' && before(1) == Some('$') {
         let hole = rules.hole.filter(|hole| hole.dollar);
@@ -1762,6 +1912,52 @@ mod tests {
         assert_eq!(scanned[1], text[1]);
     }
 
+    #[test]
+    fn any_blood_string_may_span_lines() {
+        for (text, expected) in [
+            // The last line ends in a separate `r` or `b`.
+            (
+                &["u = \"usage", "  -r\"", "log(\"n\")"][..],
+                &["u =", "", "log(\"n\")"][..],
+            ),
+            (
+                &["u = \"a", "h(X) b\"", "c(\"n\")"],
+                &["u =", "", "c(\"n\")"],
+            ),
+            // Escapes, dollars and expressions.
+            (
+                &["u = \"a", "\\\" $${\" + \"n\""],
+                &["u =", "        + \"n\""],
+            ),
+            (&["u = b\"${", "\\\"\" + \"n\""], &["u =", "    + \"n\""]),
+            (
+                &["u = \"a ${f(\"b", "}\")} c", "d\" + \"n\""],
+                &["u =", "", "   + \"n\""],
+            ),
+            (
+                &["u = \"a ${f(r#\"b", "h(\"X\")\"#)} c\" + \"n\""],
+                &["u =", "              + \"n\""],
+            ),
+            (
+                &["u = \"\"\"", "a \"q\" ${f(\"}\")}", "\"\"\" + \"n\""],
+                &["u =", "", "    + \"n\""],
+            ),
+            // One line, so they are kept.
+            (&["\"$${\" + \"n\" + \"}\""], &["\"$${\" + \"n\" + \"}\""]),
+            (&["r#\"\"\"# + \"n\""], &["       + \"n\""]),
+            // Not closed, so it is code.
+            (&["u = \"a", "b"], &["u = \"a", "b"]),
+        ] {
+            let scanned = scan_text(Family::Blood, text);
+            let scanned: Vec<_> = scanned.iter().map(|line| line.trim_end()).collect();
+            assert_eq!(scanned, expected, "{text:?}");
+        }
+        assert_eq!(
+            contents(Family::Blood, "\"$${\" + \"n\" + \"}\""),
+            ["$${", "n", "}"]
+        );
+    }
+
     /// Nested and unclosed forms must give an answer, in time.
     #[test]
     fn broken_blood_strings_are_read_in_time() {
@@ -1772,6 +1968,11 @@ mod tests {
             "r#\"\\",
             "b\"\\\"",
             "${r\"\\\"",
+            "\"${",
+            "\"\"\"${",
+            "\"${'\"'",
+            "\"\"\"\"${\\",
+            "r##\"r#\"",
         ] {
             let line = piece.repeat(500);
             let start = std::time::Instant::now();

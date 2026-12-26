@@ -659,3 +659,51 @@ fn an_api_key_of_another_request_is_dropped() {
         );
     }
 }
+
+/// The last lines of these strings end in `-r` or hold code, which is text.
+#[test]
+fn a_string_over_lines_does_not_hide_or_show_code() {
+    let read = r#"let k = req.header("X-Key")"#;
+    let usage = "let u = \"usage: serve\n  -r\"";
+    let log = r#"log("@http.headers(tenant)")"#;
+    let nested = "let u = \"x${f(r#\"a\nreq.header(\"X-Key\")\"#)}y\"";
+    for (line, needle, drafted, name, kept) in [
+        (
+            format!("{usage}\n    {read}"),
+            read,
+            Drafted::Header,
+            "X-Key",
+            true,
+        ),
+        (
+            format!("{usage}\n    {read}"),
+            read,
+            Drafted::ApiKey,
+            "X-Key",
+            true,
+        ),
+        (
+            format!("{usage}\n    {log}"),
+            log,
+            Drafted::Header,
+            "tenant",
+            false,
+        ),
+        (
+            nested.to_owned(),
+            "req.header(",
+            Drafted::ApiKey,
+            "X-Key",
+            false,
+        ),
+    ] {
+        let blood = tempfile::tempdir().expect("tempdir");
+        let source = handler(&line);
+        let submitted = draft(blood.path(), "a.blood", &source, drafted, name, needle, 0);
+        assert_eq!(
+            submitted.contains("anchorMismatch"),
+            !kept,
+            "{line}: {submitted}"
+        );
+    }
+}

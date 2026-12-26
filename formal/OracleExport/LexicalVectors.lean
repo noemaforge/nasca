@@ -195,7 +195,17 @@ def textSamples : List (List String) := [
   ["x = \"${b(r#\"\\\"#)}\" + r#\"label\"# } \""],
   ["x = \"${b(r#\"a\"b\")}\" + r#\"label\"# } \""],
   ["x = \"${br\"\\\"\" + r#\"label\"# } \""],
-  ["x = b\"${\" + r#\"label\"# }\""]
+  ["x = b\"${\" + r#\"label\"# }\""],
+  ["u = \"a", "  -r\"", "label = r\"b\" + \"c\""],
+  ["u = \"a", "  label\" + b\"c", "\\\"label ${\" + d"],
+  ["x = \"a ${b(r#\"c", "label \"} \"#)} d\" + label"],
+  ["x = r#\"\"\"# + label", "b\"\"\" + \"c\""],
+  ["x = \"$${\" + label + \"$$${b(\"}\")}\""],
+  ["x = \"\"\"", " a ${b(\"\"\"", " \"\"\" + '}' )} \"\"\"\"", "label"],
+  ["x = \"a ${ '\\'' + '\"' + { \"}\" } }", "label\" + c"],
+  ["x = \"a ${b(\"", "label \"\"\" c"],
+  ["x = r##\"a\"#", "label\"## + \"b\""],
+  ["x = tr\"a ${", "b(\"label\")", "}\" + c"]
 ]
 
 def linesJson (lines : List (List Char)) : Json :=
