@@ -327,7 +327,7 @@ pub(crate) fn from_workspace(
     )
 }
 
-fn from_documents(
+pub(crate) fn from_documents(
     openapi: String,
     evidence: String,
     repo: Option<String>,

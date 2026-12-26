@@ -487,7 +487,7 @@ fn verify<M: SignedManifest>(
 
 /// The digest of every file below `dir`, by `/`-separated path, except the
 /// manifest itself. Anything but files and directories is refused.
-fn read_directory(dir: &Path) -> Result<BTreeMap<String, String>, SigningError> {
+pub(crate) fn read_directory(dir: &Path) -> Result<BTreeMap<String, String>, SigningError> {
     let mut files = BTreeMap::new();
     let mut pending = vec![(dir.to_path_buf(), String::new())];
     while let Some((directory, prefix)) = pending.pop() {

@@ -323,6 +323,19 @@ out-of-scope records are notes, and unrelaxed failures are errors. See
 for a complete upload workflow.
 
 
+## 7. Let an agent use the port
+
+An agent that needs the API can call it by its contract instead of writing HTTP code by
+hand. By default it can only send `GET`, and only to this machine. See
+[`nasca serve`](./cli-and-mcp.mdx#nasca-serve---bundle-dir---base-url-url---tool-threshold-n---allow-mutations---allow-remote---confirm-remote)
+for what each flag allows before you give one.
+
+```bash
+nasca serve --bundle ./contract --base-url http://127.0.0.1:8000
+```
+
+The tools are named by the operation ids, so they stay the same when a port keeps them.
+
 ## Formal model boundary
 
 The pure port-brief closure, acceptance-checklist identity, manifest scope,

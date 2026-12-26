@@ -44,11 +44,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use crate::core::discovery::Transport;
 use crate::core::evidence::{ElementKind, Evidence};
+use crate::core::fence::{
+    Caller, Grant, Host as FenceHost, Refusal, fence, host_refusal, is_local, method_refusal,
+};
 use crate::core::fragment::{
     Citation, ParameterLocation, PropertyDraft, ResponseDraft, RouteFragment, SchemaFragment,
     SchemaType,
@@ -56,7 +58,7 @@ use crate::core::fragment::{
 use crate::core::path_template::normalize_path_template;
 use crate::core::probe::{
     NegativeVerdict, Observation, ObservedPresence, Place, PrimType, ProbeState, ProbeVerdict,
-    Rule, confirm, negative_allowed, negative_verdict, reconcile_negative, verdict_of,
+    Rule, confirm, negative_verdict, reconcile_negative, verdict_of,
 };
 use crate::io::pointer::{append_token, route_fragment_pointer, schema_pointer};
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,16 @@ pub struct BaseUrlPolicy {
 }
 
 impl BaseUrlPolicy {
+    /// What the policy and an opt-in for other methods than `GET` allow.
+    #[must_use]
+    pub const fn grant(self, mutations: bool) -> Grant {
+        Grant {
+            allow_remote: self.allow_remote,
+            confirm_remote: self.confirm_remote,
+            mutations,
+        }
+    }
+
     /// Localhost-only safety policy (the default).
     pub const LOCAL_ONLY: Self = Self {
         allow_remote: false,
@@ -195,12 +207,16 @@ impl BaseUrlPolicy {
 /// Whether `url` targets exactly `127.0.0.1`, `localhost`, or `[::1]`.
 #[must_use]
 pub fn is_localhost_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
-        Some(Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
-        None => false,
-    }
+    fence_host(url).is_some_and(is_local)
+}
+
+/// The host of a URL, as the fence sees it.
+pub(crate) fn fence_host(url: &Url) -> Option<FenceHost<'_>> {
+    Some(match url.host()? {
+        Host::Domain(name) => FenceHost::Name(name),
+        Host::Ipv4(address) => FenceHost::V4(address),
+        Host::Ipv6(address) => FenceHost::V6(address),
+    })
 }
 
 /// Parse and validate a probe `base_url` against the localhost safety lock.
@@ -267,27 +283,24 @@ pub fn validate_base_url(base_url: &str, policy: BaseUrlPolicy) -> Result<Url, P
         });
     }
 
-    let Some(host) = url.host() else {
+    let Some(host) = fence_host(&url) else {
         return Err(ProbeError::InvalidBaseUrl {
             reason: "base_url must include a host".to_string(),
         });
     };
 
-    if !is_localhost_url(&url) {
-        let host = match host {
-            Host::Domain(domain) => domain.to_string(),
-            Host::Ipv4(ip) => ip.to_string(),
-            Host::Ipv6(ip) => format!("[{ip}]"),
-        };
-        if !policy.allow_remote {
-            return Err(ProbeError::RemoteNotAllowed { host });
-        }
-        if !policy.confirm_remote {
-            return Err(ProbeError::RemoteConfirmationRequired { host });
+    match host_refusal(host, policy.grant(false)) {
+        None => Ok(url),
+        Some(refusal) => {
+            let host = url.host_str().unwrap_or_default().to_owned();
+            Err(match refusal {
+                Refusal::RemoteNotConfirmed => ProbeError::RemoteConfirmationRequired { host },
+                Refusal::RemoteNotAllowed | Refusal::Mutation => {
+                    ProbeError::RemoteNotAllowed { host }
+                }
+            })
         }
     }
-
-    Ok(url)
 }
 
 /// Standard HTTP methods accepted by probe steps.
@@ -621,11 +634,16 @@ impl ProbePlan {
         self.seed
     }
 
+    /// What the person who wrote and ran the plan has allowed.
+    const fn grant(&self) -> Grant {
+        self.policy.grant(self.allow_negative_mutations)
+    }
+
     /// The first negative step that needs an opt-in which the plan lacks.
     fn refused_mutation(&self) -> Option<&Step> {
         self.steps.iter().find(|step| {
             step.negative.is_some()
-                && !negative_allowed(step.method == Method::Get, self.allow_negative_mutations)
+                && method_refusal(Caller::Negative, step.method.as_str(), self.grant()).is_some()
         })
     }
 
@@ -1391,28 +1409,7 @@ pub fn run_plan(
         .map(|config| expand_auth(config, env))
         .transpose()?;
 
-    let agent: ureq::Agent = {
-        let builder = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .timeout_global(Some(options.timeout))
-            .timeout_connect(Some(options.timeout))
-            .timeout_per_read(Some(options.timeout))
-            .user_agent("nasca-probe/0.1");
-        // A loopback probe must never be routed through an environment proxy
-        // (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY): the localhost safety lock
-        // guarantees the target is local, and honoring a proxy would let it
-        // capture or refuse a request that is supposed to stay on the machine.
-        // Remote probes keep the environment proxy (there is no lock to
-        // protect and operators may need it to reach the host).
-        let builder = if is_localhost_url(&base_url) {
-            builder.proxy(None)
-        } else {
-            builder
-        };
-        builder.build().into()
-    };
+    let agent = http_agent(&base_url, options.timeout, "nasca-probe/0.1");
 
     let base_origin = base_url.origin().ascii_serialization();
     let mut variables: BTreeMap<String, serde_json::Value> = BTreeMap::new();
@@ -1421,6 +1418,7 @@ pub fn run_plan(
     for step in plan.steps() {
         steps.push(execute_step(
             &agent,
+            plan.grant(),
             &base_url,
             &base_origin,
             auth.as_ref(),
@@ -1435,6 +1433,30 @@ pub fn run_plan(
         auth_configured: plan.auth().is_some(),
         steps,
     })
+}
+
+/// The client for requests to `base_url`. It follows no redirects.
+pub(crate) fn http_agent(base_url: &Url, timeout: Duration, user_agent: &str) -> ureq::Agent {
+    let builder = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(timeout))
+        .timeout_per_read(Some(timeout))
+        .user_agent(user_agent);
+    // A loopback request must never be routed through an environment proxy
+    // (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY): the localhost safety lock
+    // guarantees the target is local, and honoring a proxy would let it
+    // capture or refuse a request that is supposed to stay on the machine.
+    // Remote requests keep the environment proxy (there is no lock to
+    // protect and operators may need it to reach the host).
+    let builder = if is_localhost_url(base_url) {
+        builder.proxy(None)
+    } else {
+        builder
+    };
+    builder.build().into()
 }
 
 /// Expanded `[auth]` header. Deliberately does not derive `Debug` so secret
@@ -1476,16 +1498,23 @@ fn expand_auth(
     })
 }
 
+/// A request that is ready to be sent by [`send_request`].
 #[derive(Clone)]
-struct PreparedRequest {
-    method: Method,
-    url: String,
-    headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
+pub(crate) struct PreparedRequest {
+    /// Who sends it, for the fence.
+    pub(crate) caller: Caller,
+    /// What a person has allowed.
+    pub(crate) grant: Grant,
+    pub(crate) method: Method,
+    pub(crate) url: Url,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Option<Vec<u8>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_step(
     agent: &ureq::Agent,
+    grant: Grant,
     base_url: &Url,
     base_origin: &str,
     auth: Option<&PreparedAuth>,
@@ -1510,6 +1539,7 @@ fn execute_step(
     };
     if let Err(error) = execute_step_inner(
         agent,
+        grant,
         base_url,
         base_origin,
         auth,
@@ -1526,6 +1556,7 @@ fn execute_step(
 #[allow(clippy::too_many_arguments)]
 fn execute_step_inner(
     agent: &ureq::Agent,
+    grant: Grant,
     base_url: &Url,
     base_origin: &str,
     auth: Option<&PreparedAuth>,
@@ -1629,8 +1660,14 @@ fn execute_step_inner(
     };
 
     let prepared = PreparedRequest {
+        caller: if step.negative.is_some() {
+            Caller::Negative
+        } else {
+            Caller::Step
+        },
+        grant,
         method: step.method,
-        url: resolved.to_string(),
+        url: resolved,
         headers,
         body,
     };
@@ -1822,7 +1859,7 @@ fn render_path(
     })
 }
 
-fn encode_path_segment(value: &str) -> String {
+pub(crate) fn encode_path_segment(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());
     for &byte in value.as_bytes() {
@@ -1899,11 +1936,25 @@ fn to_http_method(method: Method) -> ureq::http::Method {
     }
 }
 
-fn send_request(
+/// Send a request that passes the fence. Every request of Nasca to an API goes
+/// through here. `step` names it in errors.
+pub(crate) fn send_request(
     agent: &ureq::Agent,
     request: &PreparedRequest,
     step: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, ProbeRunError> {
+    let refused = match fence_host(&request.url) {
+        Some(host) => {
+            fence(request.caller, host, request.method.as_str(), request.grant).map(refusal_message)
+        }
+        None => Some("the URL has no host"),
+    };
+    if let Some(reason) = refused {
+        return Err(ProbeRunError::InvalidRequest {
+            step: step.to_string(),
+            reason: reason.to_string(),
+        });
+    }
     let mut builder = ureq::http::Request::builder()
         .method(to_http_method(request.method))
         .uri(request.url.as_str());
@@ -1933,7 +1984,18 @@ fn send_request(
     result.map_err(|err| map_ureq_error(step, err))
 }
 
-fn map_ureq_error(step: &str, err: ureq::Error) -> ProbeRunError {
+/// Why the fence refuses a request.
+pub(crate) const fn refusal_message(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::RemoteNotAllowed => "the host is not this machine, and --allow-remote is not set",
+        Refusal::RemoteNotConfirmed => {
+            "the host is not this machine, and --confirm-remote is not set"
+        }
+        Refusal::Mutation => "the method is not GET, and there is no opt-in for others",
+    }
+}
+
+pub(crate) fn map_ureq_error(step: &str, err: ureq::Error) -> ProbeRunError {
     match err {
         ureq::Error::Timeout(_) => ProbeRunError::Timeout {
             step: step.to_string(),

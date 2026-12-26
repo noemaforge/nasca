@@ -66,8 +66,7 @@ mod tests {
     use crate::core::probe::{
         Field, Mutation, NegativeOutcome, NegativeVerdict, Observation, ObservedPresence, Place,
         PrimType, ProbeOutcome, ProbeState, ProbeVerdict, Rule, Sent, apply_verdict, confirm,
-        emits_task, fuzz, fuzz_pattern, negative_allowed, reconcile, reconcile_negative,
-        verdict_of,
+        emits_task, fuzz, fuzz_pattern, reconcile, reconcile_negative, verdict_of,
     };
     use crate::core::probe_replay::{self as replay_core, Problem, Segment, plan_problems};
     use crate::core::repo_scope::{
@@ -80,6 +79,7 @@ mod tests {
         self, Category, Confidence, Decision, Dictionary, Element as SecurityElement, Kind,
         Override, Selector,
     };
+    use crate::core::{fence as fence_core, serve as serve_core};
     use serde_json::{Value, json};
 
     const EVIDENCE_JSON: &str = include_str!("../../formal/oracle/Evidence.json");
@@ -103,7 +103,80 @@ mod tests {
     const BUNDLE_JSON: &str = include_str!("../../formal/oracle/Bundle.json");
     const LOCK_JSON: &str = include_str!("../../formal/oracle/Lock.json");
     const BUNDLE_TRUST_JSON: &str = include_str!("../../formal/oracle/BundleTrust.json");
+    const SERVE_JSON: &str = include_str!("../../formal/oracle/Serve.json");
     const CONTEXT_JSON: &str = include_str!("../../formal/oracle/Context.json");
+
+    fn parse_fence_host(value: &Value) -> fence_core::Host<'_> {
+        match value[0].as_str() {
+            Some("name") => fence_core::Host::Name(value[1].as_str().expect("host name")),
+            Some("v4") => {
+                let bits = u32::try_from(expect_u64(&value[1], "v4 host")).expect("v4 host");
+                fence_core::Host::V4(bits.into())
+            }
+            _ => {
+                let bits: u128 = value[1]
+                    .as_str()
+                    .expect("v6 host")
+                    .parse()
+                    .expect("v6 host");
+                fence_core::Host::V6(bits.into())
+            }
+        }
+    }
+
+    fn parse_fence_grant(value: &Value) -> fence_core::Grant {
+        fence_core::Grant {
+            allow_remote: expect_bool(&value["allowRemote"], "grant"),
+            confirm_remote: expect_bool(&value["confirmRemote"], "grant"),
+            mutations: expect_bool(&value["mutations"], "grant"),
+        }
+    }
+
+    fn encode_fence_refusal(refusal: fence_core::Refusal) -> Value {
+        match refusal {
+            fence_core::Refusal::RemoteNotAllowed => json!("remoteNotAllowed"),
+            fence_core::Refusal::RemoteNotConfirmed => json!("remoteNotConfirmed"),
+            fence_core::Refusal::Mutation => json!("mutation"),
+        }
+    }
+
+    fn parse_serve_operation(value: &Value) -> serve_core::Operation {
+        let text = |name: &str| value[name].as_str().expect("operation text").to_owned();
+        serve_core::Operation {
+            key: text("key"),
+            method: text("method"),
+            path: text("path"),
+            http: expect_bool(&value["http"], "operation.http"),
+        }
+    }
+
+    fn serve_surface(
+        value: &Value,
+        grant: &str,
+    ) -> (serve_core::Surface, Vec<serve_core::Operation>) {
+        let operations = parse_vec(&value["operations"], "operations", parse_serve_operation);
+        let (offered, withheld) = serve_core::split(parse_fence_grant(&value[grant]), operations);
+        let threshold =
+            usize::try_from(expect_u64(&value["threshold"], "threshold")).expect("threshold");
+        (serve_core::surface(threshold, offered), withheld)
+    }
+
+    fn encode_serve_surface(surface: &serve_core::Surface) -> Value {
+        match surface {
+            serve_core::Surface::Tools(named) => {
+                let named: Vec<Value> = named
+                    .iter()
+                    .map(|(name, operation)| json!([name, operation.key]))
+                    .collect();
+                json!(["tools", named])
+            }
+            serve_core::Surface::Generic(operations) => json!(["generic", keys_of(operations)]),
+        }
+    }
+
+    fn keys_of(operations: &[serve_core::Operation]) -> Vec<&str> {
+        operations.iter().map(|one| one.key.as_str()).collect()
+    }
 
     fn parse_lock_version(value: &Value) -> u32 {
         u32::try_from(expect_u64(value, "Lock version")).expect("Lock version")
@@ -2878,22 +2951,6 @@ mod tests {
                     parse_negative_outcome,
                     encode_negative_outcome,
                 ),
-                ("Probe", "negative_allowed") => replay(
-                    model,
-                    rust_name,
-                    cases,
-                    |value| {
-                        let context = "negativeAllowed input";
-                        let object = expect_object(value, context);
-                        (
-                            expect_bool(get(object, "isGet", context), context),
-                            expect_bool(get(object, "optIn", context), context),
-                        )
-                    },
-                    |(is_get, opt_in)| negative_allowed(is_get, opt_in),
-                    |value| expect_bool(value, "negativeAllowed output"),
-                    |value| json!(value),
-                ),
                 ("Probe", "fuzz") => replay(
                     model,
                     rust_name,
@@ -4288,6 +4345,78 @@ mod tests {
                         Value::clone,
                     )
                 }
+                ("Serve", "is_local") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| fence_core::is_local(parse_fence_host(value)),
+                    |local| local,
+                    |value| expect_bool(value, "isLocal output"),
+                    |value| json!(value),
+                ),
+                ("Serve", "fence") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let caller = match value["caller"].as_str() {
+                            Some("step") => fence_core::Caller::Step,
+                            Some("negative") => fence_core::Caller::Negative,
+                            Some("tool") => fence_core::Caller::Tool,
+                            other => panic!("unknown caller {other:?}"),
+                        };
+                        fence_core::fence(
+                            caller,
+                            parse_fence_host(&value["host"]),
+                            value["method"].as_str().expect("method"),
+                            parse_fence_grant(&value["grant"]),
+                        )
+                    },
+                    |refusal| refusal.map_or(Value::Null, encode_fence_refusal),
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("Serve", "surface") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| serve_surface(value, "grant"),
+                    |(surface, withheld)| {
+                        json!({
+                            "surface": encode_serve_surface(&surface),
+                            "withheld": keys_of(&withheld),
+                        })
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("Serve", "call") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    Value::clone,
+                    |value| {
+                        let (surface, _) = serve_surface(&value, "made");
+                        let outcome = serve_core::call(
+                            parse_fence_grant(&value["grant"]),
+                            parse_fence_host(&value["host"]),
+                            &surface,
+                            value["tool"].as_str().expect("tool"),
+                            value["operation"].as_str(),
+                        );
+                        match outcome {
+                            serve_core::Outcome::Unknown => json!("unknown"),
+                            serve_core::Outcome::Refused(reason) => {
+                                json!(["refused", encode_fence_refusal(reason)])
+                            }
+                            serve_core::Outcome::Sent(operation) => {
+                                json!(["sent", operation.key])
+                            }
+                        }
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
                 ("Security", "judge") => {
                     let dictionary = security_dictionary("built-in");
                     replay(
@@ -4658,7 +4787,7 @@ mod tests {
     #[test]
     fn replays_probe_oracle_vectors() {
         let (functions, cases) = replay_model("Probe", PROBE_JSON);
-        assert_eq!((functions, cases), (9, 6971));
+        assert_eq!((functions, cases), (8, 6967));
     }
 
     #[test]
@@ -4757,6 +4886,12 @@ mod tests {
         assert_eq!((functions, cases), (7, 8128));
     }
 
+    #[test]
+    fn replays_serve_oracle_vectors() {
+        let (functions, cases) = replay_model("Serve", SERVE_JSON);
+        assert_eq!((functions, cases), (4, 5712));
+    }
+
     /// Tokens such as `1` and `12` where one starts another, to show that only
     /// whole tokens match.
     fn pointer_text(value: &Value) -> String {
@@ -4786,13 +4921,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_125_function_entries_and_71873_cases() {
+    fn oracle_files_contain_all_128_function_entries_and_77581_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
             ("Citation", CITATION_JSON, 4, 136),
             ("Discovery", DISCOVERY_JSON, 11, 657),
             ("Merge", MERGE_JSON, 9, 846),
-            ("Probe", PROBE_JSON, 9, 6971),
+            ("Probe", PROBE_JSON, 8, 6967),
             ("Brief", BRIEF_JSON, 5, 33),
             ("Fingerprint", FINGERPRINT_JSON, 6, 136),
             ("PortGate", PORT_GATE_JSON, 10, 713),
@@ -4810,6 +4945,7 @@ mod tests {
             ("Constraint", CONSTRAINT_JSON, 5, 9972),
             ("GapSummary", GAP_SUMMARY_JSON, 2, 2626),
             ("Security", SECURITY_JSON, 7, 8128),
+            ("Serve", SERVE_JSON, 4, 5712),
         ];
         let mut total_functions = 0usize;
         let mut total_cases = 0usize;
@@ -4823,7 +4959,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 125);
-        assert_eq!(total_cases, 71873);
+        assert_eq!(total_functions, 128);
+        assert_eq!(total_cases, 77581);
     }
 }

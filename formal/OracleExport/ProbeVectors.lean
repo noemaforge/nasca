@@ -298,10 +298,6 @@ def vectors : Vectors := {
           ("status", toJson status),
           ("state", stateJson s)
         ]) (negativeOutcomeJson (reconcileNegative place expected status s)) },
-    { lean := "negativeAllowed", rust := "negative_allowed",
-      cases := [false, true].flatMap fun isGet => [false, true].map fun optIn =>
-        case (Json.mkObj [("isGet", toJson isGet), ("optIn", toJson optIn)])
-          (toJson (negativeAllowed isGet optIn)) },
     { lean := "fuzz", rust := "fuzz",
       cases := fuzzCases.map fun (seed, index, f) =>
         case (Json.mkObj [

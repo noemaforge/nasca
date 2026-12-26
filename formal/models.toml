@@ -239,3 +239,14 @@ read_digest = "v1:sha256:0d4adf839531140d7ad2e1117bb564221350a48848e9ba9f831d80a
 rust = [
   "src/core/security.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/Serve.lean"
+read_against = "000000000000"
+read_digest = "v1:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+# Reading the contract, and writing arguments and the credential into a request
+# (`src/serve.rs`), are outside the model. The model's comment states what it owes it.
+rust = [
+  "src/core/serve.rs",
+  "src/core/fence.rs",
+]

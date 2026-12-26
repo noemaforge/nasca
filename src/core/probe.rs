@@ -41,7 +41,7 @@
 //! - `Sent` is `"omitted"`, `"emptyArray"`, `"emptyObject"`, `["text", String]`,
 //!   `["int", Int]` or `["bool", Bool]` and maps to [`Sent`]; a `Mutation` is
 //!   `[Rule, Sent]`. The negative functions are `reconcileNegative`,
-//!   `negativeAllowed`, `fuzz` and `fuzzPattern`.
+//!   `fuzz` and `fuzzPattern`.
 //!
 //! ## Citation token
 //!
@@ -388,15 +388,6 @@ pub fn reconcile_negative(
         evidence: state.evidence,
         citation: state.citation,
     }
-}
-
-/// Whether a negative step may be sent: anything but a GET needs the plan's
-/// opt-in.
-///
-/// Mirrors `negativeAllowed` in `formal/NascaProofs/Probe.lean`.
-#[must_use]
-pub const fn negative_allowed(is_get: bool, opt_in: bool) -> bool {
-    is_get || opt_in
 }
 
 /// The rule of the contract that a value breaks.

@@ -31,9 +31,14 @@ are more than the threshold, one tool that calls any of them.
   stay outside.
 
 The model picks the operation that a call sends, not the URL. So the Rust must see to
-it that arguments cannot turn one operation into another: a path argument is one
-encoded segment that is not empty, `.` or `..`, the origin and the path stay those of
-the operation, and redirects are not followed.
+it that arguments cannot change the method, the origin or the path template: a path
+argument is one encoded segment that is not empty, `.` or `..`, only parameters of the
+contract are taken, none of them sets the host, the framing, the credentials or
+another method, and redirects are not followed. An argument can still name the
+literal segment of another path (`me` for `/users/{id}`), with the same method.
+
+`aboutTool` sends nothing, so it is answered before `call`. It finds operations in
+either form; the query tools of `nasca mcp` need a workspace and are not served.
 -/
 
 namespace Nasca.Serve

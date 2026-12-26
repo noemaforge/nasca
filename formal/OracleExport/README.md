@@ -25,6 +25,7 @@ models under `formal/NascaProofs/` and writes:
 - `formal/oracle/Constraint.json`
 - `formal/oracle/GapSummary.json`
 - `formal/oracle/Security.json`
+- `formal/oracle/Serve.json`
 
 The generator is a pure function of the Lean model definitions: inputs are
 enumerated exhaustively where the domain is finite/small and otherwise come
@@ -109,7 +110,7 @@ T2.7 decoder must map:
   and `reconcile` (all 256 observations against a fixed state plus every
   verdict x 21 states). For negative steps: `reconcileNegative` (4 places x
   statuses 100 to 599, plus named statuses and every state),
-  `negativeAllowed`, `fuzz` (4 places x 7 types x 26 sets of constraints x 5
+  `fuzz` (4 places x 7 types x 26 sets of constraints x 5
   seeds), and `fuzzPattern`.
 - **Brief**: `closure` (cyclic/acyclic fixed points), `checklist`,
   `manifestContains`, `closesCycle`, and `isBackedge`.
@@ -183,3 +184,7 @@ T2.7 decoder must map:
   rule, and names that are easy to get wrong, in every type and under nine
   owners; formats; every name of the small dictionary), `judge` and `review`
   (every list of up to two of six overrides over a contract of seven elements).
+- **Serve**: `isLocal` (hosts that are easy to confuse with this machine), `fence`
+  (every caller, host, grant and a list of methods), and `surface` and `call`
+  (contracts of a few operations with names that clash, are reserved or are not
+  usable, on both sides of the threshold).

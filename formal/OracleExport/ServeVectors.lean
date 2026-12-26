@@ -1,7 +1,7 @@
 /-
 # Oracle vectors for `Serve.lean`
 
-The fence over three callers, eight hosts, five methods and all grants. The surface
+The fence over three callers, twelve hosts, five methods and all grants. The surface
 over lists of operations that clash, are too long, are no HTTP request or change
 data, at thresholds on both sides of their number. Calls over the same surfaces, by
 right and wrong names.

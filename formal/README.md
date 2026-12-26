@@ -15,7 +15,7 @@ standard axioms alone.
 
 > **Status:** Complete for Evidence, Citation, Discovery, Merge, Probe,
 > Brief, Fingerprint, PortGate, RepoScope, ClaimScan, Lexical,
-> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, Constraint, GapSummary, and Security. Their models and proofs, the axiom audit,
+> RouteAnchor, Bundle, ProbeReplay, ParamKey, Lock, BundleTrust, Context, SchemaInline, Constraint, GapSummary, Security, and Serve. Their models and proofs, the axiom audit,
 > the differential oracle exporter, the committed oracle vectors, and the
 > axiom/oracle/drift check scripts are all in place.
 
@@ -67,6 +67,7 @@ python3 -I ../scripts/formal/check-model-drift.py
 | `NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails (issues #159, #164) — mirrors `src/core/constraint.rs`. |
 | `NascaProofs/GapSummary.lean` | The short completeness summary of `assemble` and `verify`, and the emitted pointer of a completeness row (issues #158, #163) — mirrors `src/core/gap_summary.rs`. |
 | `NascaProofs/Security.lean` | Which elements look sensitive, and what overrides do (issue #145) — mirrors `src/core/security.rs`. |
+| `NascaProofs/Serve.lean` | Which operations an agent can call, and the one fence in front of every request (issue #150) — mirrors `src/core/serve.rs` and `src/core/fence.rs`. |
 | `NascaProofs/Audit.lean` | `#print axioms` for every public theorem. |
 | `OracleExport/` | `lake exe oracle`: writes `oracle/*.json` from the model definitions. |
 | `oracle/` | The committed oracle vectors, replayed by `src/core/formal_oracle.rs`. |
@@ -89,7 +90,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(625 in total), including all supporting lemmas, and
+(657 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -153,7 +154,6 @@ audit or uses an axiom outside Lean's standard set.
 | `rejected_is_4xx` / `named_statuses_are_exact` | Only a 4xx answer passes, and only a named one when the plan names statuses. |
 | `unjudged_needs_naming` | A refusal that is not about the input, such as a 401 or a 428, passes only when the plan names it. |
 | `negative_requeue_iff` | A requeue task is emitted exactly for a failure. |
-| `mutation_needs_opt_in` | Without the plan's opt-in, a negative step is a `GET`. |
 | `fuzz_deterministic` | The same seed gives the same inputs. |
 | `fuzz_violates` / `fuzzPattern_violates` | Each generated input breaks the rule that it is made for. |
 | `fuzz_ints_exact` / `doubles_keep_order` | Generated integers are within ±(2^53 − 1), so a server that reads numbers as doubles sees them on the same side of the bound. |
@@ -357,6 +357,22 @@ say that it is consistent and complete about what it found, not that it is right
 | `dictionary_well_formed` / `benign_names` / `sensitive_names` | The shipped dictionary is usable, and gives the expected answer for a list of names. |
 | Supporting lemmas (`flush_flatten`, `flush_nonempty`, `splitFrom_flatten`, `splitFrom_nonempty`, `afterRun_spells`, `afterRun_complete`, `suffixes_complete`, `mem_suffixes`, `surest_mem`, `surest_max`, `surest_none_iff`) | Used above; all are audited. |
 
+### `Serve.lean` (`src/core/serve.rs`, `src/core/fence.rs`)
+
+The model picks the operation that a call sends, not its URL. That arguments cannot
+change the method, the origin or the path template is up to `src/serve.rs` and is
+tested in `tests/issue150.rs`.
+
+| Theorem | Rust behaviour |
+| --- | --- |
+| `remote_requires_dual_flags` / `mutation_requires_opt_in` / `fence_none_iff` | A request leaves this machine only with both remote flags. One that is not a `GET`, from a negative step or a tool call, needs the opt-in for mutations. |
+| `fence_monotone` | Allowing more never refuses what was allowed. |
+| `no_mutation_tool_without_opt_in` / `sent_passed_the_fence` | Without the opt-in no tool reaches such an operation, and every operation that a call sends passed the fence. |
+| `nothing_is_hidden` / `withheld_iff` / `surface_operations` / `offered_is_reachable` | Every operation is either offered or listed as withheld, and each one that is offered can be called. |
+| `surface_tools_iff` / `threshold_decides` / `threshold_collapse_deterministic` | The number of offered operations and the threshold alone decide between one tool each and one for all, and the order of the contract does not matter. |
+| `tool_names_are_distinct` / `operation_id_is_the_name` | Two operations never share a tool, and a usable `operationId` is the name of its tool. |
+| Supporting lemmas (the rest of the file) | Used above; all are audited. |
+
 ### `BundleTrust.lean` (`src/core/bundle_trust.rs`)
 
 Whether a signature is valid is a parameter of the model. ed25519 and SHA-256 are
@@ -489,7 +505,7 @@ decision functions rule-for-rule.
 ## Differential oracle
 
 `lake exe oracle` evaluates `Evidence`, `Citation`, `Discovery`, `Merge`,
-`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, `GapSummary`, and `Security` over exhaustive/representative
+`Probe`, `Brief`, `Fingerprint`, `PortGate`, `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, `GapSummary`, `Security`, and `Serve` over exhaustive/representative
 generated inputs and writes
 `formal/oracle/*.json`. `src/core/formal_oracle.rs` replays every vector
 through the Rust `src/core/` functions under `cargo test --lib formal_oracle`

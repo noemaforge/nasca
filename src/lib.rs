@@ -40,6 +40,7 @@ pub mod query;
 pub mod sarif;
 pub mod security_review;
 pub mod semantic_checks;
+pub mod serve;
 pub mod signing;
 pub mod standalone;
 pub mod type_mismatch;

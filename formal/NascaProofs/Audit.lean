@@ -152,7 +152,6 @@ import NascaProofs.Serve
 #print axioms Nasca.Probe.unjudged_needs_naming
 #print axioms Nasca.Probe.named_statuses_are_exact
 #print axioms Nasca.Probe.negative_requeue_iff
-#print axioms Nasca.Probe.mutation_needs_opt_in
 #print axioms Nasca.Probe.word_unreadable
 #print axioms Nasca.Probe.wrongValues_wrong
 #print axioms Nasca.Probe.length_le_longest

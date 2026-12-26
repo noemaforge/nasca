@@ -204,6 +204,10 @@ pub enum Command {
     Probe(ProbeArgs),
     /// Serve the Nasca MCP tools and nasca_spec_repo prompt over stdio (newline-delimited JSON-RPC 2.0).
     Mcp(McpArgs),
+
+    /// Let an agent call the API over MCP (stdio), by its contract. GET only and
+    /// this machine only, unless you allow more.
+    Serve(ServeArgs),
     /// Print a shell completion script to stdout.
     ///
     /// The script is always raw text: the global `--json` and `--repo` flags
@@ -1372,6 +1376,52 @@ pub struct McpArgs {
     pub vimanam_bin: Option<PathBuf>,
 }
 
+/// Arguments for `nasca serve`.
+///
+/// The contract is that of the workspace in `--repo PATH` (default `.`), or a
+/// bundle. Stdout is reserved for MCP protocol frames.
+#[derive(Debug, Args)]
+#[command(
+    after_help = "Operations that need a credential get the value of NASCA_PROBE_TOKEN. The agent does not see it."
+)]
+pub struct ServeArgs {
+    /// Serve a bundle directory written by `nasca export`. Needs no workspace.
+    #[arg(long = "bundle", value_name = "DIR")]
+    pub bundle: Option<PathBuf>,
+
+    /// Public keys to trust for --bundle (default: `nasca-keys.toml` in the
+    /// repository, when there is one). With keys the bundle must be signed.
+    #[arg(long = "trusted-keys", value_name = "PATH", requires = "bundle")]
+    pub trusted_keys: Option<PathBuf>,
+
+    /// Origin of the API.
+    #[arg(long = "base-url", value_name = "URL", default_value = crate::serve::DEFAULT_BASE_URL)]
+    pub base_url: String,
+
+    /// Also offer operations that are not GET. They can change or delete data.
+    #[arg(long = "allow-mutations")]
+    pub allow_mutations: bool,
+
+    /// Permit a --base-url that is not this machine (must be paired with
+    /// --confirm-remote).
+    #[arg(long = "allow-remote")]
+    pub allow_remote: bool,
+
+    /// Explicitly confirm sending requests to another machine (paired with
+    /// --allow-remote).
+    #[arg(long = "confirm-remote")]
+    pub confirm_remote: bool,
+
+    /// Most operations that get a tool each. When more are offered there is one
+    /// tool, `call_api`, for all of them.
+    #[arg(long = "tool-threshold", value_name = "N", default_value_t = crate::serve::DEFAULT_TOOL_THRESHOLD)]
+    pub tool_threshold: usize,
+
+    /// Timeout of each request in seconds (default: 10).
+    #[arg(long = "timeout-secs", value_name = "N", value_parser = parse_timeout_secs)]
+    pub timeout_secs: Option<u64>,
+}
+
 /// Structured result of `nasca init --json`.
 ///
 /// `App::init` returns the live [`App`] handle rather than a serializable
@@ -2310,6 +2360,10 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             };
             run_mcp(&repo, policy)?;
         }
+        Command::Serve(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            run_serve(&repo, args)?;
+        }
         Command::Completions(args) => {
             run_completions(args.shell)?;
         }
@@ -2560,6 +2614,50 @@ fn run_probe_plan_from_spec(
 fn run_mcp(repo: &Path, policy: crate::mcp::tools::ServerPolicy) -> Result<(), CliError> {
     crate::mcp::server::run_stdio(repo, policy)
         .map_err(|err| CliError::new("mcp_error", err.to_string()))
+}
+
+fn run_serve(repo: &Path, args: ServeArgs) -> Result<(), CliError> {
+    use crate::serve::{Api, ServeOptions, ServeSource, TOKEN_VARIABLE};
+    let source = match args.bundle {
+        Some(dir) => ServeSource::Bundle {
+            dir,
+            trusted_keys: args.trusted_keys.or_else(|| {
+                let keys = repo.join(crate::signing::TRUSTED_KEYS_FILENAME);
+                // Also a link that leads nowhere: then reading it fails.
+                keys.symlink_metadata().is_ok().then_some(keys)
+            }),
+        },
+        None => ServeSource::Workspace(repo.to_path_buf()),
+    };
+    let mut options = ServeOptions {
+        base_url: args.base_url,
+        grant: crate::core::fence::Grant {
+            allow_remote: args.allow_remote,
+            confirm_remote: args.confirm_remote,
+            mutations: args.allow_mutations,
+        },
+        threshold: args.tool_threshold,
+        ..ServeOptions::default()
+    };
+    if let Some(seconds) = args.timeout_secs {
+        options.timeout = std::time::Duration::from_secs(seconds);
+    }
+    let token = match std::env::var(TOKEN_VARIABLE) {
+        Ok(token) => Some(token),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            let err = crate::serve::ServeError::Token;
+            return Err(CliError::new(err.code(), err.to_string()));
+        }
+    };
+    let api = Api::open(&source, &options, token).map_err(|err| match err {
+        crate::serve::ServeError::Contract(crate::export::ExportError::App(err)) => {
+            CliError::from(err)
+        }
+        err => CliError::new(err.code(), err.to_string()),
+    })?;
+    eprintln!("nasca serve: {}", api.summary());
+    crate::mcp::serve::run_stdio(api).map_err(|err| CliError::new("mcp_error", err.to_string()))
 }
 
 /// Print the completion script for `shell`, generated from the live clap
