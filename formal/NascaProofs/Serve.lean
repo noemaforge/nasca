@@ -32,8 +32,8 @@ are more than the threshold, one tool that calls any of them.
 
 The model picks the operation that a call sends, not the URL. So the Rust must see to
 it that arguments cannot change the method, the origin or the path template: a path
-argument is one encoded segment that is not empty, `.` or `..`, only parameters of the
-contract are taken, none of them sets the host, the framing, the credentials or
+argument is one encoded segment that is not empty, `.` or `..` and has no slash, only
+parameters of the contract are taken, none of them sets the host, the framing, the credentials or
 another method, and redirects are not followed. An argument can still name the
 literal segment of another path (`me` for `/users/{id}`), with the same method.
 

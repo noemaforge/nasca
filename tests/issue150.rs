@@ -605,7 +605,7 @@ fn arguments_stay_inside_their_operation() {
     client.call(
         "getUser",
         &json!({
-            "path": {"id": "../admin?x=1#y%2F"},
+            "path": {"id": "a?x=1#y%zz"},
             "query": {"tag": ["a b", "c&d=e"]},
             "header": {"X-Trace": "t"},
             "cookie": {"sid": "s1"},
@@ -616,6 +616,15 @@ fn arguments_stay_inside_their_operation() {
         json!({"path": {"id": "."}}),
         json!({"path": {"id": ""}}),
         json!({"path": {"id": []}}),
+        json!({"path": {"id": "1/secrets"}}),
+        json!({"path": {"id": "1\\secrets"}}),
+        json!({"path": {"id": "1%2fsecrets"}}),
+        json!({"path": {"id": "1%252Fsecrets"}}),
+        json!({"path": {"id": "1%5Csecrets"}}),
+        json!({"path": {"id": ["1", "/"]}}),
+        json!({"path": {"id": "%2e%2E"}}),
+        json!({"path": {"id": "%252e"}}),
+        json!({"path": {"id": format!("%{}", "25".repeat(100_000))}}),
         json!({"path": {"id": {"a": 1}}}),
         json!({"path": {}}),
         json!({}),
@@ -646,7 +655,7 @@ fn arguments_stay_inside_their_operation() {
     assert_eq!(
         first_lines(&log),
         [
-            "GET /users/..%2Fadmin%3Fx%3D1%23y%252F?tag=a%20b&tag=c%26d%3De HTTP/1.1",
+            "GET /users/a%3Fx%3D1%23y%25zz?tag=a%20b&tag=c%26d%3De HTTP/1.1",
             "GET /old HTTP/1.1"
         ]
     );
@@ -724,11 +733,18 @@ paths:
         - {name: Content-Length, in: header, schema: {type: string}}
         - {name: _method, in: query, schema: {type: string}}
         - {name: "_method[]", in: query, schema: {type: string}}
+        - {name: X-Real-IP, in: header, schema: {type: string}}
+        - {name: Via, in: header, schema: {type: string}}
+        - {name: Proxy-Authenticate, in: header, schema: {type: string}}
         - {name: "a&b=c", in: query, schema: {type: string}}
         - {name: "x;role", in: cookie, schema: {type: string}}
         - {name: list, in: query, explode: false, schema: {type: array, items: {type: string}}}
         - {name: filter, in: query, style: deepObject, schema: {type: object}}
         - {name: obj, in: query, schema: {$ref: "#/components/schemas/Obj"}}
+        - {name: maybe, in: query, schema: {type: [object, "null"]}}
+        - {name: either, in: query, schema: {anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}}
+        - {name: rows, in: query, schema: {type: array, items: {properties: {a: {}}}}}
+        - {name: id, in: query, schema: {anyOf: [{type: integer}, {type: "null"}]}}
       responses: {"200": {description: OK}}
   /plain:
     get:
@@ -809,6 +825,14 @@ components:
         kind: {type: any, enum: [a, b], description: PROSE}
         gone: {$ref: "#/components/schemas/Gone", maxLength: 3}
         none: {allOf: [], not: {$ref: "#/components/schemas/Gone"}}
+        code: {type: string, pattern: "^[a-z\\-]+(?:x|\\d)$"}
+        python: {type: string, pattern: "(?P<a>x)"}
+        flags: {pattern: "(?i)a"}
+        end: {pattern: "^a\\Z", enum: []}
+        one: {oneOf: [{$ref: "#/components/schemas/Obj/properties/size"}, {type: string}]}
+        exact: {oneOf: [{type: integer, description: PROSE}, {type: string}]}
+        never: {not: {type: string, note: PROSE}}
+        names: {patternProperties: {"^a\\Z": {}}, additionalProperties: false, minProperties: 1}
         next: {$dynamicRef: "#meta", anyOf: [{$ref: "#/components/schemas/Obj"}, {type: "null"}]}
 "##;
 
@@ -843,7 +867,12 @@ fn an_agent_sets_no_credential_host_path_or_method() {
     assert_eq!(offered("cookie"), ["x;role"]);
     let mut query = offered("query");
     query.sort();
-    assert_eq!(query, ["a&b=c", "filter", "list", "obj"]);
+    assert_eq!(
+        query,
+        [
+            "a&b=c", "either", "filter", "id", "list", "maybe", "obj", "rows"
+        ]
+    );
     let description = keys["description"].as_str().unwrap();
     for text in [
         "header X-Api-Key, query api_key, cookie session, header X-Original-URL",
@@ -862,6 +891,9 @@ fn an_agent_sets_no_credential_host_path_or_method() {
         ("header", "X-Original-URL"),
         ("header", "X_Rewrite_URL"),
         ("header", "X-Forwarded-Host"),
+        ("header", "X-Real-IP"),
+        ("header", "Via"),
+        ("header", "Proxy-Authenticate"),
         ("header", "X_HTTP_METHOD_OVERRIDE"),
         ("header", "authorization"),
         ("header", "Cookie"),
@@ -878,7 +910,7 @@ fn an_agent_sets_no_credential_host_path_or_method() {
             "{arguments}"
         );
     }
-    for name in ["filter", "obj"] {
+    for name in ["filter", "obj", "maybe", "either", "rows"] {
         let arguments = json!({"query": {name: {"a": 1}}});
         assert_eq!(client.refused("keys", &arguments), "unsupported_parameter");
     }
@@ -965,6 +997,14 @@ fn schemas_are_valid_complete_and_without_prose() {
                 "kind": {"enum": ["a", "b"]},
                 "gone": {"maxLength": 3},
                 "none": {},
+                "code": {"type": "string", "pattern": "^[a-z\\-]+(?:x|\\d)$"},
+                "python": {"type": "string"},
+                "flags": {},
+                "end": {},
+                "one": {},
+                "exact": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+                "never": {},
+                "names": {"minProperties": 1},
                 "next": {"anyOf": [{"$ref": "#/$defs/Obj"}, {"type": "null"}]},
             },
         })
