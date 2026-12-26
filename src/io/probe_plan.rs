@@ -271,7 +271,8 @@ fn class_can_have_slash(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) ->
                 let escaped = chars.next();
                 has_slash |= escaped == Some('/');
                 unclear |= escaped != Some('/') && !escape_is_slash_free(escaped);
-                previous = escaped;
+                // `\w-/` is no range: the dash and the slash are literal.
+                previous = escaped.filter(|ch| !ch.is_ascii_alphabetic());
             }
             // A range: its ends are the characters around the dash.
             '-' if previous.is_some() && chars.peek().is_some_and(|next| *next != ']') => {
@@ -348,6 +349,17 @@ fn overlapping_route(
                 || !STANDARD_METHODS.contains(&route.method.as_str())
         })
         .partition(|route| normalize_path_template(&route.path).path == own);
+    // A route that was excluded and then registered by hand is in the list twice.
+    let same: Vec<&KnownRoute> = same
+        .iter()
+        .copied()
+        .filter(|route| {
+            !route.excluded
+                || !same
+                    .iter()
+                    .any(|other| !other.excluded && other.path == route.path)
+        })
+        .collect();
     // One of the routes with the operation's own path is the operation. Others
     // differ in their constraints, as `/a/{id:[0-9]+}` and `/a/{id:[a-z]+}` do.
     let sibling = if same.len() > 1 { same.last() } else { None };
@@ -1789,6 +1801,35 @@ mod tests {
     }
 
     #[test]
+    fn a_route_does_not_overlap_with_itself() {
+        let id = ParameterDraft {
+            schema_type: SchemaType::Integer,
+            ..path_parameter("id")
+        };
+        let item = route(Method::Get, "/items/{id}", vec![id], None, BTreeMap::new());
+        let known = |path: &str, excluded| KnownRoute {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            excluded,
+        };
+        let ready = |known_routes: Vec<KnownRoute>| {
+            let options = NegativePlan {
+                seed: 0,
+                known_routes,
+            };
+            let routes = [item.clone()];
+            let base_url = DEFAULT_PROBE_BASE_URL;
+            generate_probe_plan_with_negatives(&routes, &BTreeMap::new(), base_url, Some(&options))
+                .expect("plan")
+                .ready_steps
+        };
+        let own = r"/items/:id(\d+)";
+        assert_eq!(ready(vec![known(own, false)]), 1);
+        assert_eq!(ready(vec![known(own, true), known(own, false)]), 1);
+        assert_eq!(ready(vec![known(own, false), known("/items/:id", true)]), 0);
+    }
+
+    #[test]
     fn headers_that_the_plan_sends_get_no_negative_step() {
         let header = |name: &str| ParameterDraft {
             name: name.to_owned(),
@@ -1854,6 +1895,7 @@ mod tests {
             ("/{rest:[!-z]+}", true),
             ("/{rest:\\S+}", true),
             ("/{custom:thing}", true),
+            ("/{rest:[\\w-/]+}", true),
             ("/{one:[^/]+}", false),
             ("/{one:[a-z0-9_-]+\\.x}", false),
             ("/{one:int}", false),
