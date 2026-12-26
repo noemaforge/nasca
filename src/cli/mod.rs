@@ -141,6 +141,7 @@ getting started in a repository:
 helpful next:
   nasca doctor      readiness checklist for this repository
   nasca mcp         serve Nasca to your coding agent over stdio
+  nasca serve       let an agent call your API by its contract
   nasca completions <shell>   print bash/zsh/fish/powershell/elvish completions
 
 docs: https://vimanam.dev/nasca/quickstart/

@@ -100,7 +100,9 @@ of the recorded demo run.
    `--confirm-remote`), upgrades confirmed elements to `observed:N` while
    keeping their citations, and requeues mismatches instead of silently
    upgrading them.
-5. **Keep contracts current.** `nasca assemble` re-verifies before writing,
+5. **Let agents use the contract.** `nasca serve` offers the operations as MCP tools:
+   `GET` only and this machine only, unless you allow more.
+6. **Keep contracts current.** `nasca assemble` re-verifies before writing,
    `nasca verify` reports stale or relocated citations, observed resets, and
    tasks to requeue, and Vimanam `diff` catches breaking changes downstream.
 

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `nasca serve` lets an agent call an API over MCP by its contract (issue #150). Only
+  `GET` operations are offered unless you start it with `--allow-mutations`, and only
+  this machine is reached unless you give both `--allow-remote` and `--confirm-remote`.
+  Each operation has a tool with typed arguments and its source, and above
+  `--tool-threshold` there is one tool for all. `nasca_api` lists the operations, also
+  those that are withheld. It serves the workspace, or with `--bundle` an exported
+  contract without a repository; a changed or untrusted bundle is refused. Probe steps,
+  negative steps and tool calls now ask one fence, which is modelled and proved in
+  `formal/NascaProofs/Serve.lean`.
+
 - Captured examples (issue #148). `nasca probe --capture-examples` keeps the bodies
   of successful JSON responses in the workspace, and `nasca assemble --examples
   redact|skip|drop` decides what the contract shows of them. Values that the security

@@ -693,7 +693,8 @@ errors) with the shared structured error envelope.
 ## Safety rules
 
 Live probing sends real HTTP requests. Treat it as an explicit, controlled
-activity. The localhost lock is the same for ordinary and negative steps:
+activity. The localhost lock is the same for ordinary steps, negative steps and the
+tool calls of `nasca serve`:
 
 - **Localhost by default; never production.** Keep `base_url` on
   `127.0.0.1`, `localhost`, or `[::1]`. Remote probing requires both

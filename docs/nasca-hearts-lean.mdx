@@ -52,7 +52,7 @@ proving no hidden dependencies or escape hatches. The models use pure Lean 4
 only: no Mathlib, no Lake dependencies, no `sorry`, no `admit`, and no
 `native_decide`. Every public theorem is audited by `#print axioms` in
 `Audit.lean` and must rely only on Lean's standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`, or none). The current audit covers 625
+`Classical.choice`, `Quot.sound`, or none). The current audit covers 657
 public theorems, including supporting lemmas.
 
 ## Toolchain pin and layout
@@ -87,7 +87,8 @@ Repository layout:
 | `formal/NascaProofs/Constraint.lean` | What shows that a schema allows a value or keeps a bound, and what stays of an `enum` when a citation fails. Mirrors `src/core/constraint.rs`. |
 | `formal/NascaProofs/GapSummary.lean` | The short completeness summary, and the emitted pointer of a completeness row. Mirrors `src/core/gap_summary.rs`. |
 | `formal/NascaProofs/Security.lean` | Which contract elements look sensitive, and how a person's overrides win. Mirrors `src/core/security.rs`. |
-| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (625 in total). |
+| `formal/NascaProofs/Serve.lean` | Which operations an agent can call through `nasca serve`, and the one fence in front of every request. Mirrors `src/core/serve.rs` and `src/core/fence.rs`. |
+| `formal/NascaProofs/Audit.lean` | One `#print axioms` line for every public theorem (657 in total). |
 | `formal/OracleExport/` | `lake exe oracle` vector generator. |
 | `formal/oracle/` | Committed oracle vectors replayed by `src/core/formal_oracle.rs`. |
 | `formal/models.toml` | Model-to-Rust map with `read_digest` fingerprints. |
@@ -106,7 +107,7 @@ from a repository checkout.
 | `Citation.lean` | `src/core/citation.rs` | `SourceKind`, `CitationFacts`, `DropReason`, `VerifyResult`, `verifyElement`, `filterBatch`, `batchCounts` | `Nasca.Citation.kept_implies_valid`, `Nasca.Citation.citation_never_observed`, `Nasca.Citation.accounting_conservation`, `Nasca.Citation.counts_perm_invariant` |
 | `Discovery.lean` | `src/core/discovery.rs` | `Method`, opaque `Path`, `RouteKey`, `DiscoverySource`, `Transport`, `GateStatus`, `Candidate`, `DiscoveredRoute`, `pick`, `insertSorted`, `mergeCandidates`, `mergeDiscovered` | `Nasca.Discovery.adapter_static_precedence`, `Nasca.Discovery.merge_order_independent`, `Nasca.Discovery.trust_isolation`, `Nasca.Discovery.merge_no_double_count`, `Nasca.Discovery.agent_registered_when_no_static` |
 | `Merge.lean` | `src/core/merge.rs` | `PointerEntry`, `SpecElement`, `SidecarEntry`, `AssembledSpec`, `canonicalize`, `admissibleEntry`, `resolves`, `assembleSpec` | `Nasca.Merge.assemble_subset_of_verified`, `Nasca.Merge.every_spec_element_has_evidence`, `Nasca.Merge.resolved_refs_closed` |
-| `Probe.lean` | `src/core/probe.rs` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `Observation`, `ProbeState`, `ProbeOutcome`, `verdictOf`, `emitsTask`, `confirm`, `applyVerdict`, `reconcile`, `reconcileNegative`, `negativeAllowed`, `fuzz`, `fuzzPattern` | `Nasca.Probe.mismatch_emits_task`, `Nasca.Probe.mismatch_not_observed`, `Nasca.Probe.confirmed_preserves_citation`, `Nasca.Probe.confirmed_no_requeue`, `Nasca.Probe.garbage_accepted_is_failure`, `Nasca.Probe.negative_confirm_never_upgrades`, `Nasca.Probe.fuzz_violates` |
+| `Probe.lean` | `src/core/probe.rs` | `PrimType`, `ObservedPresence`, `ProbeVerdict`, `Observation`, `ProbeState`, `ProbeOutcome`, `verdictOf`, `emitsTask`, `confirm`, `applyVerdict`, `reconcile`, `reconcileNegative`, `fuzz`, `fuzzPattern` | `Nasca.Probe.mismatch_emits_task`, `Nasca.Probe.mismatch_not_observed`, `Nasca.Probe.confirmed_preserves_citation`, `Nasca.Probe.confirmed_no_requeue`, `Nasca.Probe.garbage_accepted_is_failure`, `Nasca.Probe.negative_confirm_never_upgrades`, `Nasca.Probe.fuzz_violates` |
 | `Brief.lean` | `src/core/brief.rs` | finite reference closure, `closureStep`/`closureFuel`, reachability, `closesCycle`, `isBackedge`, checklist identity, manifest scope | `Nasca.Brief.closure_fixed`, `Nasca.Brief.closure_membership`, `Nasca.Brief.closesCycle_eq_true_iff`, `Nasca.Brief.isBackedge_sound`, `Nasca.Brief.checklist_equals_fingerprint_view`, `Nasca.Brief.manifest_scope_sound` |
 | `Fingerprint.lean` | `src/core/fingerprint.rs` | canonical structural/prose split, `canonicalShape`, `fingerprint`, `diffFingerprints`, anchored rename/cascade/ref suppression, permutation-invariant sorting | `Nasca.Fingerprint.deterministic`, `Nasca.Fingerprint.fingerprint_perm_invariant`, `Nasca.Fingerprint.prose_edit_invariant`, `Nasca.Fingerprint.rename_is_remove_add`, `Nasca.Fingerprint.structural_complete` |
 | `PortGate.lean` | `src/core/port_gate.rs` | `Flags`, `classifyDelta`, `deltasAllowed`, `evidenceMissingFails`, `skewFails`, `decideGate`, `gatePass`, `evidenceGap`, `portGatePass` | `Nasca.PortGate.zero_flag_pass_iff_fingerprints_equal`, `Nasca.PortGate.rename_needs_both_flags`, `Nasca.PortGate.every_delta_classified`, `Nasca.PortGate.missing_evidence_fails`, `Nasca.PortGate.skew_fails_by_default` |
@@ -124,7 +125,8 @@ from a repository checkout.
 | `Constraint.lean` | `src/core/constraint.rs` | `valueAnchors`, `boundAnchors`, `keptValues`, `keptBounds`, `written` | `Nasca.Constraint.text_anchors_iff`, `Nasca.Constraint.bound_anchors_iff`, `Nasca.Constraint.dropping_widens`, `Nasca.Constraint.null_iff_nullable` |
 | `GapSummary.lean` | `src/core/gap_summary.rs` | `summarize`, `rebase` | `Nasca.GapSummary.summary_gap_iff`, `Nasca.GapSummary.parts_add_up`, `Nasca.GapSummary.gaps_add_up`, `Nasca.GapSummary.rebase_injective` |
 | `Security.lean` | `src/core/security.rs` | `words`, `classify`, `judge`, `review` | `Nasca.Security.classification_deterministic`, `Nasca.Security.override_dominates`, `Nasca.Security.no_finding_without_element`, `Nasca.Security.sensitive_is_reported` |
-| `Audit.lean` | none (the axiom audit) | 625 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
+| `Serve.lean` | `src/core/serve.rs`, `src/core/fence.rs` | `is_local`, `fence`, `surface`, `call` | `Nasca.Serve.no_mutation_tool_without_opt_in`, `Nasca.Serve.remote_requires_dual_flags`, `Nasca.Serve.threshold_collapse_deterministic`, `Nasca.Serve.sent_passed_the_fence` |
+| `Audit.lean` | none (the axiom audit) | 657 `#print axioms` lines, one per public theorem | Enforced by `scripts/formal/check-axiom-audit.sh` |
 
 ### What the main theorems say
 
@@ -195,7 +197,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
 1. **Export:** `lake exe oracle` (from `formal/`) runs
    `formal/OracleExport/Main.lean`, evaluating `Evidence`, `Citation`,
    `Discovery`, `Merge`, `Probe`, `Brief`, `Fingerprint`, `PortGate`,
-   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, `GapSummary`, and `Security` over
+   `RepoScope`, `ClaimScan`, `Lexical`, `RouteAnchor`, `Bundle`, `ProbeReplay`, `ParamKey`, `Lock`, `BundleTrust`, `Context`, `SchemaInline`, `Constraint`, `GapSummary`, `Security`, and `Serve` over
    exhaustive or fixed representative inputs. The generator is deterministic (no PRNG), so rerunning produces the
    same files byte for byte. It writes:
 
@@ -222,6 +224,7 @@ The oracle is the bridge between the Lean definitions and the Rust mirrors:
    formal/oracle/Constraint.json
    formal/oracle/GapSummary.json
    formal/oracle/Security.json
+   formal/oracle/Serve.json
    ```
 
    An optional argument overrides the output directory, for example

@@ -3316,12 +3316,6 @@
 {"input":{"expected":[],"place":"body","state":{"citation":0,"evidence":["observed",7]},"status":401},"output":{"citation":0,"evidence":["observed",7],"requeue":false,"verdict":"blocked"}},
 {"input":{"expected":[],"place":"body","state":{"citation":42,"evidence":["observed",7]},"status":401},"output":{"citation":42,"evidence":["observed",7],"requeue":false,"verdict":"blocked"}}
 ]},
-{"lean": "negativeAllowed", "rust": "negative_allowed", "cases": [
-{"input":{"isGet":false,"optIn":false},"output":false},
-{"input":{"isGet":false,"optIn":true},"output":true},
-{"input":{"isGet":true,"optIn":false},"output":true},
-{"input":{"isGet":true,"optIn":true},"output":true}
-]},
 {"lean": "fuzz", "rust": "fuzz", "cases": [
 {"input":{"field":{"enumInts":[],"enumTexts":[],"exclusiveMaximum":null,"exclusiveMinimum":null,"maxLength":null,"maximum":null,"minItems":null,"minLength":null,"minimum":null,"place":"path","required":false,"ty":"null"},"index":0,"seed":0},"output":[]},
 {"input":{"field":{"enumInts":[],"enumTexts":[],"exclusiveMaximum":null,"exclusiveMinimum":null,"maxLength":null,"maximum":null,"minItems":null,"minLength":null,"minimum":null,"place":"path","required":true,"ty":"null"},"index":0,"seed":0},"output":[]},

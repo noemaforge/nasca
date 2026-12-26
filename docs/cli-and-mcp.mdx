@@ -3742,6 +3742,104 @@ These flags are set by whoever launches the server (usually the MCP client
 configuration a human controls), so tool arguments from the calling agent
 cannot widen them.
 
+### `nasca serve [--bundle DIR] [--base-url URL] [--tool-threshold N] [--allow-mutations] [--allow-remote] [--confirm-remote]`
+
+Let an agent call your API over MCP (stdio), by its contract. A tool call is a real
+request to a real service, so read what is allowed first.
+
+**What an agent can do is decided by whoever starts the server.** No argument of a
+tool widens it.
+
+- **`GET` only.** Other operations have no tool, and `nasca_api` lists them as
+  withheld. `--allow-mutations` offers them too. That a `GET` changes nothing is a
+  convention that Nasca cannot check.
+- **This machine only.** Another host is refused at the start unless both
+  `--allow-remote` and `--confirm-remote` are given. It is the same fence as that of
+  [`nasca probe`](./probing.mdx#localhost-safety-lock), and it is asked again before
+  every request. The server URL in the contract is never used, only `--base-url`.
+- **Only what the contract declares.** An unknown argument is refused. A path argument
+  is one encoded segment. One that is empty, `.` or `..`, or that has a slash or a
+  backslash in it, also an encoded one, is refused, because many servers decode the path
+  before they look for the route. So an id with a slash cannot be sent. The agent cannot
+  set `Host`, `Content-Type`, `Accept`, `Authorization`, `Cookie` and the headers for the
+  framing of a request, nor those by which common proxies pass on the path, the host,
+  the client and the user (such as `X-Forwarded-*`, `X-Real-IP`, `X-Original-URL`,
+  `X-Remote-User`; the list cannot be complete), nor a parameter that is an API
+  key in any security scheme of the contract. Without `--allow-mutations` it cannot set
+  `X-HTTP-Method-Override` and the like either. Such parameters are named in the tool.
+  A header that only your API gives a special meaning is not known to Nasca.
+  Redirects are reported, not followed.
+- **The credential stays with the server.** `NASCA_PROBE_TOKEN` is sent only to
+  operations whose contract asks for a credential, in the form of its security scheme:
+  bearer, OAuth 2, OpenID Connect, basic, digest, or an API key in a header. Without a
+  token such a call is refused with `missing_credential`. Nasca does not show the token
+  to the agent, but an API that repeats request headers in its answers would.
+- **Prose is left out.** Summaries and descriptions of the contract are not shown,
+  because an agent could take them for instructions. Path and field names, patterns,
+  the values of `enum`, `const` and `default`, and captured examples are shown, and so
+  are the answers of the API.
+
+```bash
+nasca serve                                        # the workspace in ., at http://127.0.0.1:8080
+nasca serve --bundle ./contract --base-url http://127.0.0.1:3000
+```
+
+The contract comes from the workspace, whose stored citations are verified again as in
+`nasca export`, or with `--bundle` from a directory written by
+[`nasca export`](#nasca-export---spec-path---evidence-path---out-dir---sign-key-path).
+A bundle needs no repository. Its files must be those that its manifest lists. A
+signed bundle must also be accepted by the trusted keys (`--trusted-keys`, or
+`nasca-keys.toml` in the repository when it exists), as in `nasca verify --bundle`.
+When there are keys, a bundle without a signature is refused. Without keys, one is
+served, and `nasca_api` shows `signed_by: null`. The contract is read once, at the
+start.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--bundle DIR` | the workspace | Serve a contract bundle. |
+| `--trusted-keys PATH` | `nasca-keys.toml`, if it exists | Keys that the bundle must be signed by. Needs `--bundle`. |
+| `--base-url URL` | `http://127.0.0.1:8080` | Origin of the API. |
+| `--allow-mutations` | off | Offer operations that are not `GET`. |
+| `--allow-remote`, `--confirm-remote` | off | Permit another machine. Both are needed. |
+| `--tool-threshold N` | `40` | Most operations that get a tool each. |
+| `--timeout-secs N` | `10` | Limit for each request. |
+
+**Tools.** `nasca_api` is always there and sends no request. Without arguments it lists
+the operations (`text` filters, `offset` and `limit` page), each with its source and its
+tool, or the reason why it is withheld. With `operation` it shows the arguments, the
+responses with their schemas and examples, and the source of one.
+
+When at most `--tool-threshold` operations are offered, each has a tool of its own,
+named by its `operationId`, or by its method and path when it has none that is usable.
+When more are offered, there is one tool, `call_api`, that takes the `operation` too.
+Withheld operations do not count. The description of `nasca_api` and of `call_api` says
+which form is active, and with which threshold.
+
+The arguments are the same in both forms: an object for each of `path`, `query`,
+`header` and `cookie`, and `body`.
+
+```json
+{"name": "getNode", "arguments": {"path": {"id": "3f0e6b0a-0000-4000-8000-000000000001"}}}
+```
+
+A schema that a tool shows allows all that the contract allows, and sometimes more: it
+leaves out what is not valid JSON Schema, patterns that a JavaScript client might not be
+able to read, `not`, `if`, `contains`, `unevaluatedProperties` and
+`unevaluatedItems`, and it has `anyOf` for `oneOf`. Nasca does not check the values against them;
+the API does. `null` for an
+optional argument or body means that it is not sent.
+
+The result has `operation`, `status`, `content_type` and `body`, and the `location` of a
+redirect. A status of 400 or more is marked as an error. A body that is not text is left
+out with a `note`. Integers beyond 64 bits lose digits. A call that was refused, that
+failed, or whose answer has more than 1 MiB has `{"error": {"code", "message"}}`. A tool
+that does not exist is an error of the protocol.
+
+Not supported: WebSocket and event-stream routes and static fallbacks (withheld), file
+uploads and other bodies that are not JSON, form fields or text, parameters that
+take objects or have an unusual `style`, a path that has an encoded slash next to
+a parameter, and API keys in a query or a cookie.
+
 ### `nasca completions <SHELL>`
 
 Print a shell completion script to stdout, generated from the same clap

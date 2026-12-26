@@ -284,10 +284,6 @@ def reconcileNegative (place : Place) (expected : List Nat) (status : Nat)
     evidence := s.evidence
     citation := s.citation }
 
-/-- Whether a negative step may be sent: anything but a GET needs the plan's
-opt-in. -/
-def negativeAllowed (isGet optIn : Bool) : Bool := isGet || optIn
-
 /-- A pass proves that input is refused, not that an element is as drafted. -/
 theorem negative_confirm_never_upgrades (place : Place) (expected : List Nat)
     (status : Nat) (s : ProbeState) :
@@ -351,11 +347,6 @@ theorem negative_requeue_iff (place : Place) (expected : List Nat)
         (reconcileNegative place expected status s).verdict ≠ .blocked := by
   simp only [reconcileNegative]
   cases negativeVerdict place expected status <;> simp [negativeFails]
-
-/-- Without the opt-in, only a GET is sent. -/
-theorem mutation_needs_opt_in (isGet : Bool)
-    (h : negativeAllowed isGet false = true) : isGet = true := by
-  simpa [negativeAllowed] using h
 
 /-! ## Invalid values -/
 
