@@ -156,6 +156,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Probe.onlyOne_iff
 #print axioms Nasca.Probe.selected_route_is_the_only_one
 #print axioms Nasca.Probe.named_route_decides
+#print axioms Nasca.Probe.unnamed_route_is_ordinary
 #print axioms Nasca.Probe.word_unreadable
 #print axioms Nasca.Probe.wrongValues_wrong
 #print axioms Nasca.Probe.length_le_longest
@@ -452,6 +453,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Bundle.own_parameter_wins
 #print axioms Nasca.Bundle.member_isSome_iff
 #print axioms Nasca.Bundle.first_layer_wins
+#print axioms Nasca.Bundle.next_layer_decides
 #print axioms Nasca.Bundle.effectiveSecurity_eq_none_iff
 #print axioms Nasca.Bundle.filter_length_one_unique
 #print axioms Nasca.Bundle.operationKey_injective

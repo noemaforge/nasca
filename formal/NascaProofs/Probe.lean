@@ -42,7 +42,9 @@ Not modelled, so not guaranteed here: HTTP execution, variable capture, JSON
 parsing, `$ref` traversal across shared schemas, response sanitization, the
 contents of the emitted requeue task, and non-JSON routes verified on status
 and `Content-Type` only. Those belong to `src/io/probe_runner.rs` and the
-store; Lean proves only the finite verdict/evidence/requeue decision.
+store; Lean proves only the finite verdict/evidence/requeue decision. For the
+route of a step (`selectRoute`), which stored routes have the step's method and
+path is an argument: comparing the two spellings of a path is not modelled.
 
 ## Negative steps (issue #149)
 
@@ -362,9 +364,14 @@ def onlyOne (fits : List Bool) : Option Nat :=
   | [i] => some i
   | _ => none
 
-/-- The route that a step calls. `calls` says which routes fit the path that is sent. A
-negative step also names its operation as the contract does (`named`), and that decides
-when it names any route. -/
+/-- The stored route that a step confirms. `calls` has the routes of the step's method
+whose path, without constraints, is the step's operation path once every placeholder is
+`{}`; literal text must be equal, so `/users/{{id}}` is not `/users/me`. A negative step
+also names its operation as the contract spells it, parameter names included: `named` has
+the routes of its method with that spelling, and it decides when it has any.
+
+How Rust computes both lists is not modelled. The path of a negative step here is that of
+the operation it names, not the one that is sent with the invalid value in it. -/
 def selectRoute (named : Option (List Bool)) (calls : List Bool) : Option Nat :=
   match named with
   | none => onlyOne calls
@@ -402,18 +409,29 @@ theorem onlyOne_iff (fits : List Bool) (i : Nat) :
       have hb := all b (by simp)
       simp [ha, hb] at nodup
 
-/-- An ordinary step confirms a route only when it can have called no other. -/
-theorem selected_route_is_the_only_one (calls : List Bool) (i j : Nat)
-    (h : selectRoute none calls = some i) (hj : calls[j]? = some true) : j = i :=
-  ((onlyOne_iff calls i).mp h).2 j hj
+/-- An ordinary step confirms a route only when no other one has the same template. -/
+theorem selected_route_is_the_only_one (calls : List Bool) (i : Nat) :
+    selectRoute none calls = some i ↔
+      calls[i]? = some true ∧ ∀ j, calls[j]? = some true → j = i :=
+  onlyOne_iff calls i
 
-/-- A negative step never falls back to another route than those it names. -/
-theorem named_route_decides (named calls : List Bool) (i k : Nat)
-    (h : selectRoute (some named) calls = some i) (hk : named[k]? = some true) :
-    named[i]? = some true := by
+/-- When a negative step names any stored route, it confirms the only one that it names,
+whatever else its path fits. -/
+theorem named_route_decides (named calls : List Bool) (k i : Nat)
+    (hk : named[k]? = some true) :
+    selectRoute (some named) calls = some i ↔
+      named[i]? = some true ∧ ∀ j, named[j]? = some true → j = i := by
   have hne : places named ≠ [] := List.ne_nil_of_mem ((mem_places named k).mpr hk)
-  simp only [selectRoute, hne, ite_false] at h
-  exact ((onlyOne_iff named i).mp h).1
+  simp only [selectRoute, hne, ite_false]
+  exact onlyOne_iff named i
+
+/-- When it names none, it is treated as an ordinary step. -/
+theorem unnamed_route_is_ordinary (named calls : List Bool)
+    (h : ∀ k : Nat, named[k]? ≠ some true) :
+    selectRoute (some named) calls = selectRoute none calls := by
+  have hnil : places named = [] :=
+    List.eq_nil_iff_forall_not_mem.mpr fun k hk => h k ((mem_places named k).mp hk)
+  simp [selectRoute, hnil]
 
 /-! ## Invalid values -/
 

@@ -76,7 +76,8 @@ def effectiveParameters (operation path : List Parameter) : List Parameter :=
 
 /-- What a path item says under `key`, such as `get` or `parameters`. Its layers are the
 item itself and then what its `$ref` leads to, one after the other: OpenAPI 3.1 lets an
-item have members beside its `$ref`. The first layer that has the key decides. -/
+item have members beside its `$ref`. The first layer that has the key decides, and the
+whole value is taken: `parameters` beside a `$ref` replace those behind it. -/
 def member (layers : List (List Parameter)) (key : Nat) : Option Nat :=
   layers.findSome? fun layer => (layer.find? (·.key == key)).map (·.value)
 
@@ -235,6 +236,14 @@ theorem first_layer_wins (layer : List Parameter) (rest : List (List Parameter))
   cases hfind : layer.find? (·.key == key) with
   | none => exact absurd (List.find?_eq_none.mp hfind found hmem) (by simp [hkey])
   | some first => simp [member, hfind]
+
+/-- What a layer does not have is decided by the next one that does. -/
+theorem next_layer_decides (layer : List Parameter) (rest : List (List Parameter))
+    (key : Nat) (h : ∀ found ∈ layer, found.key ≠ key) :
+    member (layer :: rest) key = member rest key := by
+  have hfind : layer.find? (·.key == key) = none :=
+    List.find?_eq_none.mpr fun found hmem => by simpa using h found hmem
+  simp [member, hfind]
 
 /-- `null` means that neither the operation nor the document states security. -/
 theorem effectiveSecurity_eq_none_iff (operation document : Option Nat) :

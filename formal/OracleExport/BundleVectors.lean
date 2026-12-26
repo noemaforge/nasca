@@ -4,8 +4,9 @@
 Every pairing of the element lists and the entry lists below: complete and
 incomplete evidence, optional elements, uncited entries, orphaned evidence,
 duplicate pointers, and elements of two operations and of none. Also every
-pairing of parameter lists, path items of up to three layers, security values, and operation names whose
-ids are missing, unique, shared, or equal to a route.
+pairing of parameter lists and of security values, path items of up to three
+layers, and operation names whose ids are missing, unique, shared, or equal to
+a route.
 -/
 import NascaProofs.Bundle
 import OracleExport.Gen
