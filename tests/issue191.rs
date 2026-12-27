@@ -4,7 +4,7 @@
 use std::fs;
 use std::process::{Command, Output};
 
-const APP: &str = r#"fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+const APP: &str = r#"fn routes(mut b: MyRouter) fails { RouteConflict } {
     b.add(.Get, "/", 0)?
     b.add(.Get, "/hello/{name}", 1)?
     client.send(.Get, "/hello/{name}")?

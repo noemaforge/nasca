@@ -393,7 +393,7 @@ func events(w http.ResponseWriter, r *http.Request) {
 }
 "#;
 
-const BLOOD: &str = r#"fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+const BLOOD: &str = r#"fn routes(mut b: MyRouter) fails { RouteConflict } {
     b.add(.Get, "/events", 1)?
 }
 
@@ -568,7 +568,7 @@ fn a_header_that_the_port_does_not_read_is_dropped() {
 
 /// Two arguments follow a raw string that ends in a backslash, and a raw string
 /// spans lines.
-const BLOOD_RAW: &str = r##"fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+const BLOOD_RAW: &str = r##"fn routes(mut b: MyRouter) fails { RouteConflict } {
     b.add(.Get, "/events", 1)?
 }
 
@@ -623,7 +623,7 @@ fn text_in_or_after_a_raw_string_is_not_a_header() {
 /// A handler with `line` in it.
 fn handler(line: &str) -> String {
     format!(
-        "fn routes(mut b: http.RouterBuilder) fails {{ http.RouteConflict }} {{\n    \
+        "fn routes(mut b: MyRouter) fails {{ RouteConflict }} {{\n    \
          b.add(.Get, \"/events\", 1)?\n}}\n\n\
          fn events(mut req: http.Request) -> http.Response {{\n    \
          {line}\n    http.Response.text(200, \"ok\")\n}}\n"

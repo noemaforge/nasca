@@ -378,8 +378,41 @@ mod tests {
             Some("argument") => Shape::Argument,
             Some("stem") => Shape::Stem,
             Some("record") => Shape::Record,
-            _ => Shape::Labelled(expect_u64(&value["labelled"], "ParamKey shape")),
+            _ => {
+                if let Some(labelled_with) = value.get("labelledWith") {
+                    Shape::LabelledWith(
+                        expect_u64(&labelled_with["label"], "ParamKey labelledWith.label"),
+                        expect_u64(
+                            &labelled_with["companion"],
+                            "ParamKey labelledWith.companion",
+                        ),
+                    )
+                } else {
+                    Shape::Labelled(expect_u64(&value["labelled"], "ParamKey shape"))
+                }
+            }
         }
+    }
+
+    fn parse_key_binding_rhs(value: &Value) -> param_key::BindingRhs {
+        let context = "ParamKey binding rhs";
+        let object = expect_object(value, context);
+        if let Some(val) = object.get("lit") {
+            param_key::BindingRhs::Lit(expect_u64(val, context))
+        } else {
+            param_key::BindingRhs::Alias(expect_u64(get(object, "alias", context), context))
+        }
+    }
+
+    fn parse_key_bindings(value: &Value) -> param_key::Bindings {
+        parse_vec(value, "ParamKey bindings", |entry| {
+            let context = "ParamKey binding";
+            let object = expect_object(entry, context);
+            (
+                expect_u64(get(object, "key", context), context),
+                parse_key_binding_rhs(get(object, "rhs", context)),
+            )
+        })
     }
 
     fn parse_key_form(value: &Value) -> param_key::Form {
@@ -3987,6 +4020,39 @@ mod tests {
                     Value::clone,
                 ),
 
+                ("ParamKey", "resolve") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "resolve input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_key_bindings(get(object, "bindings", context)),
+                            expect_u64(get(object, "ident", context), context),
+                        )
+                    },
+                    |(bindings, ident)| param_key::resolve(&bindings, ident),
+                    |value| parse_nullable_u64(value, "resolve output"),
+                    |value| json!(value),
+                ),
+                ("ParamKey", "read_key_with") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "readKeyWith input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_key_bindings(get(object, "bindings", context)),
+                            parse_key_shape(get(object, "shape", context)),
+                            parse_vec(get(object, "rest", context), context, parse_key_token),
+                        )
+                    },
+                    |(bindings, shape, rest)| param_key::read_key_with(&bindings, shape, &rest),
+                    |value| parse_nullable_u64(value, "readKeyWith output"),
+                    |value| json!(value),
+                ),
                 ("ParamKey", "key_anchors") => replay(
                     model,
                     rust_name,
@@ -4004,6 +4070,38 @@ mod tests {
                         [0, 1, 2]
                             .map(|location| {
                                 param_key::key_anchors(key_forms(), location, name, other, &tokens)
+                            })
+                            .into_iter()
+                            .collect::<Value>()
+                    },
+                    Value::clone,
+                    Value::clone,
+                ),
+                ("ParamKey", "key_anchors_with") => replay(
+                    model,
+                    rust_name,
+                    cases,
+                    |value| {
+                        let context = "keyAnchorsWith input";
+                        let object = expect_object(value, context);
+                        (
+                            parse_key_bindings(get(object, "bindings", context)),
+                            expect_u64(get(object, "name", context), context),
+                            expect_bool(get(object, "other", context), context),
+                            parse_vec(get(object, "tokens", context), context, parse_key_token),
+                        )
+                    },
+                    |(bindings, name, other, tokens)| {
+                        [0, 1, 2, 3]
+                            .map(|location| {
+                                param_key::key_anchors_with(
+                                    &bindings,
+                                    key_forms(),
+                                    location,
+                                    name,
+                                    other,
+                                    &tokens,
+                                )
                             })
                             .into_iter()
                             .collect::<Value>()
@@ -4883,7 +4981,7 @@ mod tests {
     #[test]
     fn replays_param_key_oracle_vectors() {
         let (functions, cases) = replay_model("ParamKey", PARAM_KEY_JSON);
-        assert_eq!((functions, cases), (4, 14921));
+        assert_eq!((functions, cases), (7, 16065));
     }
 
     #[test]
@@ -4969,7 +5067,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_files_contain_all_130_function_entries_and_79649_cases() {
+    fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
         let models = [
             ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
             ("Citation", CITATION_JSON, 4, 136),
@@ -4985,7 +5083,7 @@ mod tests {
             ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
             ("Bundle", BUNDLE_JSON, 8, 1755),
             ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
-            ("ParamKey", PARAM_KEY_JSON, 4, 14921),
+            ("ParamKey", PARAM_KEY_JSON, 7, 16065),
             ("Lock", LOCK_JSON, 4, 748),
             ("BundleTrust", BUNDLE_TRUST_JSON, 4, 4299),
             ("Context", CONTEXT_JSON, 6, 4132),
@@ -5007,7 +5105,7 @@ mod tests {
             total_functions += functions;
             total_cases += cases;
         }
-        assert_eq!(total_functions, 130);
-        assert_eq!(total_cases, 79649);
+        assert_eq!(total_functions, 133);
+        assert_eq!(total_cases, 80793);
     }
 }

@@ -33,7 +33,16 @@ def shapeJson : Shape → Json
   | .argument => toJson "argument"
   | .stem => toJson "stem"
   | .labelled label => Json.mkObj [("labelled", toJson label)]
+  | .labelledWith label companion =>
+    Json.mkObj [("labelledWith", Json.mkObj [("label", toJson label), ("companion", toJson companion)])]
   | .record => toJson "record"
+
+def bindingRhsJson : BindingRhs → Json
+  | .lit val => Json.mkObj [("lit", toJson val)]
+  | .alias target => Json.mkObj [("alias", toJson target)]
+
+def bindingJson (entry : Nat × BindingRhs) : Json :=
+  Json.mkObj [("key", toJson entry.1), ("rhs", bindingRhsJson entry.2)]
 
 def formJson (form : Form) : Json :=
   Json.mkObj [("opening", arr (form.opening.map patternJson)), ("shape", shapeJson form.shape),
@@ -42,9 +51,11 @@ def formJson (form : Form) : Json :=
 def accessJson (access : Access) : Json :=
   Json.mkObj [("key", toJson access.key), ("bound", toJson access.bound)]
 
-/-! Texts: 1 is `max`, 2 is `limit`, 3 is `max=`, 4 is a constant, 5 is another
-word, 10 and up are the words of the forms. Locations: 0 is the query, 1 the
-path, 2 a header. -/
+/-! Texts: 1 is `max`, 2 is `limit`, 3 is `max=`, 4 is a constant (e.g.
+`DEFAULT_PASSCODE_HEADER`), 5 is another word, 6-9 are additional constant /
+field identifiers, 10 and up are the words of the forms (16 is `name`/`alias`,
+22 is `value`, 23 is `Header`). Locations: 0 is the query, 1 the path, 2 a
+request/API-key header, 3 a response header (`HeaderUse::Set`). -/
 
 def w (text : Nat) : Token := .word text
 def max : Token := .literal 1 none
@@ -71,8 +82,10 @@ def forms : List Form := [
   ⟨[.token .symbol, .token (w 17), .token lp], .labelled 18, 0, true⟩,
   -- URLParam(r, "max")
   ⟨[.token (w 19), .token lp, .anyWord, .token .comma], .argument, 1, false⟩,
-  -- Header.Get("max")
-  ⟨[.token (w 20), .token .scope, .token (w 12), .token lp], .argument, 2, false⟩
+  -- Header.Get("max") (request/API-key header, location 2)
+  ⟨[.token (w 20), .token .scope, .token (w 12), .token lp], .argument, 2, false⟩,
+  -- Blood Header { name: "max", value: ... } (response header, location 3)
+  ⟨[.token (w 23), .token lc], .labelledWith 16 22, 3, false⟩
 ]
 
 /-- `let limit =`. -/
@@ -180,16 +193,154 @@ def runs : List (List Token) :=
     [a, b] :: (more.map fun c => [a, b, c]) ++
       [[a, b, max, r], [a, b, w 16, .binder [16], max, .comma]]
 
+/-- Positive and negative runs for `Shape.labelledWith 16 22` (issue #210):
+Blood `Header { name: ..., value: ... }` literals. -/
+def labelledWithRuns : List (List Token) := [
+  -- Both field orders with literal values.
+  named 16 ++ [max, .comma] ++ named 22 ++ [limit, r],
+  named 22 ++ [limit, .comma] ++ named 16 ++ [max, r],
+  -- Compound balanced expression for value (e.g. call with comma), both orders.
+  named 16 ++ [max, .comma] ++ named 22 ++ [w 5, lp, w 5, .comma, w 5, r, r],
+  named 22 ++ [w 5, lp, w 5, .comma, w 5, r, .comma] ++ named 16 ++ [max, r],
+  -- Shadowed key label inside a nested call in value; outer key still wins.
+  named 22 ++ [w 5, lp] ++ named 16 ++ [limit, r, .comma] ++ named 16 ++ [max, r],
+  -- Extra fields and trailing commas.
+  named 5 ++ [w 5, .comma] ++ named 22 ++ [limit, .comma] ++ named 16 ++ [max, .comma, r],
+  named 16 ++ [max, .comma] ++ named 22 ++ [limit, .comma, r],
+  -- Missing companion value.
+  named 16 ++ [max, r],
+  -- Empty companion value (closer, comma, stop, stray binder, truncated).
+  named 16 ++ [max, .comma] ++ named 22 ++ [r],
+  named 16 ++ [max, .comma] ++ named 22 ++ [.comma, r],
+  named 16 ++ [max, .comma] ++ named 22 ++ [.stop, r],
+  named 16 ++ [max, .comma] ++ named 22 ++ [.binder [5], r],
+  named 16 ++ [max, .comma] ++ named 22,
+  named 22 ++ [.comma] ++ named 16 ++ [max, r],
+  -- Non-literal key (single identifier and scoped chain).
+  named 16 ++ [w 4, .comma] ++ named 22 ++ [limit, r],
+  named 16 ++ [w 5, .scope, w 6, .comma] ++ named 22 ++ [limit, r],
+  named 22 ++ [limit, .comma] ++ named 16 ++ [w 5, .scope, w 6, r],
+  -- Compound expression for key.
+  named 16 ++ [max, .symbol, w 5, .comma] ++ named 22 ++ [limit, r],
+  -- Statement stop instead of comma between fields.
+  named 16 ++ [max, .stop] ++ named 22 ++ [limit, r],
+  -- Nested/shadowed labels outside depth 0.
+  named 5 ++ [lc] ++ named 16 ++ [max, .comma] ++ named 22 ++ [limit, r, r],
+  named 16 ++ [max, .comma] ++ named 5 ++ [lc] ++ named 22 ++ [limit, r, r],
+  named 5 ++ [lc] ++ named 16 ++ [max, r, .comma] ++ named 22 ++ [limit, r],
+  -- Companion or key outside the closing brace.
+  named 16 ++ [max, r, lc] ++ named 22 ++ [limit, r],
+  named 22 ++ [limit, r, lc] ++ named 16 ++ [max, r]
+]
+
+/-- Constant and default-field binding tables for issue #211. -/
+def bindingTables : List Bindings := [
+  [],
+  [(4, .lit 1)],
+  [(6, .alias 4), (4, .lit 1)],
+  [(7, .alias 6), (6, .alias 4), (4, .lit 1)],
+  [(4, .lit 1), (4, .lit 1)],
+  [(6, .alias 4), (6, .alias 4), (4, .lit 1), (4, .lit 1)],
+  [(4, .lit 1), (4, .lit 2)],
+  [(4, .lit 1), (4, .alias 6), (6, .lit 1)],
+  [(6, .alias 4), (6, .alias 7), (4, .lit 1), (7, .lit 2)],
+  [(6, .alias 4), (4, .lit 1), (4, .lit 2)],
+  [(4, .alias 4)],
+  [(4, .alias 6), (6, .alias 4)],
+  [(4, .alias 6), (6, .alias 7), (7, .alias 4)],
+  [(8, .alias 4), (4, .alias 6), (6, .alias 4)],
+  [(6, .alias 9)],
+  [(4, .lit 1), (6, .alias 4), (7, .alias 8), (8, .alias 7), (9, .lit 1), (9, .lit 2)]
+]
+
+/-- Key-slot runs for `readKeyWith` covering literals, single identifiers,
+scoped member chains, calls/expressions (rejected), and `labelledWith`. -/
+def bindingRuns : List (List Token) := [
+  [max, r],
+  [w 4, r],
+  [w 6, .comma, w 5, r],
+  [w 5, .scope, w 6, r],
+  [w 5, .scope, w 5, .scope, w 4, r],
+  [w 5, .scope, w 6, lp, r, r],
+  [w 5, .scope, w 6, .symbol, w 5, r],
+  [w 5, .scope, r],
+  [.scope, w 4, r],
+  [lb, max, r],
+  [lb, w 4, r],
+  [lb, w 5, .scope, w 6, r],
+  [lb, w 5, .scope, w 5, .scope, w 4, r],
+  [lb, w 5, .scope, w 6, lp, r, r],
+  [lb, w 5, .scope, w 6, .comma, w 5, r],
+  named 16 ++ [w 4, r],
+  named 16 ++ [w 5, .scope, w 6, r],
+  named 16 ++ [w 5, .scope, w 6, lp, r, r]
+] ++ labelledWithRuns
+
+/-- Representative spans for `keyAnchorsWith` (issues #210 and #211). -/
+def headerSpans : List (List Token) := [
+  -- Blood Header { name: "max", value: "limit" } (location 3 only).
+  [w 23, lc] ++ named 16 ++ [max, .comma] ++ named 22 ++ [limit, r],
+  -- Reversed order: Header { value: "limit", name: "max" }.
+  [w 23, lc] ++ named 22 ++ [limit, .comma] ++ named 16 ++ [max, r],
+  -- Missing companion: Header { name: "max" }.
+  [w 23, lc] ++ named 16 ++ [max, r],
+  -- Empty companion: Header { name: "max", value: }.
+  [w 23, lc] ++ named 16 ++ [max, .comma] ++ named 22 ++ [r],
+  -- Bound constant in Header { name: KEY, value: "limit" }.
+  [w 23, lc] ++ named 16 ++ [w 4, .comma] ++ named 22 ++ [limit, r],
+  -- Nested Header fields outside depth 0.
+  [w 23, lc] ++ named 5 ++ [lc] ++ named 16 ++ [max, .comma] ++ named 22 ++ [limit, r, r],
+  -- Header.Get(DEFAULT_PASSCODE_HEADER) (location 2 only).
+  [w 20, .scope, w 12, lp, w 4, r],
+  -- Header.Get(g.passcodeHeader) (2-part scoped chain, location 2).
+  [w 20, .scope, w 12, lp, w 5, .scope, w 6, r],
+  -- Header.Get(keel.gate.DEFAULT_PASSCODE_HEADER) (3-part scoped chain, location 2).
+  [w 20, .scope, w 12, lp, w 5, .scope, w 5, .scope, w 4, r],
+  -- Header.Get(g.passcodeHeader()) (method call, rejected).
+  [w 20, .scope, w 12, lp, w 5, .scope, w 6, lp, r, r],
+  -- Header.Get(g.passcodeHeader + x) (compound expression, rejected).
+  [w 20, .scope, w 12, lp, w 5, .scope, w 6, .symbol, w 5, r],
+  -- Header.Get(unbound) (unbound identifier whose id is 1, still rejected).
+  [w 20, .scope, w 12, lp, w 1, r],
+  -- args[g.passcodeHeader] (record bracket index with scoped const, location 0).
+  [w 13, lb, w 5, .scope, w 6, r]
+]
+
 def vectors : Vectors := {
   model := "ParamKey"
   leanFile := "ParamKey"
-  notes := ["Texts, openers and locations are ids; openers 0, 1 and 2 are `(`, `[` and `{`. A literal's `stem` is the id of its text without a final `=`, or null. The `anchors` and `keyAnchors` cases use the form table given under `forms` in the `accesses` cases."]
+  notes := [
+    "Texts, openers and locations are ids; openers 0, 1 and 2 are `(`, `[` and `{`. A literal's `stem` is the id of its text without a final `=`, or null. The `anchors`, `keyAnchors`, and `keyAnchorsWith` cases use the form table given under `forms` in the `accesses` cases.",
+    "Shapes include `{\"labelledWith\": {\"label\": n, \"companion\": m}}` (issue #210). Bindings are arrays of `{\"key\": n, \"rhs\": {\"lit\": v} | {\"alias\": target}}` (issue #211)."
+  ]
   fns := [
     { lean := "readKey", rust := "read_key",
-      cases := [Shape.argument, .stem, .labelled 16, .record].flatMap fun shape =>
-        runs.map fun run =>
-          case (Json.mkObj [("shape", shapeJson shape), ("rest", arr (run.map tokenJson))])
-            (toJson (readKey shape run)) },
+      cases := ([Shape.argument, .stem, .labelled 16, .record].flatMap fun shape =>
+          runs.map fun run =>
+            case (Json.mkObj [("shape", shapeJson shape), ("rest", arr (run.map tokenJson))])
+              (toJson (readKey shape run))) ++
+        ([Shape.labelledWith 16 22, Shape.labelledWith 16 16].flatMap fun shape =>
+          labelledWithRuns.map fun run =>
+            case (Json.mkObj [("shape", shapeJson shape), ("rest", arr (run.map tokenJson))])
+              (toJson (readKey shape run))) },
+    { lean := "resolve", rust := "resolve",
+      cases := bindingTables.flatMap fun bindings =>
+        [1, 2, 4, 6, 7, 8, 9].map fun ident =>
+          case (Json.mkObj [
+              ("bindings", arr (bindings.map bindingJson)),
+              ("ident", toJson ident)
+            ])
+            (toJson (resolve bindings ident)) },
+    { lean := "readKeyWith", rust := "read_key_with",
+      cases := [bindingTables[0]!, bindingTables[2]!, bindingTables[6]!, bindingTables[11]!].flatMap fun bindings =>
+        [Shape.argument, .labelled 16, .labelledWith 16 22, .record].flatMap fun shape =>
+          bindingRuns.map fun run =>
+            case (Json.mkObj [
+                ("bindings", arr (bindings.map bindingJson)),
+                ("shape", shapeJson shape),
+                ("rest", arr (run.map tokenJson))
+              ])
+              (toJson (readKeyWith bindings shape run)) },
     { lean := "accesses", rust := "accesses",
       cases := [0, 1, 2].flatMap fun location => pieces.map fun span =>
         case (Json.mkObj [("forms", arr (forms.map formJson)), ("location", toJson location),
@@ -205,7 +356,18 @@ def vectors : Vectors := {
     { lean := "keyAnchors", rust := "key_anchors",
       cases := pieces.flatMap fun span => [1, 2].flatMap fun name => [false, true].map fun other =>
         case (Json.mkObj [("name", toJson name), ("other", toJson other), ("tokens", arr (span.map tokenJson))])
-          (toJson ([0, 1, 2].map fun location => keyAnchors forms location name other span)) }
+          (toJson ([0, 1, 2].map fun location => keyAnchors forms location name other span)) },
+    { lean := "keyAnchorsWith", rust := "key_anchors_with",
+      cases := [bindingTables[0]!, bindingTables[2]!, bindingTables[6]!, bindingTables[9]!, bindingTables[11]!, bindingTables[13]!].flatMap fun bindings =>
+        headerSpans.flatMap fun span => [1, 2].flatMap fun name => [false, true].map fun other =>
+          case (Json.mkObj [
+              ("bindings", arr (bindings.map bindingJson)),
+              ("name", toJson name),
+              ("other", toJson other),
+              ("tokens", arr (span.map tokenJson))
+            ])
+            (toJson ([0, 1, 2, 3].map fun location =>
+              keyAnchorsWith bindings forms location name other span)) }
   ]
 }
 
@@ -233,5 +395,28 @@ example : says 2 (bind ++ [w 2, .symbol, w 21, .scope, w 12, lp, max, r]) = true
 -- `limit, err := atoi(q.Get("max"))`.
 example : says 2 ([w 2, .comma, w 5, .binder [2, 5], w 5, lp, w 21, .scope, w 12, lp, max, r, r])
     = false := by decide
+
+/-! Issues #210 and #211: Blood `Header { name: ..., value: ... }` and bound
+constant/field header names. -/
+
+-- Blood Header struct literals anchor location 3 only (never leak into location 2).
+example : ([0, 1, 2, 3].map fun loc => keyAnchorsWith [] forms loc 1 false headerSpans[0]!)
+    = [false, false, false, true] := by decide
+example : ([0, 1, 2, 3].map fun loc => keyAnchorsWith [] forms loc 1 false headerSpans[1]!)
+    = [false, false, false, true] := by decide
+-- Missing value, empty value, unbound ident, and nested fields all refuse.
+example : ([2, 3, 4, 5].map fun i => keyAnchorsWith [] forms 3 1 false headerSpans[i]!)
+    = [false, false, false, false] := by decide
+-- Bound const/field identifiers resolve cleanly in location 2 and fail closed on empty/ambiguous/cycles.
+example : keyAnchorsWith [(6, .alias 4), (4, .lit 1)] forms 2 1 false headerSpans[7]! = true := by decide
+example : keyAnchorsWith [(6, .alias 4), (4, .lit 1)] forms 2 1 false headerSpans[8]! = true := by decide
+example : keyAnchorsWith [] forms 2 1 false headerSpans[7]! = false := by decide
+example : keyAnchorsWith [(4, .lit 1), (4, .lit 2)] forms 2 1 false headerSpans[6]! = false := by decide
+example : keyAnchorsWith [(6, .alias 4), (4, .lit 1), (4, .lit 2)] forms 2 1 false headerSpans[7]! = false := by decide
+example : keyAnchorsWith [(4, .alias 6), (6, .alias 4)] forms 2 1 false headerSpans[7]! = false := by decide
+-- Method call, compound expression, and unbound identifier whose id equals the target all refuse.
+example : ([9, 10, 11].map fun i =>
+    keyAnchorsWith [(6, .alias 4), (4, .lit 1)] forms 2 1 false headerSpans[i]!)
+    = [false, false, false] := by decide
 
 end Nasca.Oracle.ParamKeyVectors
