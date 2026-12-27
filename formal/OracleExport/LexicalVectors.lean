@@ -185,7 +185,27 @@ def textSamples : List (List String) := [
   ["(setq a ?\\\" b ?\" c)", "label \""],
   ["key: a/*b", "label */", " /* label */ b"],
   ["s := 'SELECT ${a['b']}", "label \" -- it\\'s", "' + b", "label"],
-  ["s = \"a", "label ' b", "\" c \"it's\"", "label"]
+  ["s = \"a", "label ' b", "\" c \"it's\"", "label"],
+  ["a(r\"C:\\\", \"m\") // x \"", "label"],
+  ["a(r\"one", "label // ${", "two\\\", \"m\") label"],
+  ["a(r\"one", "label"],
+  ["a(r\"b", "${c\" + \"d}\" label"],
+  ["a(tr\"b\\\"", "label\" + c"],
+  ["x = \"${b(r\"\\\")}\" + r#\"label\"# } \""],
+  ["x = \"${b(r#\"\\\"#)}\" + r#\"label\"# } \""],
+  ["x = \"${b(r#\"a\"b\")}\" + r#\"label\"# } \""],
+  ["x = \"${br\"\\\"\" + r#\"label\"# } \""],
+  ["x = b\"${\" + r#\"label\"# }\""],
+  ["u = \"a", "  -r\"", "label = r\"b\" + \"c\""],
+  ["u = \"a", "  label\" + b\"c", "\\\"label ${\" + d"],
+  ["x = \"a ${b(r#\"c", "label \"} \"#)} d\" + label"],
+  ["x = r#\"\"\"# + label", "b\"\"\" + \"c\""],
+  ["x = \"$${\" + label + \"$$${b(\"}\")}\""],
+  ["x = \"\"\"", " a ${b(\"\"\"", " \"\"\" + '}' )} \"\"\"\"", "label"],
+  ["x = \"a ${ '\\'' + '\"' + { \"}\" } }", "label\" + c"],
+  ["x = \"a ${b(\"", "label \"\"\" c"],
+  ["x = r##\"a\"#", "label\"## + \"b\""],
+  ["x = tr\"a ${", "b(\"label\")", "}\" + c"]
 ]
 
 def linesJson (lines : List (List Char)) : Json :=

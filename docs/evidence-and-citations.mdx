@@ -403,11 +403,12 @@ Other languages have their own rules:
   | SQL | `'`, `"` |
   | C# | `@"`; `"""` and longer |
   | C, C++ | `R"( )"`, `R"id( )id"` |
-  | Swift, Blood | `#" "#`, `#""" """#` and more `#` |
+  | Swift | `#" "#`, `#""" """#` and more `#` |
+  | Blood | `"`, `b" "`, `r" "`, `r#" "#` and more `#`, `"""` |
   | Ruby, Perl | heredocs |
   | Lua, CMake | `[[ ]]`, `[=[ ]=]` and higher levels |
   | Zig | `\\` lines |
-  | Java, Kotlin, Scala, Swift, Dart, Groovy, Blood, Elixir, Erlang, Haskell, F#, TOML, GraphQL, Starlark and unlisted languages | `"""` |
+  | Java, Kotlin, Scala, Swift, Dart, Groovy, Elixir, Erlang, Haskell, F#, TOML, GraphQL, Starlark and unlisted languages | `"""` |
 
   Every other quoted string ends with its line. A block comment, a string that
   spans lines or a heredoc opens only when its end occurs later in the file.
@@ -418,7 +419,9 @@ Other languages have their own rules:
 
   An expression inside a string, as in `"${x ?: "y"}/*"`, belongs to the string
   in Kotlin, Scala, Swift, C# (`$"`), Dart, Groovy, V, Blood, Elixir, Ruby and
-  PHP (`{$`), when it ends on the same line.
+  PHP (`{$`), when it ends on the same line, and in Blood on any line. Blood's
+  `r"C:\"`, `b"${"` and `"$${"` hold no expression, and in `r" "` a backslash is
+  text.
 
   These rules are proved in `formal/NascaProofs/Lexical.lean`. The following
   are not recognised, and their text is read as code:
@@ -427,8 +430,8 @@ Other languages have their own rules:
     by a backslash;
   - a form that `#_` or `(comment ...)` discards, beyond the line with `#_`;
   - ordinary `"` and `'` strings that span lines in Ruby, Perl, shell, `.env`,
-    PowerShell, CMake, Crystal, Haskell, Blood and unlisted languages such as
-    Julia, YAML quoted scalars, HTML and XML attribute values, and Erlang quoted
+    PowerShell, CMake, Crystal, Haskell and unlisted languages such as Julia,
+    YAML quoted scalars, HTML and XML attribute values, and Erlang quoted
     atoms;
   - a string continued by a backslash at the end of the line, as in C, C++, CSS,
     Groovy, Lua and Starlark;
@@ -548,7 +551,8 @@ it.** `limit := r.URL.Query().Get("max")` is evidence for a query parameter
 `max`, and not for `limit`. Nasca knows the usual lookups of Rust (axum), Go
 (net/http, chi, gorilla, Gin, Echo, Fiber), JavaScript and TypeScript (Express,
 NestJS), Python (FastAPI aliases, Flask, Django), Java and Kotlin (servlets,
-Spring, Ktor), Scala (Play), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony) and Ruby (Rails):
+Spring, Ktor), Scala (Play), C# (ASP.NET), PHP (`$_GET`, Laravel, Symfony), Ruby (Rails)
+and Blood (`pkg/http`):
 
 - The key of such a lookup in the parameter's own location anchors.
 - A name that is bound to the result of such a lookup of another key does not. It
@@ -565,6 +569,21 @@ Some correct spellings are refused, because they look like a renamed value:
   whose body reads a different key.
 
 Cite the line that reads the parameter itself.
+
+In Blood these name a parameter:
+
+| Location | Spellings |
+| --- | --- |
+| Header | `req.header("X-Max")` and `request.header(...)`, `http.Request.header(req, ...)`, `http.At.header(r, ...)`, `http.request_header`, `http.api_key_header`, `http.header`, `http.header_str`, `http.header_str_opt`, `@http.headers(max: "X-Max")`, `@http.Route(header: "X-Max")` |
+| Cookie | `http.cookie_str`, `http.cookie_str_opt`, `http.Cookie.get(header, "max")`, `@http.cookies(...)`, `@http.Route(cookie: "max")` |
+| Query | `http.query_str`, `http.query_str_opt`, `http.query_u64`, `@http.query_params(...)`, `@http.Route(query: "max")`, `@http.Query(name: "max")` |
+| Path | `http.path_str`, `http.path_u64` |
+
+`req.param(0)` reads by position and names nothing, so in `let id = req.param(0)` the
+variable is the evidence, by the rules above. The `header` method on any other
+receiver is refused, because responses have it too. So are a lookup inside an
+interpolated string, `std.url.query_param` and `http.Form`, which also read a form's
+body.
 
 **A response header is also anchored by the call that sets it.** The name is the
 call's first argument, a whole string literal, compared without regard to case. A
@@ -610,6 +629,14 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
 - **Non-`200` (`201`, `204`, `400`, `401`, `404`, `422`, and so on):** must
   match the numeric literal or an adapter-declared status symbol for that
   exact code. Implicit-OK markers are never accepted for non-200 codes.
+- **Blood** has no adapter. A call that makes a response with one status, by its
+  full name, is evidence of that status: `http.ResponseHead.ok()`,
+  `http.ResponseHead.sse()`, `http.Response.ok(...)` and `http.With.ok(...)` of
+  `200`, `http.With.created(...)` of `201`, `http.Response.no_content()` of `204`,
+  and `http.Response.wrong_method(...)` and `wrong_method_json(...)` of `405`. Any
+  other `.ok()` is not, because it reads a `Result`, and neither is an `http.With`
+  when the cited lines also call `with_status`. A status that is changed by an
+  assignment (`w.status = 202`) or outside the cited lines is not seen.
 
 Adapter symbol spellings are listed in [Adapters](./adapters.mdx). A
 `default` or `NXX` response status key has no stable code anchor and is
@@ -633,8 +660,11 @@ For an `api_key` scheme, a call that reads the key's header from the request is
 evidence too. The header is the draft's `header_name`, or its `name` without one.
 In a guard called `hasPasscode`, cite the line
 `return r.Header.Get("X-Passcode") == key`. The calls are the header lookups of
-[parameters](#field-parameter-header-and-ref-identifiers), and in Blood
-`req.header("...")`. A read from another service's response, such as
+[parameters](#field-parameter-header-and-ref-identifiers). In Blood, a call that is
+given the request, such as `http.header_str(req.wire(), req.rx, "...")`, counts only
+when each argument before the key is the handler's own request or a part of it, under
+a usual name: `req`, `request`, `wire`, `head`, `rx`, `raw`, or `r` for the
+`http.At<R>` of a mounted handler. A read from another service's response, such as
 `resp.Header.Get(...)`, does not count. Neither does a read from a request that
 the code sent (`resp.request.headers[...]`), an assignment to the header or its
 deletion. In Rust, `headers.get(...)` and `parts.headers.get(...)` count, and

@@ -90,7 +90,7 @@ silence is not read as a guarantee.
 
 The tables below name the top-level guarantees and group the supporting
 lemmas; `Audit.lean` has one `#print axioms` line for every public theorem
-(665 in total), including all supporting lemmas, and
+(685 in total), including all supporting lemmas, and
 `scripts/formal/check-axiom-audit.sh` fails if any theorem is missing from the
 audit or uses an axiom outside Lean's standard set.
 
@@ -252,11 +252,14 @@ refusal.
 
 | Theorem | Rust behaviour |
 | --- | --- |
-| `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 20 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. Triple quotes and raw strings are separate constructs. |
+| `quote_never_crosses_line` / `single_line_families` | Issue #184, refused citations: in the 19 families whose strings end with their line, no quote is still open on the next line, whatever the line contains. Triple quotes and raw strings are separate constructs. |
 | `carried_string_origin` / `kept_string_ends_with_line` / `apostrophe_spans_only_in` | In every family, only a quote that the language lets span lines is carried to the next line, and a string kept as code never is. An apostrophe spans lines only in Elixir, PHP, R, SQL and V. |
+| `blood_carries_only_literals` / `carried_literal_blank` / `string_over_lines` | Every string literal of Blood may span lines, and is then blank: a last line such as `-r"` opens no other string, and an escaped quote ends none. |
+| `raw_string_ends_at_first_quote` / `raw_string_ends_in_backslash` / `raw_string_of_one_quote` / `literals_in_expressions` | A Blood `r"..."` string ends at its first quote: a backslash before it, as in `r"C:\"`, or a `${` is text. The text of `r#"""#` is one quote. A quote or a bracket in a literal inside an expression does not end the expression, on any line, and `b"${"` and `"$${"` start none. |
+| `literals_only_in_blood` / `name_before_quote_is_not_a_prefix` | No other family has these literals, and in `tr"..."` the letter is part of a name, so the string has escapes. |
 | `carried_string_blank` / `carried_string_ignores_comments` / `carried_string_ends_at_quote` | Text in a string that spans lines is blank, a comment marker in it is text, and only its own quote ends it. |
-| `multiline_opens_only_if_terminated` / `every_family_has_openers` | A comment, triple-quoted text or string that spans lines opens only when its terminator occurs later in the file; otherwise its opener is code. |
-| `file_ends_outside_comments` / `closing_families` | In every family but OCaml and F#, no file ends inside a comment, raw text or heredoc that the scanner opened, so a misread opener never hides the rest of a file. PHP text after `?>` needs no end. |
+| `multiline_opens_only_if_terminated` / `every_family_has_openers` | A comment, triple-quoted text or string that spans lines opens only when its terminator occurs later in the file; otherwise its opener is code. For the literals of Blood, `file_ends_outside_comments` and `bloodLiteral_le` say so instead. |
+| `file_ends_outside_comments` / `closing_families` | In every family but OCaml and F#, no file ends inside a comment, raw text, Blood literal or heredoc that the scanner opened, so a misread opener never hides the rest of a file. PHP text after `?>` needs no end. |
 | `nested_quote_keeps_the_string` / `glob_is_not_a_comment` / `unclosed_opener_is_code` / `heredoc_tags` / `quote_characters_open_nothing` / `elixir_interpolation` / `sql_backslash` | Openers that are not openers: a quote in an interpolation, a glob in a makefile, a shift that looks like a heredoc, `?"`, and a SQL string that ends in a backslash. |
 | `lines_independent` / `zig_is_line_local` / `gleam_and_blood_are_not_line_local` | In a family with no construct that reaches the next line (Zig), every line is scanned on its own. Gleam and Blood are not such families: their strings span lines. |
 | `marker_blanks_rest` / `line_comment_blank` / `cut_blank` | From a line-comment marker to the end of the line everything is blank, even when the marker is inside a kept string. |
@@ -265,7 +268,7 @@ refusal.
 | `scanFrom_only_blanks` / `scanLine_length` / `scanLines_length` | Scanning invents nothing: every character is the original or a blank, in its original line and column. |
 | `apostrophe_in_comment_is_harmless` / `commented_field_is_blank` / `commented_block_is_blank` / `glob_in_string_is_not_a_comment` / `lookalikes_are_code` / `text_in_carried_string_is_blank` / `stray_quote_is_harmless` | The reported cases: each comment form is blank, and a route glob (`"/api/*"`), `x=begin`, a PHP attribute and F# `(*)` open no comment. |
 | `family_extensions_unique` / `family_names_unique` / `name_decides_first` / `unknown_file_is_fallback` | Every extension and every known file name has one family, and the name decides first (`CMakeLists.txt` is CMake). Other files use the fallback rules. |
-| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_ne_text`, `tail_ne_text`, `opensText_spec`, `verbatimBody_rules`, `stepText_state`, `stepTriple_state`, `stepBlock_state`, `step_text_origin`, `scanFrom_text_origin`, `awaits_state`, `wholeLine_inline`, `opensBlock_terminated`, `occurrences_drop_le`, `ahead_drop_le`, `opensRaw_length`, `opensBlock_length`, `verbatimBody_drop`, `tail_closable`, `strNext_closable`, `stepBlock_closable`, `stepCode_closable`, `step_closable`, `scanFrom_closable`, `strNext_inline`, `tail_inline`, `step_inline`, `scanFrom_inline`, `wholeLine_none`, `awaits_settled`, `scanLine_settled`, `endState_settled`, `startState_settled`, `strNext_local`, `step_local`, `scanFrom_local`, `tagsFrom_nil`, `carry_local`, `scanLine_local`, `step_ignores_later`, `scanFrom_ignores_later`) | State-shape lemmas used above; all are audited. |
+| Supporting lemmas (`step_char`, `scanFrom_length`, `strNext_ne_text`, `longNext_ne_text`, `tail_ne_text`, `opensText_spec`, `verbatimBody_rules`, `stepText_state`, `stepTriple_state`, `stepBlock_state`, `step_text_origin`, `scanFrom_text_origin`, `step_long_origin`, `carried_literal_origin`, `awaits_state`, `wholeLine_inline`, `opensBlock_terminated`, `occurrences_drop_le`, `ahead_drop_le`, `opensRaw_length`, `opensBlock_length`, `verbatimBody_drop`, `tail_closable`, `strNext_closable`, `lengthBefore_le`, `stringClose_le`, `piecesClose_le`, `prefixedClose_le`, `bloodLiteral_le`, `opensBlood_le`, `longNext_closable`, `stepBlock_closable`, `stepCode_closable`, `step_closable`, `scanFrom_closable`, `strNext_inline`, `longNext_inline`, `tail_inline`, `step_inline`, `scanFrom_inline`, `wholeLine_none`, `awaits_settled`, `scanLine_settled`, `endState_settled`, `startState_settled`, `strNext_local`, `step_local`, `scanFrom_local`, `tagsFrom_nil`, `carry_local`, `scanLine_local`, `step_ignores_later`, `scanFrom_ignores_later`) | State-shape lemmas used above; all are audited. |
 
 ### `RouteAnchor.lean` (`src/core/route_anchor.rs`)
 

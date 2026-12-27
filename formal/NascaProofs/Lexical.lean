@@ -80,7 +80,8 @@ inductive RawStyle
   | pipe
   /-- `R"id(...)id"`, `r"..."` in R: C++, R. -/
   | paren
-  /-- `#"..."#`, `#"""..."""#`: Swift, Blood. -/
+  /-- `#"..."#`, `#"""..."""#`: Swift. In Blood a `#"` is an error, and its text is
+  no evidence; `Rules.literals` reads `r#"..."#`. -/
   | hash
   /-- Three or more quotes, closed by as many: C#. -/
   | quotes
@@ -130,6 +131,9 @@ structure Rules where
   hole : Option Hole := none
   /-- `@"..."` strings, which span lines and have no backslash escapes. -/
   verbatim : Bool := false
+  /-- Blood's string literals, which may span lines and stand inside each other.
+  `bloodLiteral` reads them. -/
+  literals : Bool := false
   /-- Whether `\` may be an ordinary character before a closing `'`: SQL. -/
   rawClose : Bool := false
   /-- V's character literals in backquotes. -/
@@ -202,8 +206,8 @@ def rulesOf : Family → Rules
     { lineMarkers := [['/', '/']], blocks := [], single := .character,
       spans := [('"', true)] }
   | .blood =>
-    { lineMarkers := [['/', '/']], blocks := [], single := .character, triple := .escaped,
-      raw := .hash, hole := some (dollarHole false) }
+    { lineMarkers := [['/', '/']], blocks := [], single := .character, raw := .hash,
+      literals := true }
   | .php =>
     { lineMarkers := [['/', '/'], ['#']], blocks := [slashBlock false, phpTemplate],
       single := .string, spans := [('"', true), ('\'', true)], exceptions := [['#', '[']],
@@ -336,6 +340,9 @@ inductive St
   | block (rule : BlockRule) (depth skip : Nat)
   /-- The tail of a closing delimiter. -/
   | closing (skip : Nat)
+  /-- In a literal of Blood that ends `left` characters from here, the ends of
+  lines included. -/
+  | long (left : Nat)
   | triple (quote : Char) (skip : Nat)
   /-- In a string that spans lines. -/
   | text (quote : Char) (escapes : Bool) (skip : Nat)
@@ -507,6 +514,111 @@ def opensString (rules : Rules) (c : Char) (rest : List Char) : Option Nat :=
     | _ => none
   else none
 
+/-! ### Blood's string literals
+
+* `"..."` and `"""` have escapes, `$$` for a dollar, and expressions `${...}` that
+  may hold any other literal.
+* `r"..."` and `r#"..."#` have none of them; `b"..."` has escapes only.
+
+All of them may span lines, so they are read from the rest of the file. -/
+
+/-- Characters before the first `word`. -/
+def lengthBefore (word : List Char) : List Char → Option Nat
+  | [] => none
+  | c :: rest =>
+    if word.isPrefixOf (c :: rest) then some 0 else (lengthBefore word rest).map (· + 1)
+
+/-- Whether `prev` ends a name, so that a letter after it is not a prefix:
+`tr"..."` calls `tr.begin` with an ordinary string. -/
+def endsName (prev : Option Char) : Bool := prev.any isName
+
+/-- Characters after `c` of the `r"..."`, `r#"..."#` or `b"..."` that starts with
+it, and whether it has a `#`. -/
+def prefixedClose (prev : Option Char) (c : Char) (rest : List Char) : Option (Nat × Bool) :=
+  if endsName prev then none
+  else if c = 'r' then
+    let hashes := rest.takeWhile (· == '#')
+    match rest.drop hashes.length with
+    | '"' :: body => (lengthBefore ('"' :: hashes) body).map
+        fun len => (len + 2 * (hashes.length + 1), !hashes.isEmpty)
+    | _ => none
+  else if c = 'b' then
+    match rest with
+    | '"' :: body => (stringClose '"' body).map (· + 1, false)
+    | _ => none
+  else none
+
+/-- What a literal of Blood is inside of, innermost first. -/
+inductive Piece
+  | str
+  /-- `"""`, which closes at the last three quotes of a run. -/
+  | triple
+  /-- `${...}`, inside `depth` brackets of its own. -/
+  | hole (depth : Nat)
+  deriving DecidableEq, Repr
+
+/-- A character of a string that does not close it: how many to skip after it, and
+whether an expression opens. -/
+def textStep (c : Char) (rest : List Char) (pieces : List Piece) : List Piece × Nat :=
+  if c = '\\' then (pieces, 1)
+  else if c = '$' && rest.head? = some '$' then (pieces, 1)
+  else if c = '$' && rest.head? = some '{' then (.hole 0 :: pieces, 1)
+  else (pieces, 0)
+
+/-- The pieces after the character `c`, and how many characters to skip. -/
+def pieceStep (prev : Option Char) (c : Char) (rest : List Char) :
+    List Piece → List Piece × Nat
+  | [] => ([], 0)
+  | .str :: outer => if c = '"' then (outer, 0) else textStep c rest (.str :: outer)
+  | .triple :: outer =>
+    if c = '"' && ['"', '"'].isPrefixOf rest && rest[2]? != some '"' then (outer, 2)
+    else textStep c rest (.triple :: outer)
+  | .hole depth :: outer =>
+    match prefixedClose prev c rest with
+    | some (left, _) => (.hole depth :: outer, left)
+    | none =>
+      if c = '"' then
+        if ['"', '"'].isPrefixOf rest then (.triple :: .hole depth :: outer, 2)
+        else (.str :: .hole depth :: outer, 0)
+      else if c = '\'' then (.hole depth :: outer, (charClose '\'' rest).getD 0)
+      else if c = '{' then (.hole (depth + 1) :: outer, 0)
+      else if c = '}' then
+        match depth with
+        | 0 => (outer, 0)
+        | depth + 1 => (.hole depth :: outer, 0)
+      else (.hole depth :: outer, 0)
+
+/-- Characters after which every piece has closed. -/
+def piecesClose : Option Char → List Piece → Nat → List Char → Option Nat
+  | _, [], 0, _ => some 0
+  | _, _, _, [] => none
+  | _, pieces, skip + 1, c :: rest => (piecesClose (some c) pieces skip rest).map (· + 1)
+  | prev, pieces, 0, c :: rest =>
+    let next := pieceStep prev c rest pieces
+    (piecesClose (some c) next.1 next.2 rest).map (· + 1)
+
+/-- Characters after `c` of the literal that starts with it, and whether its text
+is blank even when it ends on its line. -/
+def bloodLiteral (prev : Option Char) (c : Char) (rest : List Char) : Option (Nat × Bool) :=
+  if c = '"' then
+    match if ['"', '"'].isPrefixOf rest then piecesClose none [.triple] 2 rest else none with
+    | some left => some (left, true)
+    | none => (piecesClose none [.str] 0 rest).map (·, false)
+  else prefixedClose prev c rest
+
+/-- The rest of a file: of the line, and the lines after it. -/
+def joined (rest : List Char) (later : List (List Char)) : List Char :=
+  rest ++ later.flatMap ('\n' :: ·)
+
+/-- Characters after `c` of the literal of Blood that starts with it, and whether
+it is kept: a `"..."`, `r"..."` or `b"..."` that ends on this line. -/
+def opensBlood (rules : Rules) (later : List (List Char)) (prev : Option Char) (c : Char)
+    (rest : List Char) : Option (Nat × Bool) :=
+  if rules.literals then
+    (bloodLiteral prev c (joined rest later)).map
+      fun found => (found.1, !found.2 && decide (found.1 ≤ rest.length))
+  else none
+
 /-- The first of the literals that close on this line. -/
 def opensLiteral (rules : Rules) (c : Char) (rest : List Char) : Option Nat :=
   match charLiteral rules c rest with
@@ -629,6 +741,11 @@ def strNext : Nat → St
   | 0 => .code
   | left + 1 => .str (left + 1)
 
+/-- The same for a literal of Blood that is blank. -/
+def longNext : Nat → St
+  | 0 => .code
+  | left + 1 => .long (left + 1)
+
 /-- A verbatim string: kept when it closes on this line. -/
 def verbatimNext (later : List (List Char)) (c : Char) (len : Nat) (body : List Char) : St × Char :=
   match verbatimClose body with
@@ -646,13 +763,17 @@ def stepCode (rules : Rules) (later : List (List Char)) (prev : Option Char) (c 
     else match verbatimBody rules (c :: rest) with
       | some (len, body) => verbatimNext later c len body
       | none =>
-        if opensTriple rules later (c :: rest) then (.triple c 2, ' ')
-        else match opensLiteral rules c rest with
-          | some left => (strNext left, c)
-          | none =>
-            match opensText rules later c rest with
-            | some (quote, escapes, skip) => (.text quote escapes skip, ' ')
-            | none => (.code, c)
+        match opensBlood rules later prev c rest with
+        | some (left, true) => (strNext left, c)
+        | some (left, false) => (longNext left, ' ')
+        | none =>
+          if opensTriple rules later (c :: rest) then (.triple c 2, ' ')
+          else match opensLiteral rules c rest with
+            | some left => (strNext left, c)
+            | none =>
+              match opensText rules later c rest with
+              | some (quote, escapes, skip) => (.text quote escapes skip, ' ')
+              | none => (.code, c)
 
 /-- Characters to skip after `c` in a block comment that holds tokens. -/
 def blockToken (rules : Rules) (c : Char) (rest : List Char) : Option Nat :=
@@ -712,6 +833,7 @@ def step (rules : Rules) (later : List (List Char)) (prev : Option Char) (st : S
   | .str left => (strNext (left - 1), c)
   | .line => (.line, ' ')
   | .closing skip => (tail (skip - 1), ' ')
+  | .long left => (longNext (left - 1), ' ')
   | .block rule depth (skip + 1) => (.block rule depth skip, ' ')
   | .block rule depth 0 => (stepBlock rules later rule depth c rest, ' ')
   | .triple quote (skip + 1) => (.triple quote skip, ' ')
@@ -832,6 +954,8 @@ def carry (next : St) : St → St
   | .section => .section
   | .ended => .ended
   | .heredoc tags => .heredoc tags
+  -- The end of the line is one of its characters.
+  | .long (left + 2) => .long (left + 1)
   | _ => next
 
 /-- `cut` blanks the characters without changing how they are read. -/
@@ -931,10 +1055,13 @@ def Spans (rules : Rules) (quote : Char) (escapes : Bool) : Prop :=
 
 /-- Every string of the family ends with its line. -/
 def SingleLine (rules : Rules) : Prop :=
-  rules.spans = [] ∧ rules.verbatim = false ∧ rules.sigils = false
+  rules.spans = [] ∧ rules.verbatim = false ∧ rules.sigils = false ∧ rules.literals = false
 
 theorem strNext_ne_text (left : Nat) (quote : Char) (escapes : Bool) (skip : Nat) :
     strNext left ≠ .text quote escapes skip := by cases left <;> simp [strNext]
+
+theorem longNext_ne_text (left : Nat) (quote : Char) (escapes : Bool) (skip : Nat) :
+    longNext left ≠ .text quote escapes skip := by cases left <;> simp [longNext]
 
 theorem tail_ne_text (left : Nat) (quote : Char) (escapes : Bool) (skip : Nat) :
     tail left ≠ .text quote escapes skip := by cases left <;> simp [tail]
@@ -1008,6 +1135,7 @@ theorem step_text_origin {rules : Rules} {later : List (List Char)} {prev : Opti
     repeat' split at h
     all_goals first
       | exact absurd h (strNext_ne_text _ _ _ _)
+      | exact absurd h (longNext_ne_text _ _ _ _)
       | simp at h
     · next hbody _ _ _ =>
       obtain ⟨rfl, rfl, _⟩ := h
@@ -1017,6 +1145,7 @@ theorem step_text_origin {rules : Rules} {later : List (List Char)} {prev : Opti
       exact (opensText_spec htext).1
   | str left => exact absurd h (strNext_ne_text _ _ _ _)
   | closing left => exact absurd h (tail_ne_text _ _ _ _)
+  | long left => exact absurd h (longNext_ne_text _ _ _ _)
   | block rule depth left =>
     cases left with
     | succ left => simp [step] at h
@@ -1099,6 +1228,9 @@ theorem carried_string_origin {rules : Rules} {later : List (List Char)} {st : S
       simp only [carry, St.text.injEq] at h
       obtain ⟨rfl, rfl, _⟩ := h
       exact scanFrom_text_origin line hr
+    | long left =>
+      rcases left with _ | _ | left <;> simp only [carry] at h <;>
+        first | exact absurd h (hnext _ _ _) | simp at h
     | _ => simp only [carry] at h; first | exact absurd h (hnext _ _ _) | simp at h
 
 /-- Issue #184, refused citations: in every family, a line comment and a
@@ -1113,7 +1245,80 @@ theorem kept_string_ends_with_line (rules : Rules) (later : List (List Char)) (s
   · simp only
     generalize (scanFrom rules later none st false line).2 = result
     rcases awaits_state rules.heredocs later (tagsFrom rules later none st line) with e | ⟨_, e⟩ <;>
-      cases result <;> simp [carry, e]
+      cases result with
+      | long left => rcases left with _ | _ | left <;> simp [carry, e]
+      | _ => simp [carry, e]
+
+theorem step_long_origin {rules : Rules} {later : List (List Char)} {prev : Option Char} {st : St}
+    {c : Char} {rest : List Char} {left : Nat}
+    (h : (step rules later prev st c rest).1 = .long left) :
+    rules.literals = true ∨ ∃ before, st = .long before := by
+  have hstr : ∀ n, strNext n ≠ .long left := by intro n; cases n <;> simp [strNext]
+  have htail : ∀ n, tail n ≠ .long left := by intro n; cases n <;> simp [tail]
+  cases st with
+  | long before => exact .inr ⟨before, rfl⟩
+  | code =>
+    left
+    cases hl : rules.literals with
+    | true => rfl
+    | false =>
+      exfalso
+      simp only [step, stepCode, verbatimNext, opensBlood, hl, Bool.false_eq_true, ite_false] at h
+      repeat' split at h
+      all_goals first
+        | exact absurd h (hstr _)
+        | simp at h
+  | str n => exact absurd h (hstr _)
+  | closing n => exact absurd h (htail _)
+  | block rule depth n =>
+    cases n with
+    | succ n => simp [step] at h
+    | zero =>
+      simp only [step] at h
+      rcases stepBlock_state rules later rule depth c rest with ⟨_, e⟩ | ⟨_, _, e⟩ <;> rw [e] at h
+      · exact absurd h (htail _)
+      · simp at h
+  | triple q n =>
+    cases n with
+    | succ n => simp [step] at h
+    | zero =>
+      simp only [step] at h
+      rcases stepTriple_state rules q c rest with e | ⟨_, e⟩ <;> rw [e] at h
+      · exact absurd h (htail _)
+      · simp at h
+  | text q e n =>
+    cases n with
+    | succ n => simp [step] at h
+    | zero =>
+      simp only [step] at h
+      rcases stepText_state rules q e c rest with e | ⟨_, e⟩ <;> rw [e] at h <;> simp at h
+  | _ => simp [step] at h
+
+/-- Only Blood's literals are carried to the next line as `long`. -/
+theorem carried_literal_origin {rules : Rules} {later : List (List Char)} {st : St}
+    {line : List Char} {left : Nat} (h : (scanLine rules later st line).2 = .long left) :
+    rules.literals = true ∨ ∃ before, st = .long before := by
+  have hscan : ∀ (line : List Char) {prev : Option Char} {st : St} {cut : Bool} {left : Nat},
+      (scanFrom rules later prev st cut line).2 = .long left →
+        rules.literals = true ∨ ∃ before, st = .long before := by
+    intro line
+    induction line with
+    | nil => intro prev st cut left h; exact .inr ⟨left, h⟩
+    | cons c rest ih =>
+      intro prev st cut left h
+      rcases ih h with h | ⟨before, h⟩
+      · exact .inl h
+      · exact step_long_origin h
+  unfold scanLine at h
+  split at h
+  · next hwhole => rcases wholeLine_inline hwhole with e | e | e | ⟨_, e⟩ <;> simp [e] at h
+  · simp only at h
+    generalize hr : (scanFrom rules later none st false line).2 = result at h
+    rcases awaits_state rules.heredocs later (tagsFrom rules later none st line) with e | ⟨_, e⟩ <;>
+      rw [e] at h <;>
+      cases result with
+      | long left => exact hscan line hr
+      | _ => simp [carry] at h
 
 /-- In a family whose strings end with their line, no quote on a line that
 does not begin inside a string changes how the next line is read. Triple
@@ -1121,21 +1326,32 @@ quotes are another matter: see `multiline_opens_only_if_terminated`. -/
 theorem quote_never_crosses_line {rules : Rules} (h : SingleLine rules)
     {later : List (List Char)} {st : St}
     (hst : ∀ quote escapes skip, st ≠ .text quote escapes skip) (line : List Char) :
-    ∀ quote escapes skip, (scanLine rules later st line).2 ≠ .text quote escapes skip := by
+    (∀ quote escapes skip, (scanLine rules later st line).2 ≠ .text quote escapes skip) ∧
+      ((∀ left, st ≠ .long left) → ∀ left, (scanLine rules later st line).2 ≠ .long left) := by
+  refine ⟨?_, fun hlong left hl => ?_⟩
+  case refine_2 =>
+    rcases carried_literal_origin hl with h' | ⟨before, h'⟩
+    · simp [h.2.2.2] at h'
+    · exact hlong _ h'
   intro quote escapes skip htext
   rcases carried_string_origin htext with h' | ⟨before, h'⟩
   · rcases h' with h' | ⟨h', _⟩ | ⟨h', _⟩
     · simp [h.1] at h'
     · simp [h.2.1] at h'
-    · simp [h.2.2] at h'
+    · simp [h.2.2.1] at h'
   · exact hst _ _ _ h'
 
 /-- The families that keep the single-line rule. -/
 theorem single_line_families (family : Family) :
     SingleLine (rulesOf family) ↔ family ∈ [.cLike, .cpp, .cNested, .swift, .cQuoted, .groovy,
-      .dart, .zig, .blood, .hash, .toml, .powershell, .cmake, .perl, .markdown, .ruby, .haskell,
+      .dart, .zig, .hash, .toml, .powershell, .cmake, .perl, .markdown, .ruby, .haskell,
       .lua, .markup, .fallback] := by
   cases family <;> simp [SingleLine, rulesOf]
+
+/-- In Blood nothing but a literal of its own is carried to the next line. -/
+theorem blood_carries_only_literals (quote : Char) (escapes : Bool) :
+    ¬Spans (rulesOf .blood) quote escapes := by
+  simp [Spans, rulesOf]
 
 /-- An apostrophe opens a string that spans lines only in Elixir, PHP, R, SQL
 and V. -/
@@ -1289,6 +1505,8 @@ theorem multiline_opens_only_if_terminated {rules : Rules} (hr : HasOpeners rule
     0 < ahead word rest later := by
   have hstr : ∀ left, terminatorOf (strNext left) = none := by
     intro left; cases left <;> rfl
+  have hlong : ∀ left, terminatorOf (longNext left) = none := by
+    intro left; cases left <;> rfl
   simp only [step, stepCode, verbatimNext] at h
   split at h
   · next rule len hblock =>
@@ -1318,19 +1536,22 @@ theorem multiline_opens_only_if_terminated {rules : Rules} (hr : HasOpeners rule
             exact Nat.lt_of_lt_of_le hahead (ahead_drop_le _ _ _ _)
           · simp [terminatorOf] at h
       · split at h
-        · next htriple =>
-          simp only [terminatorOf, Option.some.injEq] at h
-          subst h
-          simp only [opensTriple, Bool.and_eq_true, decide_eq_true_eq] at htriple
-          exact Nat.lt_of_lt_of_le htriple.2 (ahead_drop_le _ _ _ _)
+        · simp [hstr] at h
+        · simp [hlong] at h
         · split at h
-          · simp [hstr] at h
+          · next htriple =>
+            simp only [terminatorOf, Option.some.injEq] at h
+            subst h
+            simp only [opensTriple, Bool.and_eq_true, decide_eq_true_eq] at htriple
+            exact Nat.lt_of_lt_of_le htriple.2 (ahead_drop_le _ _ _ _)
           · split at h
-            · next htext =>
-              simp only [terminatorOf, Option.some.injEq] at h
-              subst h
-              exact Nat.lt_of_lt_of_le (opensText_spec htext).2 (ahead_drop_le _ _ _ _)
-            · simp [terminatorOf] at h
+            · simp [hstr] at h
+            · split at h
+              · next htext =>
+                simp only [terminatorOf, Option.some.injEq] at h
+                subst h
+                exact Nat.lt_of_lt_of_le (opensText_spec htext).2 (ahead_drop_le _ _ _ _)
+              · simp [terminatorOf] at h
 
 /-- A closer of two different characters, which cannot overlap itself. -/
 def twoChars : List Char → Bool
@@ -1367,7 +1588,132 @@ def Closable (rules : Rules) (later : List (List Char)) (text : List Char) : St 
   | .block rule depth skip => rule.toEnd = true ∨
       ((rule.nested = true → rule ∈ rules.blocks) ∧ (rule.nested = true ∨ depth = 0) ∧
         depth < ahead rule.closer (text.drop skip) later)
+  | .long left => left ≤ (joined text later).length
   | _ => True
+
+theorem lengthBefore_le {word text : List Char} {len : Nat}
+    (h : lengthBefore word text = some len) : len + word.length ≤ text.length := by
+  induction text generalizing len with
+  | nil => simp [lengthBefore] at h
+  | cons c rest ih =>
+    unfold lengthBefore at h
+    split at h
+    · next hp =>
+      simp only [Option.some.injEq] at h
+      subst h
+      simpa using (List.isPrefixOf_iff_prefix.mp hp).length_le
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨before, hb, rfl⟩ := h
+      have := ih hb
+      simp only [List.length_cons]
+      omega
+
+theorem stringClose_le {quote : Char} :
+    ∀ (text : List Char) {len : Nat}, stringClose quote text = some len → len ≤ text.length
+  | [], _, h => by simp [stringClose] at h
+  | [c], _, h => by
+    simp only [stringClose] at h
+    split at h
+    · simp only [Option.some.injEq] at h
+      simp [← h]
+    · simp at h
+  | c :: d :: rest, _, h => by
+    simp only [stringClose] at h
+    split at h
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨before, hb, rfl⟩ := h
+      have := stringClose_le rest hb
+      simp only [List.length_cons]
+      omega
+    · split at h
+      · simp only [Option.some.injEq] at h
+        simp [← h]
+      · simp only [Option.map_eq_some_iff] at h
+        obtain ⟨before, hb, rfl⟩ := h
+        have := stringClose_le (d :: rest) hb
+        simp only [List.length_cons] at *
+        omega
+
+theorem piecesClose_le (text : List Char) :
+    ∀ {prev : Option Char} {pieces : List Piece} {skip len : Nat},
+      piecesClose prev pieces skip text = some len → len ≤ text.length := by
+  induction text with
+  | nil =>
+    intro prev pieces skip len h
+    cases pieces <;> cases skip <;> simp_all [piecesClose]
+  | cons c rest ih =>
+    intro prev pieces skip len h
+    cases skip with
+    | succ skip =>
+      simp only [piecesClose, Option.map_eq_some_iff] at h
+      obtain ⟨before, hb, rfl⟩ := h
+      simpa using ih hb
+    | zero =>
+      cases pieces with
+      | nil => simp only [piecesClose, Option.some.injEq] at h; omega
+      | cons piece outer =>
+        simp only [piecesClose, Option.map_eq_some_iff] at h
+        obtain ⟨before, hb, rfl⟩ := h
+        simpa using ih hb
+
+theorem prefixedClose_le {prev : Option Char} {c : Char} {rest : List Char} {found : Nat × Bool}
+    (h : prefixedClose prev c rest = some found) : found.1 ≤ rest.length := by
+  unfold prefixedClose at h
+  split at h
+  · simp at h
+  · split at h
+    · simp only at h
+      split at h
+      · next body hbody =>
+        simp only [Option.map_eq_some_iff] at h
+        obtain ⟨len, hlen, rfl⟩ := h
+        have hle := lengthBefore_le hlen
+        have := congrArg List.length hbody
+        simp only [List.length_drop, List.length_cons] at this hle ⊢
+        omega
+      · simp at h
+    · split at h
+      · split at h
+        · simp only [Option.map_eq_some_iff] at h
+          obtain ⟨len, hlen, rfl⟩ := h
+          simpa using stringClose_le _ hlen
+        · simp at h
+      · simp at h
+
+/-- A literal of Blood opens only when it closes before the file ends. -/
+theorem bloodLiteral_le {prev : Option Char} {c : Char} {rest : List Char} {found : Nat × Bool}
+    (h : bloodLiteral prev c rest = some found) : found.1 ≤ rest.length := by
+  unfold bloodLiteral at h
+  split at h
+  · split at h
+    · next left hl =>
+      simp only [Option.some.injEq] at h
+      subst h
+      split at hl
+      · exact piecesClose_le _ hl
+      · simp at hl
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨len, hlen, rfl⟩ := h
+      exact piecesClose_le _ hlen
+  · exact prefixedClose_le h
+
+theorem opensBlood_le {rules : Rules} {later : List (List Char)} {prev : Option Char} {c : Char}
+    {rest : List Char} {left : Nat} {kept : Bool}
+    (h : opensBlood rules later prev c rest = some (left, kept)) :
+    left ≤ (joined rest later).length := by
+  unfold opensBlood at h
+  split at h
+  · simp only [Option.map_eq_some_iff, Prod.mk.injEq] at h
+    obtain ⟨found, hf, rfl, _⟩ := h
+    exact bloodLiteral_le hf
+  · simp at h
+
+theorem longNext_closable {rules : Rules} {later : List (List Char)} {text : List Char}
+    {left : Nat} (h : left ≤ (joined text later).length) :
+    Closable rules later text (longNext left) := by
+  cases left with
+  | zero => trivial
+  | succ left => exact h
 
 theorem tail_closable (rules : Rules) (later : List (List Char)) (text : List Char) (left : Nat) :
     Closable rules later text (tail left) := by cases left <;> trivial
@@ -1435,6 +1781,7 @@ theorem stepCode_closable {rules : Rules} (hr : Closing rules) {later : List (Li
   · repeat' split
     all_goals first
       | exact strNext_closable _ _ _ _
+      | (next h => exact longNext_closable (opensBlood_le h))
       | trivial
 
 theorem step_closable {rules : Rules} (hr : Closing rules) {later : List (List Char)}
@@ -1445,6 +1792,10 @@ theorem step_closable {rules : Rules} (hr : Closing rules) {later : List (List C
   | code => exact stepCode_closable hr
   | str left => exact strNext_closable _ _ _ _
   | closing left => exact tail_closable _ _ _ _
+  | long left =>
+    refine longNext_closable ?_
+    simp only [Closable, joined, List.cons_append, List.length_cons] at h ⊢
+    omega
   | block rule depth left =>
     cases left with
     | succ left => simpa [step, Closable] using h
@@ -1481,6 +1832,9 @@ def Inline : St → Prop
 theorem strNext_inline (left : Nat) : Inline (strNext left) := by
   cases left <;> simp [strNext, Inline]
 
+theorem longNext_inline (left : Nat) : Inline (longNext left) := by
+  cases left <;> simp [longNext, Inline]
+
 theorem tail_inline (left : Nat) : Inline (tail left) := by
   cases left <;> simp [tail, Inline]
 
@@ -1493,9 +1847,11 @@ theorem step_inline {rules : Rules} {later : List (List Char)} {prev : Option Ch
     repeat' split
     all_goals first
       | exact strNext_inline _
+      | exact longNext_inline _
       | trivial
   | str left => exact strNext_inline _
   | closing left => exact tail_inline _
+  | long left => exact longNext_inline _
   | block rule depth left =>
     cases left with
     | succ left => trivial
@@ -1542,6 +1898,7 @@ def Settled (rules : Rules) (later : List (List Char)) : St → Prop
   | .heredoc tags => ∃ tag more, tags = tag :: more ∧
       later.any (closesHeredoc rules.heredocs tag) = true
   | .block rule depth skip => skip = 0 ∧ Closable rules later [] (.block rule depth skip)
+  | .long left => left < (joined [] later).length
   | st => Closable rules later [] st
 
 theorem awaits_settled (rules : Rules) (later : List (List Char)) (tags : List Tag) :
@@ -1583,6 +1940,10 @@ theorem scanLine_settled {rules : Rules} (hr : Closing rules) {later : List (Lis
       | block rule depth skip =>
         obtain ⟨rfl, h⟩ := h
         exact h.imp_right fun h => ⟨h.1, h.2.1, by simpa [ahead, occurrences] using h.2.2⟩
+      | long left =>
+        simp only [Settled, joined, List.nil_append, List.flatMap_cons, List.cons_append,
+          List.length_cons] at h
+        exact Nat.le_of_lt_succ h
       | _ => trivial
     have hnext := scanFrom_closable hr (prev := none) (cut := false) line hclosable
     have hinline := scanFrom_inline (rules := rules) (later := later) (prev := none) line
@@ -1592,6 +1953,10 @@ theorem scanLine_settled {rules : Rules} (hr : Closing rules) {later : List (Lis
     cases result with
     | block rule depth skip => exact ⟨rfl, by simpa [Closable] using hnext⟩
     | heredoc tags => exact hinline.elim
+    | long left =>
+      match left, hnext with
+      | 0, _ | 1, _ => exact awaits_settled _ _ _
+      | left + 2, hnext => exact hnext
     | _ => first
       | exact awaits_settled _ _ _
       | trivial
@@ -1612,17 +1977,18 @@ theorem startState_settled {rules : Rules} (hr : Closing rules) (lines : List (L
     · trivial
   · trivial
 
-/-- No file ends inside a comment, a raw text or a heredoc that the scanner
-opened, so a misread opener never hides the rest of a file. The exception is
+/-- No file ends inside a comment, a raw text, a literal of Blood or a heredoc that
+the scanner opened, so a misread opener never hides the rest of a file. The exception is
 the text after PHP's `?>`, which needs no end. -/
 theorem file_ends_outside_comments {rules : Rules} (hr : Closing rules)
     (lines : List (List Char)) :
     (∀ rule depth skip, endState rules (startState rules lines) lines = .block rule depth skip →
       rule.toEnd = true) ∧
-      ∀ tags, endState rules (startState rules lines) lines ≠ .heredoc tags := by
+      (∀ tags, endState rules (startState rules lines) lines ≠ .heredoc tags) ∧
+      ∀ left, endState rules (startState rules lines) lines ≠ .long left := by
   have h := endState_settled hr lines (startState_settled hr lines)
   generalize endState rules (startState rules lines) lines = last at h
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · rintro rule depth skip rfl
     rcases h.2 with h | ⟨_, _, h⟩
     · exact h
@@ -1630,6 +1996,8 @@ theorem file_ends_outside_comments {rules : Rules} (hr : Closing rules)
   · rintro tags rfl
     obtain ⟨_, _, _, h⟩ := h
     simp at h
+  · rintro left rfl
+    simp [Settled, joined] at h
 
 /-! ## Families where every line stands alone -/
 
@@ -1640,6 +2008,7 @@ structure LineLocal (rules : Rules) : Prop where
   triple : rules.triple = .none
   spans : rules.spans = []
   verbatim : rules.verbatim = false
+  literals : rules.literals = false
   sigils : rules.sigils = false
   sections : rules.sections = .none
   heredocs : rules.heredocs = .none
@@ -1664,7 +2033,8 @@ theorem step_local {rules : Rules} (h : LineLocal rules) {later : List (List Cha
     have ht : opensTriple rules later (c :: rest) = false := by simp [opensTriple, h.triple]
     have hs : opensText rules later c rest = none := by
       simp [opensText, opensSigil, h.sigils, h.spans]
-    simp only [step, stepCode, hb, hv, ht, hs]
+    have hl : opensBlood rules later prev c rest = none := by simp [opensBlood, h.literals]
+    simp only [step, stepCode, hb, hv, ht, hs, hl]
     repeat' split
     all_goals first
       | exact strNext_local _
@@ -1709,7 +2079,9 @@ theorem step_ignores_later {rules : Rules} (h : LineLocal rules) (later : List (
       simp [opensTriple, h.triple]
     have hs : ∀ later, opensText rules later c rest = none := by
       simp [opensText, opensSigil, h.sigils, h.spans]
-    simp only [step, stepCode, hb, hv, ht, hs]
+    have hl : ∀ later, opensBlood rules later prev c rest = none := by
+      simp [opensBlood, h.literals]
+    simp only [step, stepCode, hb, hv, ht, hs, hl]
   | str left => rfl
   | line => rfl
   | _ => exact hst.elim
@@ -1743,11 +2115,11 @@ theorem lines_independent {rules : Rules} (h : LineLocal rules) (lines : List (L
 
 /-- Zig is line-local. Gleam and Blood are not: their strings span lines. -/
 theorem zig_is_line_local : LineLocal (rulesOf .zig) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem gleam_and_blood_are_not_line_local :
     ¬LineLocal (rulesOf .gleam) ∧ ¬LineLocal (rulesOf .blood) :=
-  ⟨fun h => by simpa [rulesOf] using h.spans, fun h => by simpa [rulesOf] using h.triple⟩
+  ⟨fun h => by simpa [rulesOf] using h.spans, fun h => by simpa [rulesOf] using h.literals⟩
 
 /-! ## Commented text never survives -/
 
@@ -1824,8 +2196,9 @@ theorem section_opens_at_line_start {rules : Rules} {later : List (List Char)} {
       generalize (scanFrom rules later none .code false line).2 = result at h hinline
       rcases awaits_state rules.heredocs later (tagsFrom rules later none .code line) with e | ⟨_, e⟩
         <;> rw [e] at h
-        <;> cases result <;> simp only [carry] at h <;>
-          first | exact hinline.elim | simp at h
+        <;> cases result with
+          | long left => rcases left with _ | _ | left <;> simp [carry] at h
+          | _ => simp only [carry] at h <;> first | exact hinline.elim | simp at h
 
 /-! ## Families -/
 
@@ -1953,6 +2326,66 @@ theorem sql_backslash :
     visible .sql ["a LIKE 'x' ESCAPE '\\' AND b = 'y'", "label '"] =
         ["a LIKE 'x' ESCAPE '\\' AND b = 'y'".toList, "label '".toList] ∧
       visible .sql ["x = 'it\\'s'", "label '"] = ["x = 'it\\'s'".toList, "label '".toList] := by
+  decide
+
+/-! ## Blood's literals -/
+
+/-- Only Blood has these literals, so no other family is read differently. -/
+theorem literals_only_in_blood (family : Family) :
+    (rulesOf family).literals = true ↔ family = .blood := by
+  cases family <;> simp [rulesOf]
+
+/-- A literal of Blood that spans lines is blank, whatever is in it. -/
+theorem carried_literal_blank (rules : Rules) (later : List (List Char)) (prev : Option Char)
+    (left : Nat) (c : Char) (rest : List Char) :
+    step rules later prev (.long left) c rest = (longNext (left - 1), ' ') := rfl
+
+/-- An `r"..."` string ends at its first quote, whatever stands before it. -/
+theorem raw_string_ends_at_first_quote {prev : Option Char} (hp : endsName prev = false)
+    (text after : List Char) (ht : '"' ∉ text) :
+    prefixedClose prev 'r' ('"' :: text ++ '"' :: after) = some (text.length + 2, false) := by
+  have hclose : lengthBefore ['"'] (text ++ '"' :: after) = some text.length := by
+    induction text with
+    | nil => simp [lengthBefore]
+    | cons c text ih =>
+      simp only [List.mem_cons, not_or] at ht
+      simp [lengthBefore, ht.1, ih ht.2]
+  simp [prefixedClose, hp, hclose]
+
+/-- After a letter the prefix is part of a name: `tr"a\"b"` has an escape. -/
+theorem name_before_quote_is_not_a_prefix {prev : Option Char} (h : endsName prev = true)
+    (c : Char) (rest : List Char) : prefixedClose prev c rest = none := by
+  simp [prefixedClose, h]
+
+/-- Strings that span lines: a last line that ends in `r` opens no raw string, and
+an escaped quote does not end the text. -/
+theorem string_over_lines :
+    visible .blood ["u = \"a", "  -r\"", "x = \"b\""] =
+        ["u =   ".toList, List.replicate 5 ' ', "x = \"b\"".toList] ∧
+      visible .blood ["u = b\"a", "\\\" ${\" x"] =
+        ["u =    ".toList, List.replicate 6 ' ' ++ " x".toList] := by
+  decide
+
+/-- Raw strings that end in a backslash: the comment after one is blank, and the
+code after one that spans lines is kept. -/
+theorem raw_string_ends_in_backslash :
+    visible .blood ["r\"\\\" // \"a"] = ["r\"\\\"      ".toList] ∧
+      visible .blood ["r\"a", "b // \\\" x"] = [List.replicate 3 ' ', "        x".toList] := by
+  decide
+
+/-- A quote or a bracket in a literal inside an expression does not end the
+expression, even when the literal spans lines. `b"${"` and `"$${"` start none. -/
+theorem literals_in_expressions :
+    bloodLiteral none '"' "${f(r\"\\\")}\" x".toList = some (11, false) ∧
+      bloodLiteral none '"' "${f(b\"}\")}\" x".toList = some (11, false) ∧
+      bloodLiteral none '"' "${f(r#\"\n\"}\"#)}\" x".toList = some (15, false) ∧
+      bloodLiteral none 'b' "\"${\", \"}\"".toList = some (4, false) ∧
+      bloodLiteral none '"' "$${\", \"}\"".toList = some (4, false) := by
+  decide
+
+/-- The text of `r#"""#` is one quote. -/
+theorem raw_string_of_one_quote :
+    visible .blood ["r#\"\"\"# x", "\"\"\"#"] = ["       x".toList, "\"\"\"#".toList] := by
   decide
 
 end Nasca.Lexical

@@ -324,6 +324,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.scanLines_length
 #print axioms Nasca.Lexical.scanFrom_only_blanks
 #print axioms Nasca.Lexical.strNext_ne_text
+#print axioms Nasca.Lexical.longNext_ne_text
 #print axioms Nasca.Lexical.tail_ne_text
 #print axioms Nasca.Lexical.opensText_spec
 #print axioms Nasca.Lexical.verbatimBody_rules
@@ -336,8 +337,11 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.wholeLine_inline
 #print axioms Nasca.Lexical.carried_string_origin
 #print axioms Nasca.Lexical.kept_string_ends_with_line
+#print axioms Nasca.Lexical.step_long_origin
+#print axioms Nasca.Lexical.carried_literal_origin
 #print axioms Nasca.Lexical.quote_never_crosses_line
 #print axioms Nasca.Lexical.single_line_families
+#print axioms Nasca.Lexical.blood_carries_only_literals
 #print axioms Nasca.Lexical.apostrophe_spans_only_in
 #print axioms Nasca.Lexical.carried_string_ignores_comments
 #print axioms Nasca.Lexical.carried_string_ends_at_quote
@@ -350,6 +354,13 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.multiline_opens_only_if_terminated
 #print axioms Nasca.Lexical.closing_families
 #print axioms Nasca.Lexical.every_family_has_openers
+#print axioms Nasca.Lexical.lengthBefore_le
+#print axioms Nasca.Lexical.stringClose_le
+#print axioms Nasca.Lexical.piecesClose_le
+#print axioms Nasca.Lexical.prefixedClose_le
+#print axioms Nasca.Lexical.bloodLiteral_le
+#print axioms Nasca.Lexical.opensBlood_le
+#print axioms Nasca.Lexical.longNext_closable
 #print axioms Nasca.Lexical.tail_closable
 #print axioms Nasca.Lexical.strNext_closable
 #print axioms Nasca.Lexical.stepBlock_closable
@@ -357,6 +368,7 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.step_closable
 #print axioms Nasca.Lexical.scanFrom_closable
 #print axioms Nasca.Lexical.strNext_inline
+#print axioms Nasca.Lexical.longNext_inline
 #print axioms Nasca.Lexical.tail_inline
 #print axioms Nasca.Lexical.step_inline
 #print axioms Nasca.Lexical.scanFrom_inline
@@ -403,6 +415,14 @@ import NascaProofs.Serve
 #print axioms Nasca.Lexical.quote_characters_open_nothing
 #print axioms Nasca.Lexical.elixir_interpolation
 #print axioms Nasca.Lexical.sql_backslash
+#print axioms Nasca.Lexical.literals_only_in_blood
+#print axioms Nasca.Lexical.carried_literal_blank
+#print axioms Nasca.Lexical.raw_string_ends_at_first_quote
+#print axioms Nasca.Lexical.name_before_quote_is_not_a_prefix
+#print axioms Nasca.Lexical.string_over_lines
+#print axioms Nasca.Lexical.raw_string_ends_in_backslash
+#print axioms Nasca.Lexical.literals_in_expressions
+#print axioms Nasca.Lexical.raw_string_of_one_quote
 
 #print axioms Nasca.RouteAnchor.hasPath_cons
 #print axioms Nasca.RouteAnchor.hasMethod_cons

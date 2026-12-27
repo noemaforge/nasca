@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Request parameters are recognised in Blood source. A header cited at
+  `let last = req.header("Last-Event-ID")` was dropped with `anchorMismatch`, so
+  `nasca changes --profile port` failed on a correct port to Blood. The lookups of
+  its `pkg/http` for headers, cookies, query and path parameters now anchor the key
+  that they read, and so do the attributes that bind one, such as
+  `@http.headers(tenant: "X-Tenant")`, which also shows an API key's header.
+  `docs/evidence-and-citations.mdx` lists them. **As in the other languages, the
+  variable that holds the value no longer does: an existing contract that names a
+  parameter after it now fails `nasca verify` with `anchorMismatch`.** A call with a
+  value, `req.header("X-Key", value)`, sets a header and is no longer evidence that a
+  route reads an API key. `http.Request.header(req, "X-Key")` is such evidence, and so
+  is `r.req.header("X-Key")` in a mounted handler. A call that is given another
+  request, such as `http.header_str(resp.req, rx, "X-Key")`, is not.
+
+- Blood's string literals are read by Blood's own rules, over several lines and inside
+  each other. The backslash in `r"C:\"` was taken
+  for an escape, so the string ran on to the next quote and code and text changed
+  places in the rest of the line: a lookup there could be dropped, and one that was
+  only text, as in `f(r"\", r#"req.header("X-Max")"#)`, was accepted. The same holds
+  inside an expression, as in `"${f(r"\")}"`, and for the `${` in `r"${"` and `b"${"`,
+  which starts no expression, as `"$${"` does not. Any string that spans lines is
+  blank, like such strings in other languages, so its text is no longer evidence. No
+  other language is read differently. Modelled and proved in `formal/NascaProofs/Lexical.lean`.
+
+- In Blood, `http.ResponseHead.ok()` is evidence of status 200. A response cited there
+  was dropped with `anchorMismatch`, so a correct port failed the gate. The other
+  functions of `pkg/http` that fix a status count too, such as
+  `http.Response.no_content()` for 204. An `.ok()` on any other value does not.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added
