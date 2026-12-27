@@ -3338,6 +3338,194 @@ fn header_anchor_matches_in(
     })
 }
 
+/// Like [`header_anchor_matches_in`], merging repo-confined constant/default
+/// bindings extracted from the cited file, same-package siblings, and
+/// referenced packages (issue #211).
+fn header_anchor_matches_with(
+    text: &str,
+    name: &str,
+    header_use: HeaderUse,
+    other: bool,
+    language: AnchorLanguage,
+    extra: &param_source::ExtractedBindings,
+) -> bool {
+    if other || name.is_empty() {
+        return other;
+    }
+    lookup_syntax(language).is_some_and(|syntax| {
+        let literals = literal_spans(text, language);
+        let mut merged = param_source::ExtractedBindings::extract(syntax, text, &literals);
+        merged.merge(extra.clone());
+        let bindings = merged.into_bindings();
+        param_source::header_anchors_with(
+            syntax, text, &literals, name, header_use, other, &bindings,
+        )
+    })
+}
+
+/// Bounds for repo-confined header-constant resolution (issue #211).
+const MAX_HEADER_BINDING_FILES: usize = 32;
+const MAX_HEADER_BINDING_BYTES: usize = 512 * 1024;
+const MAX_HEADER_BINDING_PARENT_LEVELS: usize = 4;
+
+fn is_test_source_file(file_name: &str) -> bool {
+    file_name.ends_with("_test.go")
+        || file_name.ends_with("_tests.blood")
+        || file_name.ends_with("_test.blood")
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("_test.py")
+        || file_name.starts_with("test_")
+        || file_name.contains(".test.")
+        || file_name.contains(".spec.")
+}
+
+/// Extract declared Blood `namespace a.b.c` names from comment-stripped text.
+fn blood_declared_namespace(text: &str) -> Option<&str> {
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("namespace ") {
+            let ns = rest.split_whitespace().next().unwrap_or("");
+            if !ns.is_empty()
+                && ns
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            {
+                return Some(ns);
+            }
+        }
+    }
+    None
+}
+
+/// Collect dotted package prefixes (e.g. `keel.gate`, `keel.gate.http`) that
+/// appear in qualified references inside comment-stripped Blood text.
+fn blood_referenced_prefixes(text: &str) -> BTreeSet<String> {
+    let mut prefixes = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !is_id(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut parts: Vec<&str> = Vec::new();
+        while i < bytes.len() {
+            let pstart = i;
+            while i < bytes.len() && is_id(bytes[i]) {
+                i += 1;
+            }
+            if i == pstart {
+                break;
+            }
+            parts.push(&text[pstart..i]);
+            if i < bytes.len() && bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|&b| is_id(b)) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        // Only record chains with at least 2 segments, adding all proper
+        // prefixes of length >= 2 (and skipping the declared namespace line).
+        if parts.len() >= 2 {
+            let line_start = text[..start].rfind('\n').map_or(0, |pos| pos + 1);
+            if text[line_start..start]
+                .trim_start()
+                .starts_with("namespace")
+            {
+                continue;
+            }
+            for len in 2..parts.len() {
+                prefixes.insert(parts[..len].join("."));
+            }
+        }
+        if i == start {
+            i += 1;
+        }
+    }
+    prefixes
+}
+
+/// Collect Go import path strings from comment-stripped Go source.
+fn go_import_paths(text: &str) -> BTreeSet<String> {
+    let mut imports = BTreeSet::new();
+    let mut in_block = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("import (") || trimmed == "import(" {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if trimmed.starts_with(')') {
+                in_block = false;
+                continue;
+            }
+            if let Some(path) = extract_quoted_go_import(trimmed) {
+                imports.insert(path);
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("import ")
+            && let Some(path) = extract_quoted_go_import(rest.trim())
+        {
+            imports.insert(path);
+        }
+    }
+    imports
+}
+
+fn extract_quoted_go_import(line: &str) -> Option<String> {
+    let start = line.find('"')? + 1;
+    let end = start + line[start..].find('"')?;
+    let path = &line[start..end];
+    (!path.is_empty() && !path.contains("..")).then(|| path.to_owned())
+}
+
+/// List non-test regular files with extension `ext` directly inside `rel_dir`
+/// (repo-relative), sorted deterministically. Never returns escaping paths.
+fn list_same_ext_siblings(repo_root: &Path, rel_dir: &Path, ext: &str) -> Vec<String> {
+    let abs_dir = if rel_dir.as_os_str().is_empty() {
+        repo_root.to_path_buf()
+    } else {
+        repo_root.join(rel_dir)
+    };
+    let Ok(canonical_dir) = fs::canonicalize(&abs_dir) else {
+        return Vec::new();
+    };
+    if !canonical_dir.starts_with(repo_root) || !canonical_dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&canonical_dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if is_test_source_file(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(OsStr::to_str) != Some(ext) {
+            continue;
+        }
+        let rel = if rel_dir.as_os_str().is_empty() {
+            PathBuf::from(name_str)
+        } else {
+            rel_dir.join(name_str)
+        };
+        if let Some(rel_str) = rel.to_str() {
+            files.push(rel_str.replace('\\', "/"));
+        }
+    }
+    files.sort();
+    files
+}
+
 /// Whether `text` shows an allowed value, a bound or a pattern of the element
 /// that is called one of `names`.
 fn constraint_anchor_matches_in(
@@ -6650,6 +6838,20 @@ impl CachedSource {
         let full_text = String::from_utf8_lossy(&self.content);
         anchor_text_for_span(&self.resolved, &full_text, start, end)
     }
+
+    /// Comment-stripped text of the entire file, reusing `scanned` for
+    /// [`AnchorLanguage::Other`] files (issue #211).
+    fn full_anchor_text(&self) -> String {
+        let language = anchor_language(&self.resolved);
+        if let AnchorLanguage::Other(family) = language {
+            let scanned = self
+                .scanned
+                .get_or_init(|| scan_file(family, &self.normalized));
+            return join_trimmed(scanned);
+        }
+        let full_text = String::from_utf8_lossy(&self.content);
+        strip_comments_in(&full_text, language)
+    }
 }
 
 /// Reads cited spans from a repository, enforcing citation-gate rules 1–4
@@ -6682,6 +6884,9 @@ pub struct CitationReader {
     /// per-reader snapshot semantics as `cache` (cleared by `invalidate` for
     /// the path and by `clear_cache` for all paths).
     python_consts: Mutex<BTreeMap<String, Arc<PythonConstMap>>>,
+    /// Cached repo-confined constant/default header bindings keyed by cited
+    /// path (issue #211). Cleared on `invalidate` / `clear_cache`.
+    header_bindings: Mutex<BTreeMap<String, Arc<param_source::ExtractedBindings>>>,
     /// Number of actual (non-cached) Python const-map resolutions, for tests.
     #[cfg(test)]
     python_const_resolutions: std::sync::atomic::AtomicUsize,
@@ -6699,10 +6904,16 @@ impl Clone for CitationReader {
             .lock()
             .map(|entries| entries.clone())
             .unwrap_or_default();
+        let header_bindings = self
+            .header_bindings
+            .lock()
+            .map(|entries| entries.clone())
+            .unwrap_or_default();
         Self {
             repo_root: self.repo_root.clone(),
             cache: Mutex::new(cache),
             python_consts: Mutex::new(python_consts),
+            header_bindings: Mutex::new(header_bindings),
             #[cfg(test)]
             python_const_resolutions: std::sync::atomic::AtomicUsize::new(
                 self.python_const_resolutions
@@ -6731,6 +6942,7 @@ impl CitationReader {
             repo_root: canonical,
             cache: Mutex::new(BTreeMap::new()),
             python_consts: Mutex::new(BTreeMap::new()),
+            header_bindings: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             python_const_resolutions: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -6754,6 +6966,10 @@ impl CitationReader {
         if let Ok(mut consts) = self.python_consts.lock() {
             consts.remove(cited);
         }
+        // A changed file may supply constants to siblings or child packages.
+        if let Ok(mut bindings) = self.header_bindings.lock() {
+            bindings.clear();
+        }
     }
 
     /// Drop every cached source read, so subsequent lookups re-read from the
@@ -6766,6 +6982,9 @@ impl CitationReader {
         }
         if let Ok(mut consts) = self.python_consts.lock() {
             consts.clear();
+        }
+        if let Ok(mut bindings) = self.header_bindings.lock() {
+            bindings.clear();
         }
     }
 
@@ -6992,8 +7211,23 @@ impl CitationReader {
         };
 
         let constraint = self.constraint_text(citation, &element.target);
+        let header_bindings = self.header_bindings_for(citation, &element.target);
         let anchor = |text: &str, language: AnchorLanguage| {
             let text = constraint.as_deref().unwrap_or(text);
+            if let (ElementKind::Security, AnchorTarget::ApiKey(header)) =
+                (element.kind, &element.target)
+                && let Some(extra) = header_bindings.as_deref()
+            {
+                let guard = security_anchor_matches_in(text, language);
+                return header_anchor_matches_with(
+                    text,
+                    header,
+                    HeaderUse::Read,
+                    guard,
+                    language,
+                    extra,
+                );
+            }
             rules.matches_in(element.kind, &element.target, text, language)
         };
         let mut check = self.check(citation, Some(&anchor), true);
@@ -7031,6 +7265,247 @@ impl CitationReader {
                 check,
             }),
         }
+    }
+
+    /// Resolve (and cache) repo-confined constant/default header bindings for
+    /// `AnchorTarget::ApiKey` citations (issue #211).
+    ///
+    /// Gathers comment-stripped bindings in order from:
+    /// 1. the cited file,
+    /// 2. same-directory non-test siblings with the same extension,
+    /// 3. referenced same-repo package directories (parent directories whose
+    ///    Blood `namespace` is referenced, `pkg/...` / `src/...` paths matching
+    ///    a referenced Blood namespace, or Go imported package suffixes).
+    ///
+    /// All reads go through [`Self::load_source`] (strictly repo-confined) and
+    /// respect [`MAX_HEADER_BINDING_FILES`] and [`MAX_HEADER_BINDING_BYTES`].
+    fn header_bindings_for(
+        &self,
+        citation: &Citation,
+        target: &AnchorTarget,
+    ) -> Option<Arc<param_source::ExtractedBindings>> {
+        if !matches!(target, AnchorTarget::ApiKey(_)) {
+            return None;
+        }
+        if let Ok(cache) = self.header_bindings.lock()
+            && let Some(cached) = cache.get(&citation.file).cloned()
+        {
+            return Some(cached);
+        }
+        let cited_cached = self.load_source(&citation.file).ok()?;
+        let language = anchor_language(&cited_cached.resolved);
+        let syntax = lookup_syntax(language)?;
+        let ext = cited_cached
+            .resolved
+            .extension()
+            .and_then(OsStr::to_str)?
+            .to_owned();
+
+        let mut merged = param_source::ExtractedBindings::default();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut files_read = 0usize;
+        let mut bytes_read = 0usize;
+        let mut blood_refs: BTreeSet<String> = BTreeSet::new();
+        let mut go_imports: BTreeSet<String> = BTreeSet::new();
+
+        let ingest = |rel: &str,
+                      merged: &mut param_source::ExtractedBindings,
+                      visited: &mut BTreeSet<String>,
+                      files_read: &mut usize,
+                      bytes_read: &mut usize|
+         -> Option<String> {
+            let norm = rel.replace('\\', "/");
+            if visited.contains(&norm) || *files_read >= MAX_HEADER_BINDING_FILES {
+                return None;
+            }
+            let cached = self.load_source(&norm).ok()?;
+            let size = cached.content.len();
+            if bytes_read.saturating_add(size) > MAX_HEADER_BINDING_BYTES {
+                return None;
+            }
+            visited.insert(norm);
+            *files_read += 1;
+            *bytes_read += size;
+            let text = cached.full_anchor_text();
+            let literals = literal_spans(&text, language);
+            merged.merge(param_source::ExtractedBindings::extract(
+                syntax, &text, &literals,
+            ));
+            Some(text)
+        };
+
+        // 1. Cited file itself.
+        if let Some(text) = ingest(
+            &citation.file,
+            &mut merged,
+            &mut visited,
+            &mut files_read,
+            &mut bytes_read,
+        ) {
+            if syntax == Syntax::Blood {
+                blood_refs.extend(blood_referenced_prefixes(&text));
+            } else if syntax == Syntax::Go {
+                go_imports.extend(go_import_paths(&text));
+            }
+        }
+
+        // 2. Same-directory sibling files (same extension, non-test).
+        let cited_dir = Path::new(&citation.file)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        for sibling in list_same_ext_siblings(&self.repo_root, cited_dir, &ext) {
+            if let Some(text) = ingest(
+                &sibling,
+                &mut merged,
+                &mut visited,
+                &mut files_read,
+                &mut bytes_read,
+            ) {
+                if syntax == Syntax::Blood {
+                    blood_refs.extend(blood_referenced_prefixes(&text));
+                } else if syntax == Syntax::Go {
+                    go_imports.extend(go_import_paths(&text));
+                }
+            }
+        }
+
+        // 3. Referenced packages in the same repo (bounded, repo-confined).
+        if syntax == Syntax::Blood && !blood_refs.is_empty() {
+            let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+            let mut visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+            visited_dirs.insert(cited_dir.to_path_buf());
+
+            // Ancestor directories (e.g. `pkg/gate/http` -> `pkg/gate`).
+            let mut dir = cited_dir.to_path_buf();
+            for _ in 0..MAX_HEADER_BINDING_PARENT_LEVELS {
+                let Some(parent) = dir.parent() else {
+                    break;
+                };
+                if parent == dir {
+                    break;
+                }
+                dir = parent.to_path_buf();
+                if visited_dirs.insert(dir.clone()) {
+                    candidate_dirs.push(dir.clone());
+                }
+            }
+
+            // Direct namespace-to-directory mapping (e.g. `keel.gate.http` ->
+            // `pkg/gate/http`, `src/gate/http`, `gate/http`).
+            for ns in &blood_refs {
+                let segs: Vec<&str> = ns.split('.').collect();
+                if segs.len() >= 2 {
+                    let tail = segs[1..].join("/");
+                    for root in ["pkg", "src", ""] {
+                        let cand = if root.is_empty() {
+                            PathBuf::from(&tail)
+                        } else {
+                            PathBuf::from(root).join(&tail)
+                        };
+                        if visited_dirs.insert(cand.clone()) {
+                            candidate_dirs.push(cand);
+                        }
+                    }
+                }
+            }
+
+            // Process queue so a referenced package (e.g. `keel.gate.http`)
+            // can pull in its own referenced package (`keel.gate`).
+            let mut idx = 0usize;
+            while idx < candidate_dirs.len() && files_read < MAX_HEADER_BINDING_FILES {
+                let cand = candidate_dirs[idx].clone();
+                idx += 1;
+                let files = list_same_ext_siblings(&self.repo_root, &cand, &ext);
+                if files.is_empty() {
+                    continue;
+                }
+                // Verify at least one file declares a referenced namespace.
+                let mut matches_ref = false;
+                let mut preloaded: Vec<String> = Vec::new();
+                for rel in files {
+                    if files_read + preloaded.len() >= MAX_HEADER_BINDING_FILES {
+                        break;
+                    }
+                    let Ok(cached) = self.load_source(&rel) else {
+                        continue;
+                    };
+                    if bytes_read + cached.content.len() > MAX_HEADER_BINDING_BYTES {
+                        continue;
+                    }
+                    let text = cached.full_anchor_text();
+                    if let Some(ns) = blood_declared_namespace(&text)
+                        && blood_refs.contains(ns)
+                    {
+                        matches_ref = true;
+                    }
+                    preloaded.push(rel);
+                }
+                if !matches_ref {
+                    continue;
+                }
+                for rel in preloaded {
+                    if let Some(text) = ingest(
+                        &rel,
+                        &mut merged,
+                        &mut visited,
+                        &mut files_read,
+                        &mut bytes_read,
+                    ) {
+                        for new_ns in blood_referenced_prefixes(&text) {
+                            if blood_refs.insert(new_ns.clone()) {
+                                let segs: Vec<&str> = new_ns.split('.').collect();
+                                if segs.len() >= 2 {
+                                    let tail = segs[1..].join("/");
+                                    for root in ["pkg", "src", ""] {
+                                        let next_dir = if root.is_empty() {
+                                            PathBuf::from(&tail)
+                                        } else {
+                                            PathBuf::from(root).join(&tail)
+                                        };
+                                        if visited_dirs.insert(next_dir.clone()) {
+                                            candidate_dirs.push(next_dir);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if syntax == Syntax::Go && !go_imports.is_empty() {
+            for import_path in go_imports {
+                let segs: Vec<&str> = import_path.split('/').collect();
+                for start in 0..segs.len() {
+                    let tail = segs[start..].join("/");
+                    let cand = Path::new(&tail);
+                    if cand.is_absolute() || cand.components().any(|c| c == Component::ParentDir) {
+                        continue;
+                    }
+                    let files = list_same_ext_siblings(&self.repo_root, cand, &ext);
+                    if !files.is_empty() {
+                        for rel in files {
+                            let _ = ingest(
+                                &rel,
+                                &mut merged,
+                                &mut visited,
+                                &mut files_read,
+                                &mut bytes_read,
+                            );
+                        }
+                        break;
+                    }
+                }
+                if files_read >= MAX_HEADER_BINDING_FILES {
+                    break;
+                }
+            }
+        }
+
+        let arc = Arc::new(merged);
+        if let Ok(mut cache) = self.header_bindings.lock() {
+            cache.insert(citation.file.clone(), Arc::clone(&arc));
+        }
+        Some(arc)
     }
 
     /// The cited text for a target that is an allowed value, a bound or a
