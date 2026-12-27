@@ -551,8 +551,7 @@ pub fn derive_status_findings(
     for (status, response) in &route.responses {
         if status_is_contentless(status)
             || response.content_type.is_some()
-            || response.schema_ref.is_some()
-            || !response.properties.is_empty()
+            || response.has_schema()
             || !response.headers.is_empty()
             || response.description.is_some()
             || !status_has_body_evidence(status, evidence)
@@ -630,6 +629,7 @@ mod tests {
 
     fn response(content_type: Option<&str>, schema_ref: Option<&str>) -> ResponseDraft {
         ResponseDraft {
+            items: None,
             content_type: content_type.map(str::to_owned),
             schema_ref: schema_ref.map(str::to_owned),
             properties: BTreeMap::new(),

@@ -1145,6 +1145,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
@@ -1202,6 +1203,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("CreateRun".to_owned()),
                 properties: BTreeMap::new(),
@@ -1301,6 +1303,7 @@ fn case_path_parameter_missing(fixture: &Fixture) -> Actual {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -1467,6 +1470,7 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),

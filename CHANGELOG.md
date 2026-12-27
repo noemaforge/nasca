@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A route draft can describe a response whose body is a list. `items` on the response
+  says what an entry is, by `schema_ref` or inline, and is emitted as `type: array`.
+  Until now such a response had no body schema, so its shared schema was in the
+  contract without a use, and `nasca changes --profile port` failed on a port that
+  returns the same list from an unnamed type. The citation of the entries has to show
+  the name of their shared schema, or the response's status for inline ones.
+  `nasca verify`, live probes, completeness and the schema queries read them too.
+
 ### Fixed
 
 - Request parameters are recognised in Blood source. A header cited at

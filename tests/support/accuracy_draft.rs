@@ -282,6 +282,7 @@ impl ScriptedDrafter {
                 responses.insert(
                     code.to_string(),
                     ResponseDraft {
+                        items: None,
                         content_type: None,
                         schema_ref: None,
                         properties: BTreeMap::new(),
@@ -298,6 +299,7 @@ impl ScriptedDrafter {
                 responses.insert(
                     code.to_string(),
                     ResponseDraft {
+                        items: None,
                         content_type: None,
                         schema_ref: None,
                         properties: BTreeMap::new(),
@@ -331,6 +333,7 @@ impl ScriptedDrafter {
         responses.insert(
             success_status.to_string(),
             ResponseDraft {
+                items: None,
                 content_type: success_schema.map(|_| "application/json".to_owned()),
                 schema_ref: success_schema.map(str::to_owned),
                 properties: BTreeMap::new(),
@@ -368,6 +371,7 @@ impl ScriptedDrafter {
         responses.insert(
             status.to_string(),
             ResponseDraft {
+                items: None,
                 content_type: response_type
                     .as_ref()
                     .map(|_| "application/json".to_owned()),
@@ -409,6 +413,7 @@ impl ScriptedDrafter {
             responses.insert(
                 status.to_string(),
                 ResponseDraft {
+                    items: None,
                     content_type: response_type
                         .as_ref()
                         .map(|_| "application/json".to_owned()),
@@ -443,6 +448,7 @@ fn add_middleware_unauthorized(
     }
     if let Some(citation) = first_line_citation(&handler.file, lines, "StatusCode::UNAUTHORIZED") {
         responses.entry("401".to_owned()).or_insert(ResponseDraft {
+            items: None,
             content_type: None,
             schema_ref: None,
             properties: BTreeMap::new(),

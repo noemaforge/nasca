@@ -558,6 +558,7 @@ class RawView(HomeAssistantView):
         responses: std::collections::BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: std::collections::BTreeMap::new(),
@@ -799,6 +800,7 @@ async fn get_file() -> Json<String> {
         responses: std::collections::BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: std::collections::BTreeMap::new(),

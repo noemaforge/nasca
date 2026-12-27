@@ -179,7 +179,7 @@ output. The misses above are expected on this baseline and split into:
 
 | Miss | Kinds | Status |
 |---|---|---|
-| Array response wrappers (`Vec<T>`, `T[]`, `list[T]`) | Response body shape | Open contract limitation |
+| Array response wrappers (`Vec<T>`, `T[]`, `list[T]`) | Response body shape | Open here: the scripted drafter does not use the `items` of a response |
 | Scalars and non-object response schemas | Response body shape | Open contract limitation (measured by `GET /version`) |
 | Error-branch schemas parked as unreachable | Schema recall, response body, evidence | Open discovery limitation |
 | TS `T \| null` loses nullability and requiredness | Schema property type, required | Open adapter mapping limitation |

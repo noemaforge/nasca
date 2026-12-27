@@ -247,15 +247,44 @@ Route-specific fields:
   `ConflictingBodySchema`; declaring neither is `MissingRequestBodySchema`.
 - `responses` maps status keys to objects with `citation`, optional
   `content_type`, optional `description`, optional `headers` (each a typed
-  field with its own citation), and either `schema_ref` or inline `properties`
-  (again never both); a response may have neither for a status-only entry.
+  field with its own citation), and at most one of `schema_ref`, inline
+  `properties` and `items`; a response may have none for a status-only entry.
+  `items` is for a body that is a JSON array, and is emitted as
+  `type: array`. It describes one entry in the shape of a property: a
+  `schema_ref`, or a `schema_type` with inline `properties` or nested `items`.
+  An entry has no name to cite, so allowed values, bounds and patterns are
+  rejected on it; put them on a shared schema.
+
+  ```json
+  "200": {
+    "content_type": "application/json",
+    "items": {
+      "schema_type": "object",
+      "schema_ref": "RunSummary",
+      "citation": {
+        "file": "sim/src/server.rs",
+        "start_line": 470,
+        "end_line": 470,
+        "snippet": "async fn list_runs() -> Json<Vec<RunSummary>> {"
+      }
+    },
+    "citation": {
+      "file": "sim/src/server.rs",
+      "start_line": 470,
+      "end_line": 470,
+      "snippet": "async fn list_runs() -> Json<Vec<RunSummary>> {"
+    }
+  }
+  ```
+
 - `security` has `scheme` from `api_key`, `bearer`, `basic`, `digest`,
   `oauth2`, `openIdConnect`; `name`; optional `header_name` (the `apiKey`
   header name override); and `citation`. Verified schemes are lifted into
   `components.securitySchemes`; when `header_name` is absent, the emitter uses
   `name` as the `apiKey` header name.
-- `$ref` targets are schema names in `request_body.schema_ref` or
-  `responses.<status>.schema_ref`; the emitter renders
+- `$ref` targets are schema names in `request_body.schema_ref`,
+  `responses.<status>.schema_ref` or
+  `responses.<status>.items.schema_ref`; the emitter renders
   `#/components/schemas/<escaped name>` and rejects dangling references.
 - `summary` and all `description` fields carry no citation. They are kept as
   `inferred` only when their parent pointer verified and are dropped otherwise.
@@ -614,8 +643,11 @@ schemas the nearest property/schema/header/response/parameter/security-scheme
 token while walking back over trailing `/items` markers. For a route
 request-body `$ref`, the identifier is the referenced schema name at the
 extraction site. For a route `schema_ref` response, the reference is carried
-on the status element, whose citation is anchored as a status code. Inline
-request-body fields are anchored individually.
+on the status element, whose citation is anchored as a status code. The `items`
+of a list response are anchored by the name of their shared schema; inline ones
+by the status of the response, and their fields individually. For a status such as
+`default` or `2XX`, inline `items` need only a citation that matches the source.
+Inline request-body fields are anchored individually.
 
 #### `StatusCode`
 

@@ -37,8 +37,9 @@ explicitly), `--allow-remote`, `--confirm-remote`, `--check-unauthenticated`,
   `$.items[0].id`/`$.data[0].id`/`$.results[0].id` for a list wrapper. A
   collection route whose drafted schema is a scalar `$ref` (not an array
   schema) cannot be statically recognized as an array-wrapped list response,
-  so it may save a scalar id field but not `$.items[0].id`; document/review
-  that limitation when drafting list endpoints as scalar refs.
+  so it may save a scalar id field but not `$.items[0].id`. Draft a list
+  endpoint with the response's `items` instead. It gets no `save` hint, because
+  a saved path starts with a field name (`$.`).
 - **Chains:** path placeholders are any non-empty `{...}`/`<...>`/`:...`
   segment (hyphens and dots included, e.g. `{user-id}` → `{{user_id}}`);
   constrained forms (`{id:[0-9]+}`, `<int:id>`) extract the parameter name,
@@ -471,6 +472,9 @@ never appends new elements.
   non-empty array was actually observed; a confirmed item upgrades
   `/items` and recurses into its nested object properties. An absent or empty
   array skips `/items` entirely: no confirm and no requeue for the item schema.
+- **List responses:** when a response has `items`, the first entry of the body is
+  reconciled in the same way at `/paths/.../responses/<status>/items`. The fields
+  of a shared schema upgrade that schema, as they do for `schema_ref`.
 - **Headers and parameters:** the probe reconciler confirms response statuses,
   response fields, array items, and the security element described below; it
   does not reconcile parameters or response headers. Updates target only
@@ -517,12 +521,14 @@ the runner happened to parse a body:
 For JSON routes:
 
 - A response with no parsed JSON (empty or invalid JSON) while the draft
-  expects a body (`schema_ref`, inline properties, or an observed JSON
+  expects a body (`schema_ref`, inline properties, `items`, or an observed JSON
   content type) requeues the matched `/responses/<key>` pointer as
   `typeMismatch` with expected `json` and observed `invalid-json`, with no
   status update. When no body is expected, the status is confirmed.
 - A non-object JSON body requeues the `/responses/<key>` pointer as
-  `typeMismatch` with expected `object` and no status update.
+  `typeMismatch` with expected `object` and no status update. For a response
+  with `items`, the same holds for a body that is not an array, with expected
+  `array`.
 - A dangling `schema_ref` (schema not present in the verified fragment map)
   requeues the `/responses/<key>` pointer as `undocumentedField` with expected
   the schema name and no status update.

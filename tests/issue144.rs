@@ -225,6 +225,7 @@ fn submit_route_fragment(
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some(schema_ref.to_owned()),
                 properties: BTreeMap::new(),

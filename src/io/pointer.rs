@@ -434,11 +434,11 @@ pub fn flatten_fragment(fragment: &DraftFragment) -> Vec<FragmentElement> {
 ///    `/properties/...` fields (and nested `/properties/...` / `/items`);
 /// 5. responses in status-key order (`/responses/{status}`) plus their
 ///    descriptions, `/headers/{header}` subtrees (including nested header
-///    fields), and inline `/properties/...` fields;
+///    fields), inline `/properties/...` fields, and the `/items` of a list;
 /// 6. optional `security` requirement (`/security`).
 ///
 /// `ref_target` is populated with the canonical schema pointer for a
-/// `schema_ref` on the request body or a response. The handler citation is
+/// `schema_ref` on the request body, a response or the entries of a list. The handler citation is
 /// supporting context and is not a separate pointer element.
 #[must_use]
 pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
@@ -539,6 +539,14 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
                 );
             }
         }
+        if let Some(items) = &response.items {
+            flatten_typed_property(
+                append_token(&pointer, "items"),
+                items,
+                ElementKind::ResponseField,
+                &mut out,
+            );
+        }
     }
     if let Some(security) = &route.security {
         out.push(FragmentElement {
@@ -623,6 +631,28 @@ fn flatten_property_with_kind(
     if let Some(items) = &property.items {
         flatten_property_with_kind(append_token(&pointer, "items"), items, kind, out);
     }
+}
+
+/// The status of the response whose body `pointer` is, with how many `/items`
+/// follow it. Such an element has no name of its own, unlike a property.
+#[must_use]
+pub fn response_body_status(pointer: &str) -> Option<(String, usize)> {
+    let mut tokens = pointer.split('/').skip(1);
+    if tokens.next()? == "paths" {
+        tokens.next()?;
+    }
+    if tokens.next()? != "responses" {
+        return None;
+    }
+    let status = unescape_token(tokens.next()?).ok()?;
+    let mut depth = 0;
+    for token in tokens {
+        if token != "items" {
+            return None;
+        }
+        depth += 1;
+    }
+    Some((status, depth))
 }
 
 /// The pointer of an allowed value: `{element}/enum/{index}`.
@@ -748,6 +778,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_response_body_and_its_entries_have_a_body_status() {
+        for (pointer, expected) in [
+            ("/paths/GET ~1a/responses/200", Some(("200", 0))),
+            ("/paths/GET ~1a/responses/200/items", Some(("200", 1))),
+            (
+                "/x-static-fallback/responses/default/items/items",
+                Some(("default", 2)),
+            ),
+            ("/paths/GET ~1a/responses/200/items/properties/id", None),
+            ("/paths/GET ~1a/responses/200/headers/items", None),
+            ("/paths/GET ~1a/responses/200/properties/items", None),
+            ("/paths/GET ~1a/requestBody/items", None),
+            ("/components/schemas/responses/properties/items", None),
+            (
+                "/components/schemas/A/properties/responses/properties/items",
+                None,
+            ),
+        ] {
+            let expected =
+                expected.map(|(status, depth): (&str, usize)| (status.to_owned(), depth));
+            assert_eq!(response_body_status(pointer), expected, "{pointer}");
+        }
+    }
+
+    #[test]
     fn token_escaping_roundtrips_and_rejects_malformed() {
         assert_eq!(escape_token("a/b~c"), "a~1b~0c");
         assert_eq!(escape_token("plain"), "plain");
@@ -837,6 +892,7 @@ mod tests {
         responses.insert(
             "200".to_owned(),
             crate::core::fragment::ResponseDraft {
+                items: None,
                 content_type: Some("text/html".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -1196,6 +1252,7 @@ mod tests {
         responses.insert(
             "201".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
@@ -1207,6 +1264,7 @@ mod tests {
         responses.insert(
             "400".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: response_properties,
@@ -1218,6 +1276,7 @@ mod tests {
         responses.insert(
             "default".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -1379,6 +1438,7 @@ mod tests {
         minimal.responses = BTreeMap::from([(
             "204".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),

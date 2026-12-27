@@ -1598,13 +1598,23 @@ impl<'a> Emitter<'a> {
             }
             entries.push(("headers".to_owned(), Yaml::Map(headers)));
         }
-        let has_schema = response.schema_ref.is_some() || !response.properties.is_empty();
-        if has_schema || response.content_type.is_some() {
+        if response.has_schema() || response.content_type.is_some() {
             let media_type = response
                 .content_type
                 .clone()
                 .unwrap_or_else(|| "application/json".to_owned());
-            let mut media_value = if has_schema {
+            let mut media_value = if let Some(items) = &response.items {
+                let items = self.build_schema_node(
+                    &append_token(pointer, "items"),
+                    items,
+                    Evidence::Cited,
+                )?;
+                let schema = Yaml::Map(vec![
+                    ("type".to_owned(), Yaml::Str("array".to_owned())),
+                    ("items".to_owned(), items),
+                ]);
+                vec![("schema".to_owned(), schema)]
+            } else if response.has_schema() {
                 let schema = self.build_body_schema(
                     pointer,
                     response.schema_ref.as_deref(),
@@ -2368,6 +2378,7 @@ mod tests {
         responses.insert(
             "201".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
@@ -2384,6 +2395,7 @@ mod tests {
         responses.insert(
             "401".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -2475,6 +2487,7 @@ mod tests {
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties,
@@ -2520,6 +2533,7 @@ mod tests {
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("text/event-stream".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3102,6 +3116,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3184,6 +3199,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3490,6 +3506,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/vnd.test+json".to_owned()),
                 schema_ref: Some("Weird/Name".to_owned()),
                 properties: BTreeMap::new(),
@@ -3611,6 +3628,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3825,6 +3843,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3891,6 +3910,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("text/html".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -3954,6 +3974,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("text/html".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -4017,6 +4038,7 @@ components:
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),

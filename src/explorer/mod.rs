@@ -595,7 +595,7 @@ fn collect_refs(fragments: &[VerifiedFragment]) -> Vec<RefEdge> {
             });
         }
         for (status, response) in &route.responses {
-            if let Some(name) = &response.schema_ref {
+            if let Some(name) = response.schema_name() {
                 refs.push(RefEdge {
                     from: append_token(&append_token(&base, "responses"), status),
                     to: schema_pointer(name),
@@ -700,6 +700,13 @@ fn collect_descriptions(fragments: &[VerifiedFragment]) -> BTreeMap<String, Stri
                         &append_token(&pointer, "properties"),
                         &response.properties,
                     );
+                    if let Some(items) = &response.items {
+                        collect_property_description(
+                            &mut descriptions,
+                            &append_token(&pointer, "items"),
+                            items,
+                        );
+                    }
                     for (header, draft) in &response.headers {
                         let header_pointer =
                             append_token(&append_token(&pointer, "headers"), header);
@@ -848,6 +855,7 @@ mod tests {
         responses.insert(
             "200".to_owned(),
             crate::core::fragment::ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("Thing".to_owned()),
                 properties: BTreeMap::new(),

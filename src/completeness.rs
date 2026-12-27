@@ -1041,8 +1041,7 @@ fn classify_response_schema(
     let mut applicable = 0usize;
     for (status, response) in &fragment.responses {
         let pointer = append_token(&responses, status);
-        let has_schema = response.schema_ref.is_some() || !response.properties.is_empty();
-        if has_schema {
+        if response.has_schema() {
             applicable += 1;
             match kept.get(&pointer) {
                 Some(grade) => {
@@ -1052,6 +1051,14 @@ fn classify_response_schema(
                         &response.properties,
                         kept,
                     );
+                    if let Some(items) = &response.items {
+                        collect_missing_property(
+                            append_token(&pointer, "items"),
+                            items,
+                            kept,
+                            &mut missing,
+                        );
+                    }
                     let headers = append_token(&pointer, "headers");
                     for (name, header) in &response.headers {
                         collect_missing_property(
@@ -1539,8 +1546,8 @@ fn referenced_schema_names(
             names.insert(name.clone());
         }
         for response in fragment.responses.values() {
-            if let Some(name) = &response.schema_ref {
-                names.insert(name.clone());
+            if let Some(name) = response.schema_name() {
+                names.insert(name.to_owned());
             }
         }
     }
@@ -1903,6 +1910,7 @@ mod tests {
 
     fn response_with_schema() -> ResponseDraft {
         ResponseDraft {
+            items: None,
             content_type: Some("application/json".to_owned()),
             schema_ref: Some("RunSummary".to_owned()),
             properties: BTreeMap::new(),
@@ -1914,6 +1922,7 @@ mod tests {
 
     fn response_without_schema() -> ResponseDraft {
         ResponseDraft {
+            items: None,
             content_type: None,
             schema_ref: None,
             properties: BTreeMap::new(),
@@ -3132,6 +3141,7 @@ mod tests {
         fragment.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([(
@@ -3257,6 +3267,7 @@ mod tests {
         fragment.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([(

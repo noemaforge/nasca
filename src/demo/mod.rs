@@ -984,6 +984,7 @@ fn response(
     description: Option<String>,
 ) -> ResponseDraft {
     ResponseDraft {
+        items: None,
         content_type: schema_ref.as_ref().map(|_| "application/json".to_owned()),
         schema_ref,
         properties: BTreeMap::new(),

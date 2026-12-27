@@ -88,6 +88,7 @@ fn seed_bare_route(repo: &Path) -> App {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
