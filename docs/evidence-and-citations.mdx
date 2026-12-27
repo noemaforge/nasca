@@ -629,7 +629,7 @@ header:
 | C# | `Response.Headers.Append(...)`, `Response.Headers.Add(...)` |
 | PHP | `$response->header(...)`, `response()->header(...)`, `$response->headers->set(...)` |
 | Ruby | `response.set_header(...)`, `response.add_header(...)` |
-| Blood | `.with_header(...)`, `.with_added_header(...)` |
+| Blood | `.with_header(...)`, `.with_added_header(...)`, `Header { name: "...", value: ... }` |
 
 Go's `req.Header.Set(...)` sets a header of an outgoing request and does not
 count. In Actix and Blood the calls are the same for requests and responses, so
@@ -661,7 +661,7 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
 - **Non-`200` (`201`, `204`, `400`, `401`, `404`, `422`, and so on):** must
   match the numeric literal or an adapter-declared status symbol for that
   exact code. Implicit-OK markers are never accepted for non-200 codes.
-- **Blood** has no adapter. A call that makes a response with one status, by its
+- **Blood** (see [Adapters](./adapters.mdx)). A call that makes a response with one status, by its
   full name, is evidence of that status: `http.ResponseHead.ok()`,
   `http.ResponseHead.sse()`, `http.Response.ok(...)` and `http.With.ok(...)` of
   `200`, `http.With.created(...)` of `201`, `http.Response.no_content()` of `204`,
@@ -699,7 +699,12 @@ a usual name: `req`, `request`, `wire`, `head`, `rx`, `raw`, or `r` for the
 `http.At<R>` of a mounted handler. A read from another service's response, such as
 `resp.Header.Get(...)`, does not count. Neither does a read from a request that
 the code sent (`resp.request.headers[...]`), an assignment to the header or its
-deletion. In Rust, `headers.get(...)` and `parts.headers.get(...)` count, and
+deletion. When a header lookup or `api_key` check passes a constant or
+config-default identifier (such as `g.passcodeHeader` or
+`DEFAULT_PASSCODE_HEADER`), Nasca resolves unambiguous string-constant bindings
+across the cited span, file, non-test siblings, and referenced same-repo
+packages; conflicting bindings and cycles fail closed. In Rust,
+`headers.get(...)` and `parts.headers.get(...)` count, and
 Nasca does not see whether `headers` or `parts` was taken from a response.
 
 This shows that the code reads the header, not that the route refuses a request

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Built-in `blood` framework adapter for `nasca discover` (#212). Discovers HTTP
+  routes from `http.RouterBuilder` (`add` / `add_with_plan`, including `Route.of`
+  dispatch resolution and handler `schema_seeds`) and `@derive(http.Api)`
+  services (`@http.get` .. `@http.options` with `layer` handler resolution), and
+  discovers `@derive(std.Json)` shared schemas with `@std.Json(...)` field
+  attributes (`rename` / `name`, `omit_empty`, `skip`, `raw: true`) using the
+  formally proved Blood lexical scanner. Excludes `*_tests.blood`,
+  `*_test.blood`, `tests/`, and `testdata/` by default unless
+  `--include-tests` is passed.
+
+### Fixed
+
+- Blood `Header { name: "<literal>", value: ... }` struct literals now anchor
+  response headers (`HeaderUse::Set`) in either field order, including
+  qualified `wire.Header { ... }` forms and multiline literals without a
+  trailing comma (#210). Missing or empty `value:` fields, non-`Header`
+  structs, nested/shadowed fields, and unbound identifiers are refused, and
+  response literals never leak into `HeaderUse::Read` or `ApiKey` anchoring.
+  Modelled as `Shape.labelledWith` in `formal/NascaProofs/ParamKey.lean`.
+
+- Request header and `api_key` anchoring now resolves unambiguous constant and
+  config-default header-name bindings (including Go `const` / `var` / empty-check
+  defaults and Blood `const` / field defaults / simple `str` getters) across the
+  cited span, file, non-test siblings, and referenced same-repo packages (#211).
+  Binding resolution is repo-confined, symlink-safe, and bounded, and fails
+  closed on ambiguity, cycles, runtime expressions, foreign requests, and
+  setters. Modelled with `BindingRhs`, `resolve`, and `keyAnchorsWith` in
+  `formal/NascaProofs/ParamKey.lean`.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added
