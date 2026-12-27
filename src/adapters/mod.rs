@@ -42,6 +42,7 @@ use crate::core::discovery::{
 use crate::core::fragment::{Citation, EnumValue, SchemaType, is_valid_route_path};
 use crate::io::citation_reader::AnchorRules;
 
+pub mod blood;
 pub mod express;
 pub mod fallback;
 pub mod fastapi;
@@ -60,6 +61,7 @@ pub mod path_template {
     };
 }
 
+pub use blood::BloodAdapter;
 pub use express::ExpressAdapter;
 pub use fallback::{
     CitedElement, RegisterRouteError, RegisterRouteRequest, RegisterRouteResult, RouteVerification,
@@ -793,7 +795,7 @@ impl AdapterRegistry {
     }
 
     /// A registry with the built-in adapters (`rust-axum`, `python-ha`,
-    /// `express`, `fastapi`, `go`) registered in that order.
+    /// `express`, `fastapi`, `go`, `blood`) registered in that order.
     #[must_use]
     pub fn with_builtin_adapters() -> Self {
         let mut registry = Self::new();
@@ -812,6 +814,9 @@ impl AdapterRegistry {
         registry
             .register(Box::new(GoAdapter))
             .expect("go is not yet registered");
+        registry
+            .register(Box::new(BloodAdapter))
+            .expect("blood is not yet registered");
         registry
     }
 
@@ -1372,15 +1377,26 @@ mod tests {
     fn trait_is_object_safe_and_builtin_adapters_implement_it() {
         fn takes_object_safe(_adapter: &dyn FrameworkAdapter) {}
 
-        let adapters: [Box<dyn FrameworkAdapter>; 5] = [
+        let adapters: [Box<dyn FrameworkAdapter>; 6] = [
             Box::new(RustAxumAdapter),
             Box::new(PythonHaAdapter),
             Box::new(ExpressAdapter),
             Box::new(FastApiAdapter),
             Box::new(GoAdapter),
+            Box::new(BloodAdapter),
         ];
         let ids: Vec<&'static str> = adapters.iter().map(|adapter| adapter.id()).collect();
-        assert_eq!(ids, ["rust-axum", "python-ha", "express", "fastapi", "go"]);
+        assert_eq!(
+            ids,
+            [
+                "rust-axum",
+                "python-ha",
+                "express",
+                "fastapi",
+                "go",
+                "blood"
+            ]
+        );
         for adapter in &adapters {
             takes_object_safe(adapter.as_ref());
             // Trait methods are callable through the trait object.
@@ -1394,9 +1410,16 @@ mod tests {
         let registry = AdapterRegistry::with_builtin_adapters();
         assert_eq!(
             registry.adapter_ids(),
-            ["rust-axum", "python-ha", "express", "fastapi", "go"]
+            [
+                "rust-axum",
+                "python-ha",
+                "express",
+                "fastapi",
+                "go",
+                "blood"
+            ]
         );
-        assert_eq!(registry.iter().count(), 5);
+        assert_eq!(registry.iter().count(), 6);
     }
 
     #[test]
