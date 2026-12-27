@@ -1,0 +1,70 @@
+---
+title: "Nasca 0.9.0"
+description: "Describe responses whose body is a list, and check ports to Blood: request parameters, string literals and fixed statuses in Blood source are now read correctly."
+sidebar:
+  label: "0.9.0"
+  order: 0
+---
+
+import { Badge } from '@astrojs/starlight/components';
+
+Nasca 0.9.0 closes gaps that made the port gate refuse correct ports. A draft
+can now describe a response whose body is a list, and citations into Blood
+source are read by Blood's own rules. The Lean audit now covers 685 theorems.
+As before, the binary makes no model calls.
+
+For the full list, see the [0.9.0 changelog entry](https://github.com/noemaforge/nasca/blob/main/CHANGELOG.md#090---2026-12-27).
+
+Install or upgrade with `brew install noemaforge/tap/nasca` /
+`brew upgrade nasca`, or `cargo install nasca --locked`. See
+[Installation](../installation.mdx) for other options.
+
+## Before you upgrade
+
+<Badge text="Changed" variant="caution" />
+
+- **Blood contracts may need new citations.** A parameter must be named by the
+  key that the code reads, as in the other languages. A contract that names one
+  after the variable instead now fails `nasca verify` with `anchorMismatch`.
+- **A call that sets a header in Blood**, such as `req.header("X-Key", value)`,
+  is no longer evidence that a route reads an API key.
+- **Text in a Blood string that spans lines** is no longer evidence.
+- **Workflows that pin the Action** (`noemaforge/nasca@v0.8.0`) need the new
+  tag.
+
+The workspace format and the format of `evidence.json` do not change.
+
+## Responses that are lists
+
+<Badge text="Added" variant="success" />
+
+A response in a route draft can have `items`, which describes one entry of the
+list by `schema_ref` or inline. It is emitted as `type: array`. The citation of
+the entries has to show the name of their shared schema, or the status of the
+response for inline ones.
+
+Until now such a response had no body schema, so `nasca changes --profile port`
+failed on a port that returns the same list from an unnamed type. `nasca verify`,
+live probes, completeness and the schema queries read the entries too. See
+[Evidence and citations](../evidence-and-citations.mdx).
+
+## Citations into Blood
+
+<Badge text="Fixed" variant="note" />
+
+- **Request parameters:** lookups of headers, cookies, query and path parameters
+  in `pkg/http` are recognised, and so are the attributes that bind one, such as
+  `@http.headers(tenant: "X-Tenant")`.
+- **Strings:** raw strings, strings over several lines and strings inside each
+  other are read correctly. A backslash in `r"C:\"` no longer swaps code and text
+  in the rest of the line.
+- **Statuses:** `http.ResponseHead.ok()` is evidence of status 200, and so are
+  the other functions of `pkg/http` that fix a status, such as
+  `http.Response.no_content()` for 204.
+
+## Known limits
+
+- Request bodies that are lists cannot be drafted.
+- A generated probe plan gives no `save` hint for a list response.
+- Allowed values, bounds and patterns cannot be set directly on the entries of a
+  list. Put them on a shared schema.
