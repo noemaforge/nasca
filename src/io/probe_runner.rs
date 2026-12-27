@@ -3163,9 +3163,8 @@ impl Reconciler {
             // Empty or unparseable body on a JSON route. `StepOutcome` exposes
             // only parsed JSON (`response_json: None`) plus the observed
             // Content-Type for both cases, so handle them deterministically.
-            let expects_body = draft.schema_ref.is_some()
-                || !draft.properties.is_empty()
-                || observed_content_type.is_some_and(is_json_media_type);
+            let expects_body =
+                draft.has_schema() || observed_content_type.is_some_and(is_json_media_type);
             if expects_body {
                 // Requeue the response status pointer instead of confirming
                 // it: this body mismatch must not upgrade the same pointer.
@@ -3227,49 +3226,91 @@ impl Reconciler {
         response: &serde_json::Value,
     ) {
         let response_ptr = response_status_pointer(target.route, matched_key);
-        let object = match response {
-            serde_json::Value::Object(map) => map,
-            _ => {
-                // A non-object JSON body: requeue the response body as a type
-                // mismatch, without confirming the status pointer.
-                let sanitized = self.sanitized_response.clone();
-                self.mismatched += 1;
-                self.requeues.push(ProbeRequeue {
-                    task_id: target.route_task_id.to_owned(),
-                    target_key: target.route.target_key(),
-                    pointer: Some(response_ptr),
-                    // The pointer is the response status entry, which
-                    // `flatten_route_fragment` types as `statusCode`.
-                    element_kind: Some(ElementKind::StatusCode.as_str().to_owned()),
-                    verdict: ProbeVerdict::TypeMismatch.as_str().to_owned(),
-                    expected: Some("object".to_owned()),
-                    observed: Some(prim_spelling(json_value_to_prim(response)).to_owned()),
-                    http_status: Some(status),
-                    response_json: sanitized,
-                });
+        if let Some(items) = draft.items.as_deref() {
+            let serde_json::Value::Array(entries) = response else {
+                self.requeue_body(
+                    status,
+                    target,
+                    response_ptr,
+                    ProbeVerdict::TypeMismatch,
+                    "array",
+                    Some(prim_spelling(json_value_to_prim(response))),
+                );
                 return;
+            };
+            // As for an array property, an empty list says nothing about its
+            // entries, and only the first entry is read.
+            let shared = match items.schema_ref.as_deref() {
+                Some(name) => match target.schemas.get(name) {
+                    Some(schema) => Some(schema),
+                    None => {
+                        self.requeue_body(
+                            status,
+                            target,
+                            response_ptr,
+                            ProbeVerdict::UndocumentedField,
+                            name,
+                            None,
+                        );
+                        return;
+                    }
+                },
+                None => None,
+            };
+            self.confirm_status(target, matched_key, draft);
+            let Some(first) = entries.first() else {
+                return;
+            };
+            let confirmed = self.reconcile_items(
+                first,
+                items,
+                shared.map_or(items.schema_type, |schema| schema.schema_type),
+                &append_token(&response_ptr, "items"),
+                target.route_task_id,
+                &target.route.target_key(),
+                SchemaOrigin::Inline,
+            );
+            if confirmed
+                && let Some(schema) = shared
+                && let serde_json::Value::Object(entry) = first
+            {
+                self.reconcile_properties(
+                    entry,
+                    &schema.properties,
+                    &schema_pointer(&schema.name),
+                    &schema.task_id,
+                    &schema.name,
+                    SchemaOrigin::Shared,
+                );
             }
+            return;
+        }
+        let serde_json::Value::Object(object) = response else {
+            // A non-object JSON body: requeue the response body as a type
+            // mismatch, without confirming the status pointer.
+            self.requeue_body(
+                status,
+                target,
+                response_ptr,
+                ProbeVerdict::TypeMismatch,
+                "object",
+                Some(prim_spelling(json_value_to_prim(response))),
+            );
+            return;
         };
 
         if let Some(schema_name) = draft.schema_ref.as_deref() {
             let Some(schema) = target.schemas.get(schema_name) else {
                 // Dangling ref at probe time: requeue as undocumented, without
                 // confirming the status pointer.
-                let sanitized = self.sanitized_response.clone();
-                self.mismatched += 1;
-                self.requeues.push(ProbeRequeue {
-                    task_id: target.route_task_id.to_owned(),
-                    target_key: target.route.target_key(),
-                    pointer: Some(response_ptr),
-                    // The pointer is the response status entry, which
-                    // `flatten_route_fragment` types as `statusCode`.
-                    element_kind: Some(ElementKind::StatusCode.as_str().to_owned()),
-                    verdict: ProbeVerdict::UndocumentedField.as_str().to_owned(),
-                    expected: Some(schema_name.to_owned()),
-                    observed: None,
-                    http_status: Some(status),
-                    response_json: sanitized,
-                });
+                self.requeue_body(
+                    status,
+                    target,
+                    response_ptr,
+                    ProbeVerdict::UndocumentedField,
+                    schema_name,
+                    None,
+                );
                 return;
             };
             self.confirm_status(target, matched_key, draft);
@@ -3295,6 +3336,98 @@ impl Reconciler {
                 SchemaOrigin::Inline,
             );
         }
+    }
+
+    /// Requeue the response status entry for a body that is not what the draft
+    /// says.
+    fn requeue_body(
+        &mut self,
+        status: u16,
+        target: &ProbeTarget<'_>,
+        response_ptr: String,
+        verdict: ProbeVerdict,
+        expected: &str,
+        observed: Option<&str>,
+    ) {
+        let sanitized = self.sanitized_response.clone();
+        self.mismatched += 1;
+        self.requeues.push(ProbeRequeue {
+            task_id: target.route_task_id.to_owned(),
+            target_key: target.route.target_key(),
+            pointer: Some(response_ptr),
+            // The pointer is the response status entry, which
+            // `flatten_route_fragment` types as `statusCode`.
+            element_kind: Some(ElementKind::StatusCode.as_str().to_owned()),
+            verdict: verdict.as_str().to_owned(),
+            expected: Some(expected.to_owned()),
+            observed: observed.map(str::to_owned),
+            http_status: Some(status),
+            response_json: sanitized,
+        });
+    }
+
+    /// Reconcile the first entry of an array with the drafted `items`, whose
+    /// type is `schema_type`, and say whether the type was confirmed.
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_items(
+        &mut self,
+        first: &serde_json::Value,
+        items: &PropertyDraft,
+        schema_type: SchemaType,
+        items_pointer: &str,
+        owning_task: &str,
+        target_key: &str,
+        origin: SchemaOrigin,
+    ) -> bool {
+        let element_kind = origin.element_kind();
+        let presence = json_value_to_presence(Some(first));
+        let expected = schema_type_to_prim(schema_type);
+        let verdict = verdict_of(Observation {
+            status_ok: true,
+            expected: Some(expected),
+            required: true,
+            observed: presence,
+        });
+        if verdict != ProbeVerdict::Confirmed {
+            let sanitized = self.sanitized_response.clone();
+            self.mismatched += 1;
+            self.requeues.push(ProbeRequeue {
+                task_id: owning_task.to_owned(),
+                target_key: target_key.to_owned(),
+                pointer: Some(items_pointer.to_owned()),
+                element_kind: Some(element_kind.as_str().to_owned()),
+                verdict: verdict.as_str().to_owned(),
+                expected: Some(prim_spelling(expected).to_owned()),
+                observed: match presence {
+                    ObservedPresence::Missing => None,
+                    ObservedPresence::Present(prim) => Some(prim_spelling(prim).to_owned()),
+                },
+                http_status: self.step_status,
+                response_json: sanitized,
+            });
+            return false;
+        }
+        self.confirm_element(
+            items_pointer,
+            element_kind,
+            owning_task,
+            origin.default_grade(schema_type),
+            Some(items.citation.clone()),
+            presence_spelling(presence),
+        );
+        if let serde_json::Value::Object(nested) = first
+            && !items.properties.is_empty()
+        {
+            self.reconcile_properties(
+                nested,
+                &items.properties,
+                items_pointer,
+                owning_task,
+                target_key,
+                origin,
+            );
+        }
+        true
     }
 
     /// Reconcile one object level: documented fields (recursing into nested
@@ -3353,57 +3486,15 @@ impl Reconciler {
                         _ => None,
                     }
                 {
-                    let items_presence = json_value_to_presence(Some(first));
-                    let items_expected = schema_type_to_prim(items.schema_type);
-                    let items_observation = Observation {
-                        status_ok: true,
-                        expected: Some(items_expected),
-                        required: true,
-                        observed: items_presence,
-                    };
-                    let items_verdict = verdict_of(items_observation);
-                    let items_pointer = append_token(&pointer, "items");
-                    if items_verdict == ProbeVerdict::Confirmed {
-                        self.confirm_element(
-                            &items_pointer,
-                            element_kind,
-                            owning_task,
-                            origin.default_grade(items.schema_type),
-                            Some(items.citation.clone()),
-                            presence_spelling(items_presence),
-                        );
-                        if let serde_json::Value::Object(nested) = first
-                            && !items.properties.is_empty()
-                        {
-                            self.reconcile_properties(
-                                nested,
-                                &items.properties,
-                                &items_pointer,
-                                owning_task,
-                                target_key,
-                                origin,
-                            );
-                        }
-                    } else {
-                        let sanitized = self.sanitized_response.clone();
-                        self.mismatched += 1;
-                        self.requeues.push(ProbeRequeue {
-                            task_id: owning_task.to_owned(),
-                            target_key: target_key.to_owned(),
-                            pointer: Some(items_pointer),
-                            element_kind: Some(element_kind.as_str().to_owned()),
-                            verdict: items_verdict.as_str().to_owned(),
-                            expected: Some(prim_spelling(items_expected).to_owned()),
-                            observed: match items_presence {
-                                ObservedPresence::Missing => None,
-                                ObservedPresence::Present(prim) => {
-                                    Some(prim_spelling(prim).to_owned())
-                                }
-                            },
-                            http_status: self.step_status,
-                            response_json: sanitized,
-                        });
-                    }
+                    self.reconcile_items(
+                        first,
+                        items,
+                        items.schema_type,
+                        &append_token(&pointer, "items"),
+                        owning_task,
+                        target_key,
+                        origin,
+                    );
                 }
             } else {
                 let sanitized = self.sanitized_response.clone();
@@ -5809,6 +5900,7 @@ expect_status = [200]
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
@@ -6564,6 +6656,98 @@ expect_status = [200]
             .find(|update| update.element_kind == "statusCode")
             .expect("status update");
         assert_eq!(status_update.evidence, "observed:2");
+    }
+
+    #[test]
+    fn reconcile_a_list_response() {
+        let schema = t53_schema();
+        let reconcile = |items: PropertyDraft, body: serde_json::Value| {
+            let mut route = t53_route(None, Transport::Http);
+            let response = route.responses.get_mut("200").expect("response");
+            response.schema_ref = None;
+            response.items = Some(Box::new(items));
+            let step = t53_step("get-run", "/api/runs/{{run_id}}", 200, true, Some(body));
+            let targets = [t53_target(&route, &schema)];
+            let result = reconcile_run(&t53_run(vec![step]), &targets, &ExistingEvidence::new());
+            let confirmed: Vec<String> = result
+                .updates
+                .iter()
+                .map(|update| update.pointer.clone())
+                .collect();
+            let requeued: Vec<_> = result
+                .requeues
+                .iter()
+                .map(|requeue| {
+                    (
+                        requeue.pointer.clone().expect("pointer"),
+                        requeue.expected.clone(),
+                        requeue.observed.clone(),
+                    )
+                })
+                .collect();
+            (confirmed, requeued)
+        };
+        let item = |schema_type| t53_property(schema_type, true, "sim/src/server.rs", "Json(runs)");
+        let shared = |name: &str| PropertyDraft {
+            schema_ref: Some(name.to_owned()),
+            ..item(SchemaType::Object)
+        };
+        let status = "/paths/GET ~1api~1runs~1{id}/responses/200".to_owned();
+        let entries = format!("{status}/items");
+        let text = |value: &str| Some(value.to_owned());
+
+        // The entries of a shared schema are read as that schema.
+        let run = serde_json::json!([{"id": "run", "seed": 7}]);
+        let (confirmed, requeued) = reconcile(shared("RunSummary"), run);
+        assert_eq!(
+            confirmed,
+            [
+                "/components/schemas/RunSummary/properties/id",
+                "/components/schemas/RunSummary/properties/seed",
+                &status,
+                &entries,
+            ]
+        );
+        assert_eq!(requeued, []);
+        let (confirmed, requeued) = reconcile(
+            shared("RunSummary"),
+            serde_json::json!([{"id": 1, "seed": 7}]),
+        );
+        assert_eq!(confirmed.len(), 3, "{confirmed:?}");
+        assert_eq!(requeued.len(), 1, "{requeued:?}");
+        assert!(requeued[0].0.ends_with("/RunSummary/properties/id"));
+
+        // Inline entries are read under the response.
+        let mut inline = item(SchemaType::Object);
+        inline
+            .properties
+            .insert("id".to_owned(), item(SchemaType::String));
+        let (confirmed, requeued) = reconcile(inline, serde_json::json!([{"id": "run"}]));
+        assert_eq!(
+            confirmed,
+            [
+                status.clone(),
+                entries.clone(),
+                format!("{entries}/properties/id")
+            ]
+        );
+        assert_eq!(requeued, []);
+
+        // An empty list says nothing about its entries.
+        let (confirmed, requeued) = reconcile(shared("RunSummary"), serde_json::json!([]));
+        assert_eq!(confirmed, [status.as_str()]);
+        assert_eq!(requeued, []);
+
+        // Not a list, an entry of another type, and an unknown schema.
+        let (confirmed, requeued) = reconcile(shared("RunSummary"), serde_json::json!({"id": "a"}));
+        assert_eq!(confirmed, [""; 0]);
+        assert_eq!(requeued, [(status.clone(), text("array"), text("object"))]);
+        let (confirmed, requeued) = reconcile(shared("RunSummary"), serde_json::json!(["a"]));
+        assert_eq!(confirmed, [status.as_str()]);
+        assert_eq!(requeued, [(entries, text("object"), text("string"))]);
+        let (confirmed, requeued) = reconcile(shared("Missing"), serde_json::json!([{}]));
+        assert_eq!(confirmed, [""; 0]);
+        assert_eq!(requeued, [(status, text("Missing"), None)]);
     }
 
     #[test]

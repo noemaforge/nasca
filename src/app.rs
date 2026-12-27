@@ -68,8 +68,8 @@ use crate::io::openapi_emit::{
 };
 use crate::io::pointer::{
     ElementConstraint, FragmentElement, append_token, enum_value_pointer, flatten_fragment,
-    is_constraint_pointer, is_static_fallback_route, route_fragment_pointer, route_pointer,
-    schema_pointer, unescape_token,
+    is_constraint_pointer, is_static_fallback_route, response_body_status, route_fragment_pointer,
+    route_pointer, schema_pointer, unescape_token,
 };
 use crate::io::probe_plan::{
     DEFAULT_PROBE_BASE_URL, DEFAULT_PROBE_PLAN_FILENAME, KnownRoute, NegativePlan,
@@ -6167,13 +6167,35 @@ fn build_proposed_elements(
                         )));
                     }
                     ElementKind::ResponseField => {
+                        let entry = response_body_status(&pointer);
+                        let target = match (entry, &element.ref_target) {
+                            // The entries of a list have no name: the span shows
+                            // their shared schema, or else the response.
+                            (Some(_), Some(schema)) => AnchorTarget::identifier(
+                                unescape_token(last_pointer_token(schema)).unwrap_or_default(),
+                            ),
+                            (Some((status, _)), None) => match parse_exact_status_code(&status) {
+                                Some(code) => AnchorTarget::status_code(code),
+                                None => {
+                                    proposed.push(ProposedElement::FactsOnly {
+                                        kind,
+                                        pointer,
+                                        citation,
+                                    });
+                                    continue;
+                                }
+                            },
+                            (None, _) => {
+                                AnchorTarget::identifier(anchor_identifier_from_pointer(&pointer))
+                            }
+                        };
                         proposed.push(ProposedElement::Gated(ElementRequest::new(
                             task_id.clone(),
                             ElementKind::ResponseField,
-                            pointer.clone(),
+                            pointer,
                             SourceKind::LlmDraft,
                             citation,
-                            AnchorTarget::identifier(anchor_identifier_from_pointer(&pointer)),
+                            target,
                         )));
                     }
                     ElementKind::Security => {
@@ -7690,9 +7712,11 @@ fn fallback_proposal(
     pointer: &str,
     citation: Citation,
 ) -> ProposedElement {
-    // Without the draft nobody knows which value the citation has to show, so
+    // Without the draft nobody knows which value, or which schema of a list's
+    // entries, the citation has to show, so
     // the target is one that no citation can match.
-    if is_constraint_pointer(pointer) {
+    let entry = response_body_status(pointer).is_some_and(|(_, depth)| depth > 0);
+    if entry || is_constraint_pointer(pointer) {
         return ProposedElement::Gated(ElementRequest::new(
             fragment.task_id().to_owned(),
             kind,
@@ -10036,6 +10060,10 @@ fn prune_fragment_to_kept(
                         &response.properties,
                         kept,
                     );
+                }
+                if let Some(items) = &response.items {
+                    let items_pointer = append_token(&pointer, "items");
+                    response.items = prune_property(items_pointer, items, kept).map(Box::new);
                 }
                 responses.insert(status.clone(), response);
             }
@@ -15056,6 +15084,7 @@ class ApiStatusView(HomeAssistantView):
         (
             status.to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -15109,6 +15138,7 @@ class ApiStatusView(HomeAssistantView):
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("RunSummary".to_owned()),
                 properties: BTreeMap::new(),
@@ -15852,6 +15882,7 @@ async fn get_runs() -> Json<RunSummary> {
             responses: BTreeMap::from([(
                 "200".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: Some("application/json".to_owned()),
                     schema_ref: None,
                     properties: BTreeMap::new(),
@@ -16054,6 +16085,7 @@ async fn get_runs() -> Json<RunSummary> {
             responses: BTreeMap::from([(
                 "200".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: Some("application/json".to_owned()),
                     schema_ref: None,
                     properties: response_properties,
@@ -16837,6 +16869,7 @@ async fn get_runs() -> Json<RunSummary> {
         route.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some("MissingSchema".to_owned()),
                 properties: BTreeMap::new(),
@@ -17679,6 +17712,7 @@ fn require_write_gate() -> bool {
             responses.insert(
                 "200".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: Some("application/json".to_owned()),
                     schema_ref: None,
                     properties: BTreeMap::new(),
@@ -17765,6 +17799,7 @@ fn require_write_gate() -> bool {
             description: None,
         };
         let response = ResponseDraft {
+            items: None,
             content_type: Some("application/json".to_owned()),
             schema_ref: None,
             properties: BTreeMap::from([
@@ -18374,6 +18409,7 @@ async fn get_runs() -> Json<RunSummary> {
         responses.insert(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -18385,6 +18421,7 @@ async fn get_runs() -> Json<RunSummary> {
         responses.insert(
             "201".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::new(),
@@ -19082,6 +19119,7 @@ async fn static_fallback() -> Response { Response::default() }
             responses: BTreeMap::from([(
                 "default".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: None,
                     schema_ref: None,
                     properties: BTreeMap::new(),
@@ -19499,6 +19537,7 @@ mod probe_tests {
             responses: BTreeMap::from([(
                 "200".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: Some("application/json".to_owned()),
                     schema_ref: schema_ref.map(str::to_owned),
                     properties: map,
@@ -21213,6 +21252,7 @@ mod path_template_tests {
             responses: BTreeMap::from([(
                 "200".to_owned(),
                 ResponseDraft {
+                    items: None,
                     content_type: Some("application/json".to_owned()),
                     schema_ref: None,
                     properties: BTreeMap::new(),

@@ -78,6 +78,7 @@ fn path_parameter(name: &str, required: bool) -> ParameterDraft {
 
 fn response(schema_ref: Option<&str>) -> ResponseDraft {
     ResponseDraft {
+        items: None,
         content_type: Some("application/json".to_owned()),
         schema_ref: schema_ref.map(str::to_owned),
         properties: BTreeMap::new(),

@@ -1671,6 +1671,7 @@ fn seed_probe_route(repo: &Path) {
         responses: BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([("id".to_owned(), property)]),

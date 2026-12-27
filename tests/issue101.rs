@@ -654,6 +654,7 @@ fn path_parameter_enforcement_regression() {
         responses: BTreeMap::from([(
             "200".to_owned(),
             nasca::core::fragment::ResponseDraft {
+                items: None,
                 content_type: None,
                 schema_ref: None,
                 properties: BTreeMap::new(),

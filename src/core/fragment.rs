@@ -1261,6 +1261,10 @@ pub struct ResponseDraft {
     /// its own citation and is verified as `cited`.
     #[serde(default, alias = "fields", skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDraft>,
+    /// The entry of a response body that is a JSON array, instead of
+    /// `schema_ref` and `properties`. It is a `schema_ref` or an inline shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Box<PropertyDraft>>,
     /// Response headers keyed by header name.
     #[serde(default)]
     pub headers: BTreeMap<String, HeaderDraft>,
@@ -1278,6 +1282,24 @@ impl ResponseDraft {
         self.schema_ref.is_none() && !self.properties.is_empty()
     }
 
+    /// Whether the draft says what the body looks like.
+    #[must_use]
+    pub fn has_schema(&self) -> bool {
+        self.schema_ref.is_some() || !self.properties.is_empty() || self.items.is_some()
+    }
+
+    /// The shared schema of the body, or of the entries of a list.
+    #[must_use]
+    pub fn schema_name(&self) -> Option<&str> {
+        let mut items = self.items.as_deref();
+        while let Some(nested) = items.and_then(|items| items.items.as_deref()) {
+            items = Some(nested);
+        }
+        self.schema_ref
+            .as_deref()
+            .or_else(|| items?.schema_ref.as_deref())
+    }
+
     /// Validate this response at `pointer`.
     pub fn validate_at(&self, pointer: &str) -> Result<(), FragmentError> {
         self.citation.validate_at(&format!("{pointer}.citation"))?;
@@ -1291,6 +1313,16 @@ impl ResponseDraft {
             return Err(FragmentError::ConflictingBodySchema {
                 pointer: pointer.to_owned(),
             });
+        }
+        if let Some(items) = &self.items {
+            if self.schema_ref.is_some() || !self.properties.is_empty() {
+                return Err(FragmentError::ConflictingBodySchema {
+                    pointer: pointer.to_owned(),
+                });
+            }
+            let pointer = format!("{pointer}.items");
+            items.validate_at(&pointer)?;
+            validate_unnamed_items(items, &pointer)?;
         }
         validate_property_map(&self.headers, &format!("{pointer}.headers"))?;
         validate_property_map(&self.properties, pointer)
@@ -1553,6 +1585,23 @@ fn validate_property_map(
         property.validate_at(&format!("{pointer}.{name}"))?;
     }
     Ok(())
+}
+
+/// The entries of a list response have no name, and a citation shows a
+/// constraint only together with the name of what it is on.
+fn validate_unnamed_items(items: &PropertyDraft, pointer: &str) -> Result<(), FragmentError> {
+    if !items.constraints.is_empty() || items.pattern.is_some() {
+        return Err(FragmentError::InvalidConstraint {
+            pointer: pointer.to_owned(),
+            reason: "is on the entries of a list response, which have no name to cite; \
+                     put it on a shared schema and set schema_ref"
+                .to_owned(),
+        });
+    }
+    match &items.items {
+        Some(nested) => validate_unnamed_items(nested, &format!("{pointer}.items")),
+        None => Ok(()),
+    }
 }
 
 fn is_valid_status_key(status: &str) -> bool {
@@ -2096,6 +2145,63 @@ mod tests {
             fragment.validate(),
             Err(FragmentError::ConflictingBodySchema { ref pointer }) if pointer == "responses.201"
         ));
+    }
+
+    #[test]
+    fn a_list_response_has_entries_and_no_other_schema() {
+        let citation = blueprint_route()["responses"]["201"]["citation"].clone();
+        let list = |items: serde_json::Value| {
+            let mut value = blueprint_route();
+            let response = value["responses"]["201"].as_object_mut().expect("response");
+            response.remove("schema_ref");
+            response.insert("items".to_owned(), items);
+            value
+        };
+        let validate = |value: serde_json::Value| {
+            let fragment: DraftFragment = serde_json::from_value(value).expect("parse");
+            fragment.validate()
+        };
+        let shared = json!({"schema_type": "object", "schema_ref": "Run", "citation": citation});
+        let nested = json!({"schema_type": "array", "items": shared, "citation": citation});
+        for items in [&shared, &nested] {
+            let value = list(items.clone());
+            validate(value.clone()).expect("valid list");
+            let DraftFragment::Route(route) = serde_json::from_value(value).expect("parse") else {
+                panic!("expected route");
+            };
+            let response = &route.responses["201"];
+            assert!(response.has_schema());
+            assert_eq!(response.schema_name(), Some("Run"));
+            let again = serde_json::to_value(response).expect("serialize");
+            assert_eq!(again["items"]["citation"], citation);
+        }
+
+        for (key, other) in [
+            ("schema_ref", json!("Run")),
+            (
+                "properties",
+                json!({"id": {"schema_type": "string", "citation": citation}}),
+            ),
+        ] {
+            let mut value = list(shared.clone());
+            value["responses"]["201"][key] = other;
+            assert!(matches!(
+                validate(value),
+                Err(FragmentError::ConflictingBodySchema { ref pointer }) if pointer == "responses.201"
+            ));
+        }
+
+        // Entries have no name that a citation of a constraint could show.
+        let bound = json!({"schema_type": "string", "citation": citation,
+                           "max_length": {"value": 200, "citation": citation}});
+        let nested = json!({"schema_type": "array", "items": bound, "citation": citation});
+        for items in [bound, nested] {
+            assert!(matches!(
+                validate(list(items)),
+                Err(FragmentError::InvalidConstraint { ref pointer, .. })
+                    if pointer.starts_with("responses.201.items")
+            ));
+        }
     }
 
     #[test]

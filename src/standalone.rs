@@ -62,8 +62,8 @@ use crate::io::citation_reader::{
 };
 use crate::io::openapi_emit::{EVIDENCE_SCHEMA_URL, EvidenceProvenance, OBSERVED_EXAMPLE};
 use crate::io::pointer::{
-    STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, route_pointer, schema_pointer,
-    security_scheme_pointer, unescape_token,
+    STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, response_body_status, route_pointer,
+    schema_pointer, security_scheme_pointer, unescape_token,
 };
 use crate::io::sha256::sha256_hex;
 use crate::policy::git_head;
@@ -1759,12 +1759,20 @@ fn walk_schema_node(
     label: &'static str,
     kind: ElementKind,
 ) {
+    // The entries of a list response have no name: the citation shows their
+    // shared schema, or else the response.
+    let target = match response_body_status(pointer) {
+        Some((status, _)) => ref_name(node)
+            .map(AnchorTarget::identifier)
+            .or_else(|| exact_status_target(&status)),
+        None => Some(AnchorTarget::identifier(pointer_anchor_identifier(pointer))),
+    };
     walk.require(
         pointer.to_owned(),
         SpecElement {
             label,
             gate_kind: kind,
-            target: Some(AnchorTarget::identifier(pointer_anchor_identifier(pointer))),
+            target,
         },
     );
     if node.get("description").is_some() {
@@ -1794,7 +1802,13 @@ fn walk_schema_children(
         let pattern = pattern.as_str().unwrap_or_default().to_owned();
         walk.require(
             append_token(pointer, "pattern"),
-            constraint_element(kind, &name, Some(Constraint::Pattern(pattern))),
+            constraint_element(
+                kind,
+                &name,
+                response_body_status(pointer)
+                    .is_none()
+                    .then_some(Constraint::Pattern(pattern)),
+            ),
         );
     }
     if let Some(properties) = node
@@ -1826,6 +1840,8 @@ fn walk_constraints(
     node: &serde_yaml_ng::Value,
     kind: ElementKind,
 ) {
+    // A status is no name that could tie a constraint to a response body.
+    let named = response_body_status(pointer).is_none();
     let nullable = node
         .get("type")
         .and_then(serde_yaml_ng::Value::as_sequence)
@@ -1837,7 +1853,8 @@ fn walk_constraints(
         }
         let value = serde_json::to_value(value)
             .ok()
-            .and_then(|value| serde_json::from_value::<EnumValue>(value).ok());
+            .and_then(|value| serde_json::from_value::<EnumValue>(value).ok())
+            .filter(|_| named);
         walk.require(
             enum_value_pointer(pointer, index),
             constraint_element(kind, name, value.map(Constraint::Value)),
@@ -1849,7 +1866,8 @@ fn walk_constraints(
         };
         let value = serde_json::to_value(value)
             .ok()
-            .and_then(|value| value.as_number().cloned());
+            .and_then(|value| value.as_number().cloned())
+            .filter(|_| named);
         walk.require(
             append_token(pointer, bound.keyword()),
             constraint_element(
@@ -1910,10 +1928,15 @@ fn schema_ref_target(object: &serde_yaml_ng::Value) -> Option<AnchorTarget> {
             .and_then(|content| content.values().next())
             .and_then(|media| media.get("schema"))
     })?;
+    ref_name(schema).map(AnchorTarget::identifier)
+}
+
+/// The name of the shared schema that `schema` refers to.
+fn ref_name(schema: &serde_yaml_ng::Value) -> Option<String> {
     let reference = schema.get("$ref").and_then(serde_yaml_ng::Value::as_str)?;
     let token = reference.rsplit('/').next()?;
     let name = unescape_token(token).unwrap_or_else(|_| token.to_owned());
-    (!name.is_empty()).then(|| AnchorTarget::identifier(name))
+    (!name.is_empty()).then_some(name)
 }
 
 /// Identifier anchor for a pointer: the last reference token, walking back

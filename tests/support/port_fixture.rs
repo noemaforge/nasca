@@ -96,6 +96,7 @@ pub fn fixture_response(
     citation: Citation,
 ) -> ResponseDraft {
     ResponseDraft {
+        items: None,
         content_type: content_type.map(str::to_owned),
         schema_ref: schema_ref.map(str::to_owned),
         properties: BTreeMap::new(),

@@ -192,7 +192,7 @@ pub fn derive_swap_findings(
     }
 
     for (status, response) in &route.responses {
-        let Some(name) = response.schema_ref.as_deref() else {
+        let Some(name) = response.schema_name() else {
             continue;
         };
         if derives.get(name) != Some(&DeriveShape::DeserializeOnly) {
@@ -258,6 +258,7 @@ mod tests {
 
     fn response(schema_ref: Option<&str>) -> ResponseDraft {
         ResponseDraft {
+            items: None,
             content_type: Some("application/json".to_owned()),
             schema_ref: schema_ref.map(str::to_owned),
             properties: BTreeMap::new(),

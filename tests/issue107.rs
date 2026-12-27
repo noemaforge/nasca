@@ -671,6 +671,7 @@ fn seed_route(repo: &Path) {
         responses: std::collections::BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: std::collections::BTreeMap::new(),

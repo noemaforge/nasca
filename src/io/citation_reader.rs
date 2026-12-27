@@ -248,6 +248,12 @@ impl<'a> AnchorRules<'a> {
             (ElementKind::StatusCode, AnchorTarget::StatusCode(code)) => {
                 status_code_anchor_matches_in(text, *code, self, language)
             }
+            // The entries of a list response, which have no name. A status that
+            // does not exist stands for a target that nothing matches.
+            (ElementKind::ResponseField, AnchorTarget::StatusCode(code)) => {
+                (100..=599).contains(code)
+                    && status_code_anchor_matches_in(text, *code, self, language)
+            }
             (ElementKind::Security, AnchorTarget::Security) => {
                 security_anchor_matches_in(text, language)
             }

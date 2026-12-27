@@ -916,7 +916,7 @@ fn build_pending_op<'a>(
     }
 
     for (status, response) in &route.responses {
-        if let Some(schema_ref) = &response.schema_ref
+        if let Some(schema_ref) = response.schema_name()
             && !schemas.contains_key(schema_ref)
         {
             return Err(invalid_plan(format!(
@@ -1728,6 +1728,7 @@ mod tests {
         (
             status.to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties,
@@ -1742,6 +1743,7 @@ mod tests {
         (
             status.to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: Some(schema.to_owned()),
                 properties: BTreeMap::new(),
@@ -2375,6 +2377,7 @@ mod tests {
         provider_route.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([
@@ -2424,6 +2427,7 @@ mod tests {
         provider_route.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([
@@ -2479,6 +2483,7 @@ mod tests {
         users_provider.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([
@@ -2494,6 +2499,7 @@ mod tests {
         accounts_provider.responses = BTreeMap::from([(
             "200".to_owned(),
             ResponseDraft {
+                items: None,
                 content_type: Some("application/json".to_owned()),
                 schema_ref: None,
                 properties: BTreeMap::from([

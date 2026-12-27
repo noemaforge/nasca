@@ -142,6 +142,7 @@ fn post_route() -> RouteFragment {
     responses.insert(
         "201".to_owned(),
         ResponseDraft {
+            items: None,
             content_type: Some("application/json".to_owned()),
             schema_ref: Some("RunSummary".to_owned()),
             properties: BTreeMap::new(),
@@ -153,6 +154,7 @@ fn post_route() -> RouteFragment {
     responses.insert(
         "401".to_owned(),
         ResponseDraft {
+            items: None,
             content_type: None,
             schema_ref: None,
             properties: BTreeMap::new(),
@@ -203,6 +205,7 @@ fn get_route() -> RouteFragment {
     responses.insert(
         "200".to_owned(),
         ResponseDraft {
+            items: None,
             content_type: Some("application/json".to_owned()),
             schema_ref: None,
             properties,
