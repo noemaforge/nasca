@@ -595,3 +595,348 @@ fn citation_reader_resolves_blood_cross_package_and_real_keel_blood() {
         ));
     }
 }
+
+#[test]
+fn go_conditional_new_self_alias_and_real_keel_gate() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(repo.path().join("gate")).expect("mkdir gate");
+    let gate_go = r#"package gate
+
+import "net/http"
+
+const defaultPasscodeHeader = "X-Passcode"
+
+type Config struct {
+	Passcode       string
+	PasscodeHeader string
+}
+
+type Gate struct {
+	passcode       string
+	passcodeHeader string
+}
+
+func New(cfg Config) (*Gate, error) {
+	passcodeHeader := cfg.PasscodeHeader
+	if passcodeHeader == "" {
+		passcodeHeader = defaultPasscodeHeader
+	}
+	return &Gate{
+		passcode:       cfg.Passcode,
+		passcodeHeader: passcodeHeader,
+	}, nil
+}
+
+func (g *Gate) hasPasscode(r *http.Request) bool {
+	if matches(r.Header.Get(g.passcodeHeader), g.passcode) {
+		return true
+	}
+	return false
+}
+
+func foreign(resp *http.Response, g *Gate) string {
+	return resp.Header.Get(g.passcodeHeader)
+}
+"#;
+    fs::write(repo.path().join("gate/gate.go"), gate_go).expect("write gate.go");
+
+    assert!(verify_in_repo(
+        repo.path(),
+        "gate/gate.go",
+        29,
+        29,
+        "\tif matches(r.Header.Get(g.passcodeHeader), g.passcode) {",
+        ElementKind::Security,
+        AnchorTarget::api_key("X-Passcode"),
+    ));
+    assert!(!verify_in_repo(
+        repo.path(),
+        "gate/gate.go",
+        29,
+        29,
+        "\tif matches(r.Header.Get(g.passcodeHeader), g.passcode) {",
+        ElementKind::Security,
+        AnchorTarget::api_key("X-Other"),
+    ));
+    assert!(!verify_in_repo(
+        repo.path(),
+        "gate/gate.go",
+        36,
+        36,
+        "\treturn resp.Header.Get(g.passcodeHeader)",
+        ElementKind::Security,
+        AnchorTarget::api_key("X-Passcode"),
+    ));
+
+    // Ambiguous second default constant fails closed.
+    let ambig_repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(ambig_repo.path().join("gate")).expect("mkdir ambig gate");
+    fs::write(ambig_repo.path().join("gate/gate.go"), gate_go).expect("write ambig gate.go");
+    fs::write(
+        ambig_repo.path().join("gate/extra.go"),
+        "package gate\n\nconst defaultPasscodeHeader = \"X-Other-Default\"\n",
+    )
+    .expect("write extra.go");
+    assert!(!verify_in_repo(
+        ambig_repo.path(),
+        "gate/gate.go",
+        29,
+        29,
+        "\tif matches(r.Header.Get(g.passcodeHeader), g.passcode) {",
+        ElementKind::Security,
+        AnchorTarget::api_key("X-Passcode"),
+    ));
+
+    // Read-only verification against real keel checkout when present.
+    let keel_go = Path::new("/home/nryn/work/keel");
+    if keel_go.join("gate/gate.go").is_file() {
+        assert!(verify_in_repo(
+            keel_go,
+            "gate/gate.go",
+            284,
+            284,
+            "\tif matches(r.Header.Get(g.passcodeHeader), g.passcode) {",
+            ElementKind::Security,
+            AnchorTarget::api_key("X-Passcode"),
+        ));
+        assert!(!verify_in_repo(
+            keel_go,
+            "gate/gate.go",
+            284,
+            284,
+            "\tif matches(r.Header.Get(g.passcodeHeader), g.passcode) {",
+            ElementKind::Security,
+            AnchorTarget::api_key("X-Other"),
+        ));
+    }
+}
+
+#[test]
+fn standalone_verify_and_port_gate_resolve_api_key_header_bindings() {
+    use std::process::Command;
+
+    fn write_contract(
+        dir: &Path,
+        header_name: &str,
+        route_file: &str,
+        route_line: u32,
+        status_line: u32,
+        cite_file: &str,
+        cite_line: u32,
+    ) {
+        let spec = format!(
+            r#"openapi: 3.1.0
+info:
+  title: GateHost
+  version: "0.1.0"
+paths:
+  /jobs:
+    post:
+      security:
+        - passcode: []
+      responses:
+        "202":
+          description: Accepted
+components:
+  securitySchemes:
+    passcode:
+      type: apiKey
+      in: header
+      name: {header_name}
+"#
+        );
+        fs::write(dir.join("openapi.yaml"), spec).expect("write openapi.yaml");
+
+        let evidence = serde_json::json!({
+            "$schema": nasca::io::openapi_emit::EVIDENCE_SCHEMA_URL,
+            "openapi": "3.1.0",
+            "format_version": "1.0",
+            "elements": {
+                "/paths/POST ~1jobs": {
+                    "evidence": "static",
+                    "citation": { "file": route_file, "start_line": route_line, "end_line": route_line }
+                },
+                "/paths/POST ~1jobs/security": {
+                    "evidence": "cited",
+                    "citation": { "file": cite_file, "start_line": cite_line, "end_line": cite_line }
+                },
+                "/paths/POST ~1jobs/responses/202": {
+                    "evidence": "static",
+                    "citation": { "file": route_file, "start_line": status_line, "end_line": status_line }
+                },
+                "/components/securitySchemes/passcode": {
+                    "evidence": "cited",
+                    "citation": { "file": cite_file, "start_line": cite_line, "end_line": cite_line }
+                }
+            }
+        });
+        fs::write(
+            dir.join("evidence.json"),
+            serde_json::to_string_pretty(&evidence).expect("json"),
+        )
+        .expect("write evidence.json");
+    }
+
+    let go_repo = tempfile::tempdir().expect("go tempdir");
+    fs::create_dir_all(go_repo.path().join("gate")).expect("mkdir go gate");
+    fs::write(
+        go_repo.path().join("gate/gate.go"),
+        "package gate\n\nimport \"net/http\"\n\nconst defaultPasscodeHeader = \"X-Passcode\"\n\ntype Config struct { PasscodeHeader string }\ntype Gate struct { passcode string; passcodeHeader string }\n\nfunc New(cfg Config) *Gate {\n\tpasscodeHeader := cfg.PasscodeHeader\n\tif passcodeHeader == \"\" {\n\t\tpasscodeHeader = defaultPasscodeHeader\n\t}\n\treturn &Gate{passcodeHeader: passcodeHeader}\n}\n\nfunc (g *Gate) check(r *http.Request) bool {\n\treturn matches(r.Header.Get(g.passcodeHeader), g.passcode)\n}\n\nfunc register(mux *http.ServeMux) {\n\tmux.HandleFunc(\"POST /jobs\", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(202) })\n}\n",
+    )
+    .expect("write go gate.go");
+    write_contract(
+        go_repo.path(),
+        "X-Passcode",
+        "gate/gate.go",
+        23,
+        23,
+        "gate/gate.go",
+        19,
+    );
+
+    let blood_repo = tempfile::tempdir().expect("blood tempdir");
+    fs::create_dir_all(blood_repo.path().join("pkg/gate/http")).expect("mkdir blood gate");
+    fs::write(
+        blood_repo.path().join("pkg/gate/gate.blood"),
+        "namespace keel.gate\n\npub const DEFAULT_PASSCODE_HEADER: str = \"X-Passcode\"\n\npub fn Gate.new(config: Config) -> Gate {\n    let passcode_header = if config.passcode_header.is_empty() { DEFAULT_PASSCODE_HEADER.clone() } else { config.passcode_header.clone() }\n    Gate { passcode_header }\n}\n\npub fn Gate.passcode_header(g: Gate) -> str {\n    g.passcode_header.clone()\n}\n",
+    )
+    .expect("write blood gate.blood");
+    fs::write(
+        blood_repo.path().join("pkg/gate/http/gate_http.blood"),
+        "namespace keel.gate.http\n\npub fn caller_from_request(req: http.Request, passcode_header: str) -> keel.gate.Caller {\n    keel.gate.Caller {\n        passcode_header: req.header(passcode_header) ?? \"\",\n    }\n}\n\n@derive(http.Api)\npub service GateApi {\n    @http.post(path: \"/jobs\", status: 202)\n    fn create() -> http.Response\n}\n",
+    )
+    .expect("write blood gate_http.blood");
+    write_contract(
+        blood_repo.path(),
+        "X-Passcode",
+        "pkg/gate/http/gate_http.blood",
+        11,
+        11,
+        "pkg/gate/http/gate_http.blood",
+        5,
+    );
+
+    let run = |cwd: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_nasca"))
+            .current_dir(cwd)
+            .env("GIT_CEILING_DIRECTORIES", cwd)
+            .args(args)
+            .output()
+            .expect("nasca")
+    };
+
+    // Standalone `verify` succeeds with exit 0 and zero stale citations for both Go and Blood.
+    for (name, repo) in [("go", go_repo.path()), ("blood", blood_repo.path())] {
+        let out = run(
+            repo,
+            &[
+                "verify",
+                "--spec",
+                "openapi.yaml",
+                "--evidence",
+                "evidence.json",
+                "--strict",
+                "--json",
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{name} verify failed ({:?}):\nstdout: {stdout}\nstderr: {stderr}",
+            out.status
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{name}: {e}\n{stdout}"));
+        let stale = parsed["stale"].as_array().expect("stale array");
+        assert!(stale.is_empty(), "{name} verify stale: {stale:?}\n{stdout}");
+    }
+
+    // `changes --profile port --port-source` exits 0 with zero stale citations.
+    let spec_a = go_repo.path().join("openapi.yaml").display().to_string();
+    let spec_b = blood_repo.path().join("openapi.yaml").display().to_string();
+    let port_src = blood_repo.path().display().to_string();
+    let port_out = run(
+        go_repo.path(),
+        &[
+            "changes",
+            "--profile",
+            "port",
+            "--spec-a",
+            &spec_a,
+            "--spec-b",
+            &spec_b,
+            "--port-source",
+            &port_src,
+            "--json",
+        ],
+    );
+    let port_stdout = String::from_utf8_lossy(&port_out.stdout);
+    let port_stderr = String::from_utf8_lossy(&port_out.stderr);
+    assert!(
+        port_out.status.success(),
+        "port gate failed ({:?}):\nstdout: {port_stdout}\nstderr: {port_stderr}",
+        port_out.status
+    );
+    let port_json: serde_json::Value =
+        serde_json::from_str(&port_stdout).unwrap_or_else(|e| panic!("{e}\n{port_stdout}"));
+    let port_stale = port_json["evidence"]["stale"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        port_stale.is_empty(),
+        "port gate flagged stale citations: {port_stale:?}\n{port_stdout}"
+    );
+
+    // Mutating the security scheme header name to "X-Wrong" MUST trigger stale anchorMismatch.
+    let bad_blood = tempfile::tempdir().expect("bad blood tempdir");
+    fs::create_dir_all(bad_blood.path().join("pkg/gate/http")).expect("mkdir bad blood");
+    fs::copy(
+        blood_repo.path().join("pkg/gate/gate.blood"),
+        bad_blood.path().join("pkg/gate/gate.blood"),
+    )
+    .expect("copy gate.blood");
+    fs::copy(
+        blood_repo.path().join("pkg/gate/http/gate_http.blood"),
+        bad_blood.path().join("pkg/gate/http/gate_http.blood"),
+    )
+    .expect("copy gate_http.blood");
+    write_contract(
+        bad_blood.path(),
+        "X-Wrong",
+        "pkg/gate/http/gate_http.blood",
+        11,
+        11,
+        "pkg/gate/http/gate_http.blood",
+        5,
+    );
+    let bad_out = run(
+        bad_blood.path(),
+        &[
+            "verify",
+            "--spec",
+            "openapi.yaml",
+            "--evidence",
+            "evidence.json",
+            "--strict",
+            "--json",
+        ],
+    );
+    assert!(!bad_out.status.success(), "expected X-Wrong verify failure");
+    let bad_stdout = String::from_utf8_lossy(&bad_out.stdout);
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    let bad_json: serde_json::Value = serde_json::from_str(&bad_stdout)
+        .unwrap_or_else(|e| panic!("{e}\nstdout: {bad_stdout}\nstderr: {bad_stderr}"));
+    let bad_stale: Vec<(&str, &str)> = bad_json["stale"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row["pointer"].as_str()?, row["reason"].as_str()?)))
+        .collect();
+    assert!(
+        bad_stale.contains(&("/components/securitySchemes/passcode", "anchorMismatch"))
+            && bad_stale.contains(&("/paths/POST ~1jobs/security", "anchorMismatch")),
+        "expected anchorMismatch for X-Wrong, got: {bad_stale:?}\nstdout: {bad_stdout}\nstderr: {bad_stderr}"
+    );
+}
