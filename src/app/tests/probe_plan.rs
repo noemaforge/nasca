@@ -1,0 +1,152 @@
+use super::helpers::*;
+use super::*;
+
+#[test]
+fn probe_plan_from_spec_generated_plan_runs_unedited_and_upgrades_get_runs() {
+    let (_dir, repo) = t43_axum_repo();
+    let mut app = App::init(&repo).expect("init workspace");
+    app.discover(&[]).expect("discover");
+    let (schema_result, route_result) = submit_t43_schema_and_route(&mut app);
+    assert_eq!(schema_result.dropped, 0);
+    assert_eq!(route_result.dropped, 0);
+    let assembled = app.assemble(false).expect("assemble");
+    assert_eq!(assembled.routes, 1);
+
+    let server = crate::app::probe_tests::TestServer::start(|_| {
+        (200, r#"{"id":"run","seed":7}"#.to_owned())
+    });
+    let generated = app
+        .probe_plan_from_spec(&ProbePlanOptions::default().with_base_url(&server.base_url))
+        .expect("generate probe plan");
+    assert_eq!(generated.path, repo.join("nasca.probe.toml"));
+    assert_eq!(generated.base_url, server.base_url);
+    assert_eq!(generated.steps, 1);
+    assert_eq!(generated.ready_steps, 1);
+    assert_eq!(generated.commented_steps, 0);
+    assert!(generated.auth_configured);
+    assert!(!generated.overwritten);
+    assert!(
+        generated.toml.contains("base_url = \""),
+        "{}",
+        generated.toml
+    );
+    assert!(generated.toml.contains("[auth]"), "{}", generated.toml);
+    assert!(generated.toml.contains("save = { run_id = \"$.id\" }"));
+    assert_eq!(
+        fs::read_to_string(repo.join("nasca.probe.toml")).expect("read plan"),
+        generated.toml
+    );
+
+    // Run the generated file exactly as written (no edits to the TOML).
+    let run = app
+        .probe_with_env(
+            Path::new("nasca.probe.toml"),
+            &ProbeOptions::default(),
+            &|name| (name == "NASCA_PROBE_TOKEN").then(|| "test-token".to_owned()),
+        )
+        .expect("run generated plan");
+    assert_eq!(run.steps.len(), 1);
+    assert_eq!(run.steps[0].status, Some(200));
+    assert!(run.steps[0].status_matched);
+    assert_eq!(run.mismatched, 0);
+    assert!(run.confirmed >= 1);
+    assert!(run.updates_applied >= 1);
+
+    let route_row = app
+        .store()
+        .expect("store")
+        .get_verified_fragment("route:GET /api/runs")
+        .expect("route row")
+        .expect("exists");
+    let evidence: FragmentEvidence =
+        serde_json::from_str(&route_row.evidence_json).expect("evidence");
+    let status = append_token(
+        &append_token(&route_pointer("GET", "/api/runs"), "responses"),
+        "200",
+    );
+    let record = evidence
+        .kept
+        .iter()
+        .find(|record| record.pointer == status)
+        .expect("status record");
+    assert!(
+        record.evidence.starts_with("observed:"),
+        "expected observed status upgrade, got {:?}",
+        record.evidence
+    );
+    let requests = server.finish();
+    assert_eq!(requests, vec!["GET /api/runs HTTP/1.1"]);
+}
+
+#[test]
+fn probe_plan_from_spec_no_overwrite_force_determinism_and_empty_workspace() {
+    let (_dir, repo) = t43_axum_repo();
+    let mut app = App::init(&repo).expect("init workspace");
+    let empty_err = app
+        .probe_plan_from_spec(&ProbePlanOptions::default())
+        .expect_err("no fragments");
+    assert!(matches!(empty_err, AppError::Probe(_)), "{empty_err:?}");
+    assert!(
+        empty_err.to_string().contains("no verified fragments"),
+        "{empty_err}"
+    );
+
+    app.discover(&[]).expect("discover");
+    let _ = submit_t43_schema_and_route(&mut app);
+    let first = app
+        .probe_plan_from_spec(&ProbePlanOptions::default())
+        .expect("first generation");
+    assert!(first.toml.contains("base_url = \"http://127.0.0.1:8080\""));
+    assert!(!first.overwritten);
+    let first_bytes = fs::read(repo.join("nasca.probe.toml")).expect("read plan");
+
+    let err = app
+        .probe_plan_from_spec(&ProbePlanOptions::default())
+        .expect_err("existing output must not be overwritten");
+    assert!(matches!(err, AppError::OutputExists { .. }), "{err:?}");
+    assert_eq!(
+        fs::read(repo.join("nasca.probe.toml")).expect("unchanged plan"),
+        first_bytes
+    );
+
+    let forced = app
+        .probe_plan_from_spec(&ProbePlanOptions {
+            force: true,
+            ..ProbePlanOptions::default()
+        })
+        .expect("forced regeneration");
+    assert!(forced.overwritten);
+    assert_eq!(forced.toml, first.toml);
+    assert_eq!(
+        fs::read(repo.join("nasca.probe.toml")).expect("plan after force"),
+        first_bytes
+    );
+
+    let custom = app
+        .probe_plan_from_spec(&ProbePlanOptions {
+            out: Some(PathBuf::from("plans/generated.probe.toml")),
+            force: false,
+            base_url: None,
+            negative_seed: None,
+        })
+        .expect("nested output path");
+    assert_eq!(custom.path, repo.join("plans/generated.probe.toml"));
+    assert!(
+        custom
+            .toml
+            .starts_with("# Generated by `nasca probe --plan-from-spec`")
+    );
+    assert!(repo.join("plans/generated.probe.toml").is_file());
+
+    // An output path that is a directory is an I/O error, even with force.
+    fs::create_dir(repo.join("plan-dir")).expect("create directory");
+    let dir_err = app
+        .probe_plan_from_spec(&ProbePlanOptions {
+            out: Some(PathBuf::from("plan-dir")),
+            force: true,
+            base_url: None,
+            negative_seed: None,
+        })
+        .expect_err("directory output path");
+    assert!(matches!(dir_err, AppError::Io(_)), "{dir_err:?}");
+}
