@@ -1912,6 +1912,9 @@ impl ExtractedBindings {
             // explicit empty-check default (`if g.hdr == "" { g.hdr = D }`)
             // yields to the default. If `cfg.Hdr` itself IS bound anywhere,
             // both entries remain so `lookup_unique` fails closed.
+            if target == name {
+                continue;
+            }
             if fallback_names.contains(name.as_str())
                 && !bound_names.contains(target.as_str())
                 && !alias_lhs.contains(target.as_str())
@@ -2245,6 +2248,8 @@ fn extract_from_raw(syntax: Syntax, tokens: &[Raw<'_>]) -> ExtractedBindings {
                                     && skip_newlines(tokens, after + 1) == close)
                             {
                                 out.fallback.push((target.to_owned(), rhs));
+                                at = close + 1;
+                                continue;
                             }
                         }
                     }
@@ -2282,7 +2287,9 @@ fn extract_from_raw(syntax: Syntax, tokens: &[Raw<'_>]) -> ExtractedBindings {
                     }
                 } else if let Some((rhs, next)) = parse_binding_rhs(syntax, tokens, rhs_start) {
                     if let ConstRhs::Alias(target) = rhs {
-                        out.alias.push((name.to_owned(), target));
+                        if target != name {
+                            out.alias.push((name.to_owned(), target));
+                        }
                     } else {
                         out.explicit.push((name.to_owned(), rhs));
                     }
@@ -2531,7 +2538,9 @@ fn extract_from_raw(syntax: Syntax, tokens: &[Raw<'_>]) -> ExtractedBindings {
             && !is_binding_keyword(field)
             && let Some((ConstRhs::Alias(target), next)) = parse_binding_rhs(syntax, tokens, at + 2)
         {
-            out.alias.push((field.to_owned(), target));
+            if target != field {
+                out.alias.push((field.to_owned(), target));
+            }
             at = next;
             continue;
         }
@@ -2549,7 +2558,9 @@ fn extract_from_raw(syntax: Syntax, tokens: &[Raw<'_>]) -> ExtractedBindings {
             if let Some((rhs, next)) = parse_binding_rhs(syntax, tokens, eq + 1) {
                 match rhs {
                     ConstRhs::Alias(alias_target) => {
-                        out.alias.push((target.to_owned(), alias_target));
+                        if alias_target != target {
+                            out.alias.push((target.to_owned(), alias_target));
+                        }
                         at = next;
                         continue;
                     }

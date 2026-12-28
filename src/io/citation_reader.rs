@@ -7210,25 +7210,15 @@ impl CitationReader {
             });
         };
 
-        let constraint = self.constraint_text(citation, &element.target);
-        let header_bindings = self.header_bindings_for(citation, &element.target);
         let anchor = |text: &str, language: AnchorLanguage| {
-            let text = constraint.as_deref().unwrap_or(text);
-            if let (ElementKind::Security, AnchorTarget::ApiKey(header)) =
-                (element.kind, &element.target)
-                && let Some(extra) = header_bindings.as_deref()
-            {
-                let guard = security_anchor_matches_in(text, language);
-                return header_anchor_matches_with(
-                    text,
-                    header,
-                    HeaderUse::Read,
-                    guard,
-                    language,
-                    extra,
-                );
-            }
-            rules.matches_in(element.kind, &element.target, text, language)
+            self.matches_target_in(
+                citation,
+                element.kind,
+                &element.target,
+                text,
+                language,
+                rules,
+            )
         };
         let mut check = self.check(citation, Some(&anchor), true);
         if check.failure == Some(CitationFailure::AnchorMismatch)
@@ -7265,6 +7255,37 @@ impl CitationReader {
                 check,
             }),
         }
+    }
+
+    /// Match comment-stripped `text` (under `language`) against `target`,
+    /// applying constraint text extraction and repo-confined constant/default
+    /// header bindings for [`AnchorTarget::ApiKey`] (issue #211).
+    #[must_use]
+    pub fn matches_target_in(
+        &self,
+        citation: &Citation,
+        kind: ElementKind,
+        target: &AnchorTarget,
+        text: &str,
+        language: AnchorLanguage,
+        rules: &AnchorRules<'_>,
+    ) -> bool {
+        let constraint = self.constraint_text(citation, target);
+        let text = constraint.as_deref().unwrap_or(text);
+        if let (ElementKind::Security, AnchorTarget::ApiKey(header)) = (kind, target)
+            && let Some(extra) = self.header_bindings_for(citation, target)
+        {
+            let guard = security_anchor_matches_in(text, language);
+            return header_anchor_matches_with(
+                text,
+                header,
+                HeaderUse::Read,
+                guard,
+                language,
+                &extra,
+            );
+        }
+        rules.matches_in(kind, target, text, language)
     }
 
     /// Resolve (and cache) repo-confined constant/default header bindings for
