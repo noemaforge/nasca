@@ -1,0 +1,498 @@
+use super::args_tools::{
+    AssembleArgs, CheckArgs, CitationsArgs, CompletionsArgs, DEFAULT_PROBE_CONFIG, DemoArgs,
+    DoctorArgs, ExplainArgs, FindSchemaArgs, KeygenArgs, LockArgs, McpArgs, NextArgs, PolicyArgs,
+    ProbeArgs, RegisterRouteArgs, RenewArgs, ReportArgs, ServeArgs, SubmitArgs, UsagesArgs,
+    VerifyArgs, VerifyCitationsArgs,
+};
+use crate::adapters::SchemaSelection;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+/// Top-level `nasca` command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "nasca",
+    version,
+    about = "Generate citation-backed OpenAPI 3.1.0 specifications from source code",
+    long_about = None
+)]
+pub struct Cli {
+    /// Repository root (default: current directory).
+    #[arg(long = "repo", global = true, value_name = "PATH", id = "global_repo")]
+    pub repo: Option<PathBuf>,
+
+    /// Emit machine-readable JSON on stdout.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Subcommand to run.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Supported `nasca` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Initialize `.nasca/state.db` and pin repo root + git SHA.
+    Init(InitArgs),
+    /// Run adapters and enqueue shared schema tasks, route tasks, and exclusions.
+    Discover(DiscoverArgs),
+    /// Reconcile the workspace with source changes since a git ref.
+    Refresh(RefreshArgs),
+    /// Report contract changes (with evidence) between two git revisions.
+    Changes(ChangesArgs),
+    /// Lease the next batch of tasks with source spans and verified `$ref` index.
+    Next(NextArgs),
+    /// Verify citations for a DraftFragment JSON payload and store kept elements.
+    Submit(SubmitArgs),
+    /// Verify a JSON list of citations against git commits without a workspace.
+    VerifyCitations(VerifyCitationsArgs),
+    /// Search stored schemas by schema/property name, type, format, or grade.
+    FindSchema(FindSchemaArgs),
+    /// Find operations referencing a schema directly or transitively.
+    Usages(UsagesArgs),
+    /// Find evidence or claims citing a file, line range, or changed lines.
+    Citations(CitationsArgs),
+    /// Refresh `claimed_at` for tasks still claimed under a claim id.
+    Renew(RenewArgs),
+    /// Re-verify stored citations, or an assembled spec/evidence pair, without writing.
+    ///
+    /// Workspace mode (default, or `--policy`) re-checks `.nasca/state.db`
+    /// rows against the working tree. Portable mode (`--spec`, optionally
+    /// `--evidence`/`--strict`) checks an emitted `openapi.yaml` +
+    /// `evidence.json` pair against the checkout without opening a workspace.
+    Verify(VerifyArgs),
+    /// Pin the contract and its evidence in `nasca.lock`, which `verify` and
+    /// `check` then enforce.
+    Lock(LockArgs),
+    /// Make an ed25519 key for signing bundles.
+    Keygen(KeygenArgs),
+    /// Emit OpenAPI 3.1 `openapi.yaml` + `evidence.json` from verified fragments.
+    Assemble(AssembleArgs),
+    /// Run `vimanam surface` hygiene checks and enqueue requeue tasks.
+    Check(CheckArgs),
+    /// Register a citation-gated fallback route missed by deterministic adapters.
+    RegisterRoute(RegisterRouteArgs),
+    /// Print route coverage, drop rate, evidence mix, hygiene, completeness, and probe stats.
+    Report(ReportArgs),
+    /// Evaluate policy thresholds and baselines, or record a baseline.
+    Policy(PolicyArgs),
+    /// Explain stored provenance for one operation, schema, property, task, or drop.
+    Explain(ExplainArgs),
+    /// Run a bundled end-to-end example offline with prerecorded drafts.
+    Demo(DemoArgs),
+    /// Diagnose repository, workspace, and integration readiness.
+    Doctor(DoctorArgs),
+    /// Write a self-contained contract bundle: spec, evidence, source map and
+    /// operation index.
+    Export(ExportArgs),
+    /// Name the parameters, headers and fields that look sensitive. Advisory:
+    /// findings are guesses from names and formats and never fail the command.
+    ReviewSecurity(ReviewSecurityArgs),
+    /// Generate per-operation artifacts for a cross-language port.
+    Port(PortArgs),
+    /// Execute a live probe plan, upgrade cited→observed, and enqueue mismatches.
+    Probe(ProbeArgs),
+    /// Serve the Nasca MCP tools and nasca_spec_repo prompt over stdio (newline-delimited JSON-RPC 2.0).
+    Mcp(McpArgs),
+
+    /// Let an agent call the API over MCP (stdio), by its contract. GET only and
+    /// this machine only, unless you allow more.
+    Serve(ServeArgs),
+    /// Print a shell completion script to stdout.
+    ///
+    /// The script is always raw text: the global `--json` and `--repo` flags
+    /// have no effect on this command.
+    Completions(CompletionsArgs),
+}
+
+/// Arguments for `nasca init [REPO] [--repin]`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Repository root (overrides global `--repo`; default: current directory).
+    #[arg(value_name = "REPO", id = "init_repo")]
+    pub repo: Option<PathBuf>,
+
+    /// Accept a new git HEAD when the existing workspace was pinned at a
+    /// different commit (without this flag init reports drift and keeps the
+    /// old pin).
+    #[arg(long = "repin")]
+    pub repin: bool,
+}
+
+/// Schema reachability mode accepted by `nasca discover --schemas`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SchemasArg {
+    /// Keep only schemas reachable from discovered route handlers; park the
+    /// rest as `excluded` with reason `unreachable_schema`.
+    Reachable,
+    /// Keep every discovered schema (pre-#90 behavior).
+    All,
+}
+
+impl From<SchemasArg> for SchemaSelection {
+    fn from(value: SchemasArg) -> Self {
+        match value {
+            SchemasArg::Reachable => Self::Reachable,
+            SchemasArg::All => Self::All,
+        }
+    }
+}
+
+/// Arguments for `nasca discover [REPO] [--include GLOB]... [--include-tests] [--schemas MODE]`.
+#[derive(Debug, Args)]
+pub struct DiscoverArgs {
+    /// Repository root (overrides global `--repo`; default: current directory).
+    #[arg(value_name = "REPO", id = "discover_repo")]
+    pub repo: Option<PathBuf>,
+
+    /// Restrict discovery to files matching GLOB (repeatable).
+    #[arg(long = "include", value_name = "GLOB")]
+    pub include: Vec<String>,
+
+    /// Include test code (`tests/`, `benches/`, `examples/`, `#[cfg(test)]`
+    /// items, Python `test_*.py`/`*_test.py`/`conftest.py`) as API surface.
+    #[arg(long = "include-tests")]
+    pub include_tests: bool,
+
+    /// Schema selection: `reachable` keeps schemas reachable from route
+    /// handlers and parks unreachable ones as excluded; `all` keeps every
+    /// discovered schema. Defaults to `reachable`.
+    #[arg(
+        long = "schemas",
+        value_enum,
+        default_value = "reachable",
+        value_name = "MODE"
+    )]
+    pub schemas: SchemasArg,
+}
+
+/// Arguments for `nasca refresh [--since REF] [--include GLOB]...
+/// [--include-tests] [--schemas MODE] [--dry-run] [--repin]`.
+#[derive(Debug, Args)]
+pub struct RefreshArgs {
+    /// Git ref to diff against (commit, branch, tag, or remote ref). Defaults
+    /// to the workspace pin recorded by `nasca init`.
+    #[arg(long = "since", value_name = "REF")]
+    pub since: Option<String>,
+
+    /// Restrict re-discovery to files matching GLOB (repeatable). Should
+    /// match the globs used for the original discovery.
+    #[arg(long = "include", value_name = "GLOB")]
+    pub include: Vec<String>,
+
+    /// Include test code (`tests/`, `benches/`, `examples/`, `#[cfg(test)]`
+    /// items, Python `test_*.py`/`*_test.py`/`conftest.py`) as API surface.
+    #[arg(long = "include-tests")]
+    pub include_tests: bool,
+
+    /// Schema selection used for re-discovery: `reachable` keeps schemas
+    /// reachable from route handlers and parks unreachable ones as excluded;
+    /// `all` keeps every discovered schema. Defaults to `reachable`.
+    #[arg(
+        long = "schemas",
+        value_enum,
+        default_value = "reachable",
+        value_name = "MODE"
+    )]
+    pub schemas: SchemasArg,
+
+    /// Report what would be requeued/enqueued/removed without mutating the
+    /// workspace or moving the pin.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+
+    /// Move the workspace pin (`meta.git_commit`) to HEAD after a successful
+    /// refresh (without it the pin is left unchanged, like `init` drift).
+    #[arg(long = "repin")]
+    pub repin: bool,
+}
+
+/// Profile selected by `nasca changes --profile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileArg {
+    /// Existing breaking/review/non-breaking change report.
+    Standard,
+    /// Strict port conformance gate over structural fingerprints.
+    Port,
+}
+
+impl From<ProfileArg> for crate::changes::ChangeProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Standard => Self::Standard,
+            ProfileArg::Port => Self::Port,
+        }
+    }
+}
+
+/// Parse `--accept-fingerprint-skew X:Y`.
+fn parse_fingerprint_skew(value: &str) -> Result<crate::changes::FingerprintSkew, String> {
+    crate::changes::FingerprintSkew::parse(value)
+}
+
+/// Arguments for `nasca changes` (git revisions or plain-files comparison,
+/// standard report or port conformance gate).
+#[derive(Debug, Args)]
+pub struct ChangesArgs {
+    /// Older git revision (commit, branch, tag, or remote ref). Required in
+    /// git mode; mutually exclusive with --spec-a/--spec-b.
+    #[arg(
+        long = "from",
+        value_name = "REF",
+        required_unless_present_any = ["spec_a", "spec_b"],
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub from: Option<String>,
+
+    /// Newer git revision (default: HEAD). Only committed revisions are
+    /// compared; uncommitted working-tree changes are ignored with a warning.
+    #[arg(
+        long = "to",
+        value_name = "REF",
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub to: Option<String>,
+
+    /// Committed spec path read at both revisions (its sibling
+    /// `evidence.json` is read alongside it) instead of assembling the
+    /// workspace into throwaway worktrees.
+    #[arg(
+        long = "spec",
+        value_name = "PATH",
+        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub spec: Option<PathBuf>,
+
+    /// Plain-files mode: older standalone spec path (read-only, no git).
+    #[arg(
+        long = "spec-a",
+        value_name = "PATH",
+        requires = "spec_b",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub spec_a: Option<PathBuf>,
+
+    /// Plain-files mode: newer standalone spec path (read-only, no git).
+    #[arg(
+        long = "spec-b",
+        value_name = "PATH",
+        requires = "spec_a",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub spec_b: Option<PathBuf>,
+
+    /// Plain-files mode: older evidence sidecar (default: sibling
+    /// `evidence.json` next to --spec-a).
+    #[arg(
+        long = "evidence-a",
+        value_name = "PATH",
+        requires = "spec_a",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub evidence_a: Option<PathBuf>,
+
+    /// Plain-files mode: newer evidence sidecar (default: sibling
+    /// `evidence.json` next to --spec-b).
+    #[arg(
+        long = "evidence-b",
+        value_name = "PATH",
+        requires = "spec_b",
+        conflicts_with_all = ["from", "to", "spec"]
+    )]
+    pub evidence_b: Option<PathBuf>,
+
+    /// Path or name of the `vimanam` CLI binary for the structural diff
+    /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
+    /// Nasca's own diff when the binary or its `diff` subcommand is missing.
+    #[arg(long = "vimanam", value_name = "PATH")]
+    pub vimanam: Option<PathBuf>,
+
+    /// Diff profile: `standard` (default) reports breaking/review/non-breaking
+    /// changes; `port` is the strict fingerprint conformance gate.
+    #[arg(
+        long = "profile",
+        value_enum,
+        default_value = "standard",
+        value_name = "PROFILE"
+    )]
+    pub profile: ProfileArg,
+
+    /// Port profile: permit added fingerprint deltas (PORT-ADDED).
+    #[arg(long = "allow-added")]
+    pub allow_added: bool,
+
+    /// Port profile: permit missing fingerprint deltas (PORT-MISSING).
+    #[arg(long = "allow-missing")]
+    pub allow_missing: bool,
+
+    /// Port profile: downgrade missing evidence (no evidence.json, or port
+    /// elements it does not support) to a loud warning.
+    #[arg(long = "skip-evidence")]
+    pub skip_evidence: bool,
+
+    /// Port profile: accept one exact fingerprint version pair (X:Y, for
+    /// example 1:2); warns and diffs best-effort instead of failing on skew.
+    #[arg(
+        long = "accept-fingerprint-skew",
+        value_name = "X:Y",
+        value_parser = parse_fingerprint_skew
+    )]
+    pub accept_fingerprint_skew: Option<crate::changes::FingerprintSkew>,
+
+    /// Port brief bundle whose manifest operation list scopes the gate.
+    #[arg(long = "briefs", value_name = "DIR")]
+    pub briefs: Option<PathBuf>,
+
+    /// Port profile, plain-files mode: the port's source checkout. Verifies
+    /// the port's citations there; without it citations are not checked.
+    #[arg(long = "port-source", value_name = "DIR", requires = "spec_b")]
+    pub port_source: Option<PathBuf>,
+
+    /// Write port-gate records as SARIF 2.1.0 to PATH (`-` = stdout, which
+    /// suppresses the ordinary report). Requires --profile port.
+    #[arg(
+        long = "sarif",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "-"
+    )]
+    pub sarif: Option<PathBuf>,
+}
+
+/// Arguments for `nasca export`.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// What to write: a bundle directory, or one Markdown view for an agent on
+    /// stdout.
+    #[arg(long = "format", value_name = "FORMAT", value_enum, default_value_t = ExportFormat::Bundle)]
+    pub format: ExportFormat,
+
+    /// New or empty output directory for the bundle. Required for a bundle.
+    #[arg(long = "out", value_name = "DIR")]
+    pub out: Option<PathBuf>,
+
+    /// Longest agent view, in characters (about 4 per token). What does not fit
+    /// is counted in the view. Without it the view is complete.
+    #[arg(long = "budget", value_name = "CHARACTERS")]
+    pub budget: Option<usize>,
+
+    /// Export this OpenAPI document instead of the workspace. No workspace or
+    /// source checkout is needed, and citations are not re-verified.
+    #[arg(long = "spec", value_name = "PATH")]
+    pub spec: Option<PathBuf>,
+
+    /// Evidence sidecar of --spec (default: sibling `evidence.json`).
+    #[arg(long = "evidence", value_name = "PATH", requires = "spec")]
+    pub evidence: Option<PathBuf>,
+
+    /// Sign the manifest with this secret key file (see `nasca keygen`).
+    #[arg(long = "sign-key", value_name = "PATH")]
+    pub sign_key: Option<PathBuf>,
+}
+
+/// Arguments for `nasca review-security`.
+#[derive(Debug, Args)]
+pub struct ReviewSecurityArgs {
+    /// Review this OpenAPI document instead of the workspace. Citations are not
+    /// re-verified.
+    #[arg(long = "spec", value_name = "PATH")]
+    pub spec: Option<PathBuf>,
+
+    /// Evidence sidecar of --spec (default: sibling `evidence.json`).
+    #[arg(long = "evidence", value_name = "PATH", requires = "spec")]
+    pub evidence: Option<PathBuf>,
+
+    /// Overrides and rules of your own (default: `security-overrides.toml` in
+    /// the repository root, if it exists).
+    #[arg(long = "overrides", value_name = "PATH")]
+    pub overrides: Option<PathBuf>,
+
+    /// Also write the JSON report to this file.
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+
+    /// Write the findings as SARIF 2.1.0 to PATH (`-` = stdout, which
+    /// suppresses the ordinary report). They are warnings or notes, never
+    /// errors.
+    #[arg(
+        long = "sarif",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "-"
+    )]
+    pub sarif: Option<PathBuf>,
+}
+
+/// What `nasca export` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExportFormat {
+    /// The contract bundle directory.
+    Bundle,
+    /// One Markdown view with inline citations, for an agent's context.
+    Agent,
+}
+
+/// Arguments for `nasca port`.
+#[derive(Debug, Args)]
+pub struct PortArgs {
+    /// Port artifact command.
+    #[command(subcommand)]
+    pub command: PortCommand,
+}
+
+/// Supported `nasca port` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PortCommand {
+    /// Generate deterministic JSON + Markdown operation briefs.
+    Brief(PortBriefArgs),
+    /// Check that a port's contract covers a probe plan, without a server.
+    CheckPlan(PortCheckPlanArgs),
+    /// Compare the latest probe runs of two workspaces (advisory).
+    CompareProbes(PortCompareProbesArgs),
+}
+
+/// Arguments for `nasca port check-plan`.
+#[derive(Debug, Args)]
+pub struct PortCheckPlanArgs {
+    /// Probe plan TOML, usually generated from the original.
+    #[arg(long = "config", value_name = "PATH", default_value = DEFAULT_PROBE_CONFIG)]
+    pub config: PathBuf,
+
+    /// The port's OpenAPI document.
+    #[arg(long = "spec", value_name = "PATH", required = true)]
+    pub spec: PathBuf,
+}
+
+/// Arguments for `nasca port compare-probes`.
+#[derive(Debug, Args)]
+pub struct PortCompareProbesArgs {
+    /// Repository root of the original, with its Nasca workspace.
+    #[arg(long = "original", value_name = "DIR", required = true)]
+    pub original: PathBuf,
+
+    /// Repository root of the port, with its Nasca workspace.
+    #[arg(long = "port", value_name = "DIR", required = true)]
+    pub port: PathBuf,
+}
+
+/// Arguments for `nasca port brief`.
+#[derive(Debug, Args)]
+pub struct PortBriefArgs {
+    /// Select an operation by operationId, `METHOD /path`, canonical pointer,
+    /// or slug. Repeatable; the default selects every operation.
+    #[arg(long = "operation", value_name = "SELECTOR")]
+    pub operations: Vec<String>,
+
+    /// Embed the generated probe step for each selected operation.
+    #[arg(long = "probe-steps")]
+    pub probe_steps: bool,
+
+    /// New or empty output directory for the port brief bundle.
+    #[arg(long = "out", value_name = "DIR", required = true)]
+    pub out: PathBuf,
+
+    /// Sign the manifest with this secret key file (see `nasca keygen`).
+    #[arg(long = "sign-key", value_name = "PATH")]
+    pub sign_key: Option<PathBuf>,
+}
