@@ -73,19 +73,27 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "a4967cc14543"
-read_digest = "v1:sha256:4e22c82ca8627a9305711d695039a2c204a46022f39e2ee7ff1bfd44df4bada8"
+read_digest = "v1:sha256:d8db257c1444504966e88b765eb0899bea64c316dca1d611ca25bc43bcc45db9"
 rust = [
   "src/core/fingerprint.rs",
+  "src/core/fingerprint/diff.rs",
+  "src/core/fingerprint/diff_schema.rs",
+  "src/core/fingerprint/extract.rs",
+  "src/core/fingerprint/model.rs",
+  "src/core/fingerprint/types.rs",
 ]
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
-read_against = "a4967cc14543"
-read_digest = "v1:sha256:d8290821cca2c642b518a0d8b258dfca373692a2196a200e5f41c84b65eb3fb5"
+read_digest = "v1:sha256:7061993b4ce44e28bca4b53dffdfc0d9e12e46da9546db1063941617c3973a34"
 rust = [
   "src/core/port_gate.rs",
   "src/core/fingerprint.rs",
+  "src/core/fingerprint/diff.rs",
+  "src/core/fingerprint/diff_schema.rs",
+  "src/core/fingerprint/extract.rs",
+  "src/core/fingerprint/model.rs",
+  "src/core/fingerprint/types.rs",
 ]
 
 [[model]]
@@ -121,13 +129,16 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
-read_against = "e38a823b5033"
-read_digest = "v1:sha256:68c72a0822128a0bebd051b095ee1ba531a5937cfc330a0318cfa5897de6a365"
+read_digest = "v1:sha256:76e64d92405c12222d9fd323d9bde7fc76b1800d8f2c22b78c114a8bb251ced5"
 # `string_span_at` and `string_spans` find literals in already scanned text,
 # `name_stem` splits a file name, and the index of terminators is only a faster
 # `ahead`; all are outside the model.
 rust = [
   "src/core/lexical.rs",
+  "src/core/lexical/lexemes.rs",
+  "src/core/lexical/literals.rs",
+  "src/core/lexical/rules.rs",
+  "src/core/lexical/scanner.rs",
 ]
 
 [[model]]
