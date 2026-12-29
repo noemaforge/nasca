@@ -739,3 +739,121 @@ fn assemble_end_to_end_inline_route_emits_nested_fields_and_evidence() {
         );
     }
 }
+
+#[test]
+fn dual_auth_pruning_collapses_surviving_alternative_and_unmaps_pointer() {
+    use crate::app::assemble_plan::RouteParameterRemap;
+    use crate::app::prune::prune_fragment_to_kept;
+    use std::collections::BTreeSet;
+
+    let cite = cite_in_source("fn ok() {}", "src/auth.rs", "fn ok()");
+    let s0 = SecurityDraft {
+        scheme: "api_key".to_owned(),
+        name: "sessionCookie".to_owned(),
+        location: Some(crate::core::fragment::ApiKeyLocation::Cookie),
+        header_name: None,
+        cookie_name: Some("identity_session".to_owned()),
+        citation: cite.clone(),
+    };
+    let s1 = SecurityDraft {
+        scheme: "bearer".to_owned(),
+        name: "bearerAuth".to_owned(),
+        location: None,
+        header_name: None,
+        cookie_name: None,
+        citation: cite.clone(),
+    };
+    let route = RouteFragment {
+        task_id: "route:GET /me".to_owned(),
+        method: Method::Get,
+        operation_id: None,
+        path: "/me".to_owned(),
+        transport: Transport::Http,
+        operation_citation: cite.clone(),
+        handler_citation: cite.clone(),
+        summary: None,
+        description: None,
+        security: None,
+        security_alternatives: vec![s0.clone(), s1.clone()],
+        parameters: Vec::new(),
+        request_body: None,
+        responses: BTreeMap::from([(
+            "200".to_owned(),
+            ResponseDraft {
+                items: None,
+                content_type: None,
+                schema_ref: None,
+                properties: BTreeMap::new(),
+                headers: BTreeMap::new(),
+                citation: cite,
+                description: None,
+            },
+        )]),
+    };
+    let base = route_fragment_pointer(&route);
+    let fragment = DraftFragment::Route(Box::new(route.clone()));
+
+    // Case 1: security/0 dropped, security/1 survives -> collapses to /security.
+    let kept_only_second: BTreeSet<String> = [
+        base.clone(),
+        append_token(&append_token(&base, "responses"), "200"),
+        append_token(&append_token(&base, "security"), "1"),
+    ]
+    .into_iter()
+    .collect();
+    let remap = RouteParameterRemap::from_kept(&route, &kept_only_second);
+    let sec1 = append_token(&append_token(&base, "security"), "1");
+    let sec = append_token(&base, "security");
+    assert_eq!(remap.remap_pointer(&base, &sec1), sec);
+    assert_eq!(remap.unmap_pointer(&base, &sec), sec1);
+
+    let kept_remapped: BTreeSet<String> = kept_only_second
+        .iter()
+        .map(|ptr| remap.remap_pointer(&base, ptr))
+        .collect();
+    let Some(DraftFragment::Route(pruned)) =
+        prune_fragment_to_kept(&fragment, &kept_remapped, &remap)
+    else {
+        panic!("expected surviving route");
+    };
+    assert_eq!(pruned.security, Some(s1.clone()));
+    assert!(pruned.security_alternatives.is_empty());
+
+    // Case 2: both survive -> stay in security_alternatives with indexed pointers.
+    let kept_both: BTreeSet<String> = [
+        base.clone(),
+        append_token(&append_token(&base, "responses"), "200"),
+        append_token(&append_token(&base, "security"), "0"),
+        append_token(&append_token(&base, "security"), "1"),
+    ]
+    .into_iter()
+    .collect();
+    let remap_both = RouteParameterRemap::from_kept(&route, &kept_both);
+    let sec0 = append_token(&append_token(&base, "security"), "0");
+    assert_eq!(remap_both.remap_pointer(&base, &sec0), sec0);
+    assert_eq!(remap_both.remap_pointer(&base, &sec1), sec1);
+    assert_eq!(remap_both.unmap_pointer(&base, &sec1), sec1);
+    let Some(DraftFragment::Route(pruned_both)) =
+        prune_fragment_to_kept(&fragment, &kept_both, &remap_both)
+    else {
+        panic!("expected surviving route");
+    };
+    assert_eq!(pruned_both.security, None);
+    assert_eq!(pruned_both.security_alternatives, vec![s0, s1]);
+
+    // Case 3: neither survives -> both cleared.
+    let kept_none: BTreeSet<String> = [
+        base.clone(),
+        append_token(&append_token(&base, "responses"), "200"),
+    ]
+    .into_iter()
+    .collect();
+    let remap_none = RouteParameterRemap::from_kept(&route, &kept_none);
+    let Some(DraftFragment::Route(pruned_none)) =
+        prune_fragment_to_kept(&fragment, &kept_none, &remap_none)
+    else {
+        panic!("expected surviving route");
+    };
+    assert_eq!(pruned_none.security, None);
+    assert!(pruned_none.security_alternatives.is_empty());
+}

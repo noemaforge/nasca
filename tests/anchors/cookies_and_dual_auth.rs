@@ -309,6 +309,7 @@ fn go_and_blood_set_cookie_anchor_only_response_header_set() {
     let go_positives = [
         r#"http.SetCookie(w, &http.Cookie{ Name: "identity_session", Value: tok, HttpOnly: true })"#,
         "http.SetCookie(rw, &http.Cookie{\n\tName: cookieName,\n\tValue: tok,\n})",
+        "http.\n\tSetCookie(w, cookie)",
         r#"http.SetCookie(w, cookie)"#,
     ];
     for text in go_positives {
@@ -400,6 +401,8 @@ fn negative_anti_spoofing_for_cookies_and_set_cookie() {
         r#"log.Println("http.SetCookie(w, &http.Cookie{})")"#,
         r#"custom.SetCookie(w, c)"#,
         r#"pkg.http.SetCookie(w, c)"#,
+        "pkg.\nhttp.SetCookie(w, c)",
+        "http.SetCookie\n(w, c)",
         r#"http.SetCookie(w)"#,
         r#"http.SetCookie(w, )"#,
     ];
@@ -834,10 +837,24 @@ components:
         "port gate failed:\nstdout: {port_stdout}\nstderr: {port_stderr}"
     );
     let port_json: serde_json::Value = serde_json::from_str(&port_stdout).expect("port json");
-    assert!(
-        port_json["evidence"]["stale"]
-            .as_array()
-            .is_none_or(Vec::is_empty),
-        "port stale: {port_stdout}"
+    assert_eq!(
+        port_json["port_gate"]["passed"],
+        serde_json::json!(true),
+        "port gate did not pass: {port_stdout}"
+    );
+    assert_eq!(
+        port_json["port_gate"]["evidence_stale"],
+        serde_json::json!(0),
+        "port gate reported stale evidence: {port_stdout}"
+    );
+    assert_eq!(
+        port_json["port_gate"]["evidence_uncovered"],
+        serde_json::json!(0),
+        "port gate reported uncovered evidence: {port_stdout}"
+    );
+    assert_eq!(
+        port_json["sides"]["to"]["evidence_elements"],
+        serde_json::json!(13),
+        "unexpected evidence element count: {port_stdout}"
     );
 }

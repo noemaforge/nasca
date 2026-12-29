@@ -368,21 +368,34 @@ pub fn header_anchors(
 }
 
 /// Whether comment-stripped Go tokens contain `http.SetCookie(w, cookie)`
-/// (not preceded by a scope operator such as `pkg.http.SetCookie`).
+/// (not preceded by a scope operator such as `pkg.http.SetCookie`, even across
+/// newlines). Allows newlines after `.` (e.g. `http.\nSetCookie(w, c)`) while
+/// rejecting newlines before `(` per Go automatic semicolon insertion.
 pub(super) fn has_go_set_cookie(tokens: &[Raw<'_>]) -> bool {
     for at in 0..tokens.len() {
-        if at > 0 && tokens[at - 1] == Raw::Scope {
+        if tokens[at] != Raw::Word("http") {
             continue;
         }
-        if matches!(
-            tokens.get(at..at + 4),
-            Some([
-                Raw::Word("http"),
-                Raw::Scope,
-                Raw::Word("SetCookie"),
-                Raw::Opener(PAREN),
-            ])
-        ) && let Some(second) = argument(tokens, at + 4, 1)
+        let prev = tokens[..at]
+            .iter()
+            .rev()
+            .find(|token| **token != Raw::Newline);
+        if prev == Some(&Raw::Scope) {
+            continue;
+        }
+        let dot = skip_newlines(tokens, at + 1);
+        if tokens.get(dot) != Some(&Raw::Scope) {
+            continue;
+        }
+        let callee = skip_newlines(tokens, dot + 1);
+        if tokens.get(callee) != Some(&Raw::Word("SetCookie")) {
+            continue;
+        }
+        // No skip_newlines before `(`: Go inserts a semicolon at line end.
+        if tokens.get(callee + 1) != Some(&Raw::Opener(PAREN)) {
+            continue;
+        }
+        if let Some(second) = argument(tokens, callee + 2, 1)
             && !matches!(tokens.get(second), None | Some(Raw::Closer(PAREN)))
         {
             return true;
