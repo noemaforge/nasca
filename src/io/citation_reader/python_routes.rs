@@ -519,26 +519,71 @@ pub(super) fn fastapi_operation_anchor_matches(text: &str, method: &str, path: &
     aiohttp_operation_anchor_matches(text, method, path)
 }
 
+/// Whether `name` is an HTTP method supported by `aiohttp.web` route
+/// registration APIs (excludes `"websocket"` and arbitrary identifiers).
+fn is_aiohttp_http_method(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+    )
+}
+
 /// Whether `text` (comment-stripped) contains a generic `aiohttp.web` route
 /// registration matching `method` and `path`:
 /// - `app.router.add_<method>(path, ...)` / `router.add_route(method, path, ...)`
-///   / `router.add_view(path, ...)`
+///   / `router.add_view(path, ViewClass, ...)`
 /// - `web.<method>(path, ...)` / `aiohttp.web.<method>(path, ...)` /
-///   `web.route(method, path, ...)` / `web.view(path, ...)`
+///   `web.route(method, path, ...)` / `web.view(path, ViewClass, ...)`
+/// - Bare `<method>` / `route` / `view` imported from `aiohttp.web` when
+///   inside an `add_routes([...])` call
 /// - `@routes.route(method, path, ...)` / `@routes.view(path, ...)`
 ///
 /// Each balanced call is checked independently so a method from one route can
-/// never combine with a path from another. Paths must match exactly or after
-/// template normalization (no loose suffix matching).
+/// never combine with a path from another. Paths must match strictly after
+/// template normalization and trailing-slash trimming (no loose suffix
+/// matching), and only static literals or expressions resolvable from
+/// constants defined in `text` itself are accepted.
+///
+/// For `@routes.view(...)`, `text` must contain the following `class ...:`
+/// block defining `def <method>(`. For `add_view`/`web.view`, a non-empty
+/// view class identifier is required and, whenever that `class <Name>:` block
+/// appears in `text`, it must define `def <method>(`. (Cross-file or
+/// distant `add_view`/`web.view` targets separated by more than 16 lines
+/// cannot be checked by this stateless single-span predicate.)
 pub(super) fn aiohttp_operation_anchor_matches(text: &str, method: &str, path: &str) -> bool {
-    if method.is_empty() || path.is_empty() {
+    if !is_aiohttp_http_method(method) || path.is_empty() {
         return false;
     }
+    let single_span_scans =
+        std::collections::HashMap::from([(String::new(), scan_python_module("", text))]);
+    let single_span_consts = python_consts::resolve_python_const_maps(&single_span_scans)
+        .remove("")
+        .unwrap_or_default();
+    aiohttp_scan_range(
+        text,
+        0,
+        text.len(),
+        false,
+        &single_span_consts,
+        method,
+        path,
+    )
+}
+
+fn aiohttp_scan_range(
+    text: &str,
+    range_start: usize,
+    range_end: usize,
+    in_add_routes: bool,
+    consts: &PythonConstMap,
+    method: &str,
+    path: &str,
+) -> bool {
     let spans = find_string_spans(text, AnchorLanguage::Python);
     let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let Some(ch) = text[i..].chars().next() else {
+    let mut i = range_start;
+    while i < range_end {
+        let Some(ch) = text[i..range_end].chars().next() else {
             break;
         };
         if !(is_ident_char_in(ch, AnchorLanguage::Python) || ch == '.')
@@ -549,7 +594,7 @@ pub(super) fn aiohttp_operation_anchor_matches(text: &str, method: &str, path: &
         }
         let start = i;
         let mut p = i;
-        for (offset, c) in text[i..].char_indices() {
+        for (offset, c) in text[i..range_end].char_indices() {
             if is_ident_char_in(c, AnchorLanguage::Python) || c == '.' {
                 p = i + offset + c.len_utf8();
             } else {
@@ -558,7 +603,7 @@ pub(super) fn aiohttp_operation_anchor_matches(text: &str, method: &str, path: &
         }
         let callee = text[start..p].trim();
         let open = skip_py_ws(text, p);
-        if bytes.get(open) != Some(&b'(') {
+        if open >= range_end || bytes.get(open) != Some(&b'(') {
             i = p;
             continue;
         }
@@ -577,26 +622,49 @@ pub(super) fn aiohttp_operation_anchor_matches(text: &str, method: &str, path: &
                     .trim()
                     .is_empty()
         };
-        if aiohttp_call_anchors(text, callee, open, close, is_decorator, method, path) {
+        if aiohttp_call_anchors(
+            text,
+            callee,
+            open,
+            close,
+            is_decorator,
+            in_add_routes,
+            consts,
+            method,
+            path,
+        ) {
             return true;
         }
-        // Advance into the argument list for `app.add_routes([web.get(...), ...])`.
+        // Recurse into `app.add_routes([...])` so bare `from aiohttp.web import
+        // get, post, route, view` calls anchor only inside `add_routes`.
         let last = callee.rsplit('.').next().unwrap_or(callee);
-        i = if last == "add_routes" {
-            open + 1
-        } else {
-            close + 1
-        };
+        if last == "add_routes"
+            && aiohttp_scan_range(
+                text,
+                open + 1,
+                close.min(range_end),
+                true,
+                consts,
+                method,
+                path,
+            )
+        {
+            return true;
+        }
+        i = close + 1;
     }
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn aiohttp_call_anchors(
     text: &str,
     callee: &str,
     open: usize,
     close: usize,
     is_decorator: bool,
+    in_add_routes: bool,
+    consts: &PythonConstMap,
     method: &str,
     path: &str,
 ) -> bool {
@@ -606,42 +674,85 @@ fn aiohttp_call_anchors(
 
     if is_decorator && has_dot {
         if last == "view" {
-            return aiohttp_arg_matches_path(text, open, close, 0, "path", path);
+            return aiohttp_arg_matches_path(text, open, close, 0, "path", consts, path)
+                && aiohttp_decorator_view_defines_method(text, close, method);
         }
         if last == "route" {
-            return aiohttp_arg_matches_method(text, open, close, 0, "method", method)
-                && aiohttp_arg_matches_path(text, open, close, 1, "path", path);
+            return aiohttp_arg_matches_method(text, open, close, 0, "method", consts, method)
+                && aiohttp_arg_matches_path(text, open, close, 1, "path", consts, path);
         }
         return false;
     }
 
     if has_dot && let Some(suffix) = last.strip_prefix("add_") {
         if suffix == "view" {
-            return aiohttp_arg_matches_path(text, open, close, 0, "path", path);
+            return aiohttp_arg_matches_path(text, open, close, 0, "path", consts, path)
+                && aiohttp_view_call_matches_method(text, open, close, method);
         }
         if suffix == "route" {
-            return aiohttp_arg_matches_method(text, open, close, 0, "method", method)
-                && aiohttp_arg_matches_path(text, open, close, 1, "path", path);
+            return aiohttp_arg_matches_method(text, open, close, 0, "method", consts, method)
+                && aiohttp_arg_matches_path(text, open, close, 1, "path", consts, path);
         }
-        if is_python_handler_method_name(suffix) && suffix.eq_ignore_ascii_case(method) {
-            return aiohttp_arg_matches_path(text, open, close, 0, "path", path);
+        if is_aiohttp_http_method(suffix) && suffix.eq_ignore_ascii_case(method) {
+            return aiohttp_arg_matches_path(text, open, close, 0, "path", consts, path);
         }
         return false;
     }
 
-    if is_web_prefix {
+    if is_web_prefix || (in_add_routes && !has_dot) {
         if last == "view" {
-            return aiohttp_arg_matches_path(text, open, close, 0, "path", path);
+            return aiohttp_arg_matches_path(text, open, close, 0, "path", consts, path)
+                && aiohttp_view_call_matches_method(text, open, close, method);
         }
         if last == "route" {
-            return aiohttp_arg_matches_method(text, open, close, 0, "method", method)
-                && aiohttp_arg_matches_path(text, open, close, 1, "path", path);
+            return aiohttp_arg_matches_method(text, open, close, 0, "method", consts, method)
+                && aiohttp_arg_matches_path(text, open, close, 1, "path", consts, path);
         }
-        if is_python_handler_method_name(last) && last.eq_ignore_ascii_case(method) {
-            return aiohttp_arg_matches_path(text, open, close, 0, "path", path);
+        if is_aiohttp_http_method(last) && last.eq_ignore_ascii_case(method) {
+            return aiohttp_arg_matches_path(text, open, close, 0, "path", consts, path);
         }
     }
     false
+}
+
+/// For `@routes.view(...)`, require the class block following the decorator in
+/// `text` to define `def <method>(`.
+fn aiohttp_decorator_view_defines_method(text: &str, close: usize, method: &str) -> bool {
+    let after = &text[(close + 1).min(text.len())..];
+    let Some(block) = python_class_blocks(after).into_iter().next() else {
+        return false;
+    };
+    handler_definition_matches(block.text, method, AnchorLanguage::Python)
+}
+
+/// For `add_view(path, ViewClass)` / `web.view(path, ViewClass)`, require a
+/// non-empty view class identifier and, if that class block is present in
+/// `text`, require it to define `def <method>(`.
+fn aiohttp_view_call_matches_method(text: &str, open: usize, close: usize, method: &str) -> bool {
+    let Some((start, end)) = aiohttp_call_arg(text, open, close, 1, "handler") else {
+        return false;
+    };
+    let handler = text[start..end].trim();
+    if handler.is_empty()
+        || !handler
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(is_ident_byte))
+    {
+        return false;
+    }
+    let class_name = handler.rsplit('.').next().unwrap_or(handler);
+    for block in python_class_blocks(text) {
+        let first_line = block.text.lines().next().unwrap_or("").trim_start();
+        let rest = first_line
+            .strip_prefix("class")
+            .filter(|r| r.starts_with(char::is_whitespace))
+            .map(str::trim_start)
+            .unwrap_or("");
+        if py_leading_ident(rest) == class_name {
+            return handler_definition_matches(block.text, method, AnchorLanguage::Python);
+        }
+    }
+    true
 }
 
 fn aiohttp_call_arg(
@@ -685,22 +796,29 @@ fn aiohttp_arg_matches_path(
     close: usize,
     pos_idx: usize,
     kw: &str,
+    consts: &PythonConstMap,
     expected: &str,
 ) -> bool {
     let Some((start, end)) = aiohttp_call_arg(text, open, close, pos_idx, kw) else {
         return false;
     };
-    let Some((declared, after)) = string_literal_at(text, start, AnchorLanguage::Python) else {
+    let resolved = if let Some((declared, after)) =
+        string_literal_at(text, start, AnchorLanguage::Python)
+        && after == end
+    {
+        if python_string_start_at(text, start).is_some_and(|literal| literal.is_f) {
+            return false;
+        }
+        declared.to_owned()
+    } else if let Some(folded) = eval_python_const_expr(text[start..end].trim(), consts) {
+        folded
+    } else {
         return false;
     };
-    if after != end {
-        return false;
-    }
-    if python_string_start_at(text, start).is_some_and(|literal| literal.is_f) {
-        return false;
-    }
-    trim_trailing_slash(declared) == trim_trailing_slash(expected)
-        || normalize_path_template(declared).path == normalize_path_template(expected).path
+    let expected_norm = normalize_path_template(expected).path;
+    let declared_norm = normalize_path_template(&resolved).path;
+    trim_trailing_slash(&resolved) == trim_trailing_slash(expected)
+        || trim_trailing_slash(&declared_norm) == trim_trailing_slash(&expected_norm)
 }
 
 fn aiohttp_arg_matches_method(
@@ -709,18 +827,32 @@ fn aiohttp_arg_matches_method(
     close: usize,
     pos_idx: usize,
     kw: &str,
+    consts: &PythonConstMap,
     expected: &str,
 ) -> bool {
     let Some((start, end)) = aiohttp_call_arg(text, open, close, pos_idx, kw) else {
         return false;
     };
-    let Some((declared, after)) = string_literal_at(text, start, AnchorLanguage::Python) else {
-        return false;
-    };
-    if after != end {
-        return false;
+    let raw = text[start..end].trim();
+    if let Some((declared, after)) = string_literal_at(text, start, AnchorLanguage::Python)
+        && after == end
+    {
+        let verb = declared.trim();
+        return verb == "*"
+            || (is_aiohttp_http_method(verb) && verb.eq_ignore_ascii_case(expected));
     }
-    declared.trim() == "*" || declared.trim().eq_ignore_ascii_case(expected)
+    if let Some(folded) = eval_python_const_expr(raw, consts) {
+        let verb = folded.trim();
+        return verb == "*"
+            || (is_aiohttp_http_method(verb) && verb.eq_ignore_ascii_case(expected));
+    }
+    // Support `hdrs.METH_GET` / `aiohttp.hdrs.METH_POST` / `METH_ANY`.
+    let last = raw.rsplit('.').next().unwrap_or(raw).trim();
+    if let Some(suffix) = last.strip_prefix("METH_") {
+        return suffix == "ANY"
+            || (is_aiohttp_http_method(suffix) && suffix.eq_ignore_ascii_case(expected));
+    }
+    false
 }
 
 pub(super) fn skip_py_ws(text: &str, mut pos: usize) -> usize {

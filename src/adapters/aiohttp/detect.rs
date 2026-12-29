@@ -50,7 +50,7 @@ pub(crate) fn detect_ha(repo: &Path) -> bool {
     }
     let mut flags = DetectFlags::default();
     let mut budget = DetectBudget::new();
-    detect_walk_bounded(repo, 0, &mut budget, &mut flags, true);
+    detect_walk_bounded(repo, repo, 0, &mut budget, &mut flags, true);
     flags.saw_ha
 }
 
@@ -62,11 +62,12 @@ pub(crate) fn detect_aiohttp(repo: &Path) -> bool {
     }
     let mut flags = DetectFlags::default();
     let mut budget = DetectBudget::new();
-    detect_walk_bounded(repo, 0, &mut budget, &mut flags, false);
+    detect_walk_bounded(repo, repo, 0, &mut budget, &mut flags, false);
     !flags.saw_ha && flags.saw_aiohttp_web
 }
 
 fn detect_walk_bounded(
+    repo: &Path,
     dir: &Path,
     depth: usize,
     budget: &mut DetectBudget,
@@ -102,7 +103,7 @@ fn detect_walk_bounded(
         };
         let path = entry.path();
         if file_type.is_dir() {
-            detect_walk_bounded(&path, depth + 1, budget, flags, stop_on_ha);
+            detect_walk_bounded(repo, &path, depth + 1, budget, flags, stop_on_ha);
             if stop_on_ha && flags.saw_ha {
                 return;
             }
@@ -137,8 +138,15 @@ fn detect_walk_bounded(
                 flags.saw_ha = true;
                 return;
             }
-            if !stop_on_ha && py_uses_aiohttp_web(&content) {
-                flags.saw_aiohttp_web = true;
+            if !stop_on_ha {
+                let rel = path
+                    .strip_prefix(repo)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !is_python_test_path(&rel) && py_uses_aiohttp_web(&content) {
+                    flags.saw_aiohttp_web = true;
+                }
             }
         }
     }
@@ -158,33 +166,21 @@ pub(crate) fn py_uses_aiohttp(content: &str) -> bool {
 
 /// Whether `content` imports `aiohttp.web` server primitives rather than only
 /// using `aiohttp` as an HTTP client.
+///
+/// Uses [`crate::io::citation_reader::scan_python_module`] so parenthesized
+/// multiline imports (`from aiohttp import (\n    web,\n)`) match and comments
+/// or string literals never trigger detection.
 pub(crate) fn py_uses_aiohttp_web(content: &str) -> bool {
-    if !py_uses_aiohttp(content) {
-        return false;
-    }
-    content.lines().any(|line| {
-        let code = line.split('#').next().unwrap_or("").trim();
-        if let Some(rest) = code.strip_prefix("from ") {
-            if rest.starts_with("aiohttp.web") {
-                return true;
-            }
-            if let Some(after) = rest.strip_prefix("aiohttp import ") {
-                return after
-                    .split(',')
-                    .map(|part| part.split(" as ").next().unwrap_or("").trim())
-                    .any(|name| name == "web");
-            }
-        } else if let Some(rest) = code.strip_prefix("import ") {
-            return rest
-                .split(',')
-                .map(|part| part.split(" as ").next().unwrap_or("").trim())
-                .any(|name| name == "aiohttp.web");
-        }
-        false
-    }) || content.contains("web.Application(")
-        || content.contains("web.RouteTableDef(")
-        || content.contains("(web.View)")
-        || content.contains("aiohttp.web.")
+    crate::io::citation_reader::scan_python_module("", content)
+        .imports()
+        .any(|binding| {
+            (binding.is_module
+                && (binding.module == "aiohttp.web" || binding.module.starts_with("aiohttp.web.")))
+                || (!binding.is_module
+                    && (binding.module == "aiohttp.web"
+                        || binding.module.starts_with("aiohttp.web.")
+                        || (binding.module == "aiohttp" && binding.imported == "web")))
+        })
 }
 
 /// Whether `content` has an `import <module>` / `from <module>...` line.

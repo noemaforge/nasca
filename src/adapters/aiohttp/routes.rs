@@ -840,10 +840,21 @@ fn emit_route(ctx: &mut DiscoveryContext<'_>, emission: RouteEmission<'_>) {
             // Never duplicate Home Assistant views inside `python-aiohttp`.
             return;
         }
+        // Only `add_view` / `web.view` / `@routes.view` and wildcard
+        // `add_route("*", ...)` expand to every method on the view class.
+        // A method-specific registration like `app.router.add_get("/x", View)`
+        // binds only that HTTP method.
+        let allowed_method = match emission.target {
+            RouteTarget::Method(Some(m)) => Some(m),
+            RouteTarget::Method(None) | RouteTarget::View => None,
+        };
         let view = &ctx.resolved_views[class_id.file][class_id.class];
         let methods = ordered_methods(&view.methods);
         for owned in methods {
             let method = owned.decl.method;
+            if allowed_method.is_some_and(|m| m != method) {
+                continue;
+            }
             let method_file = &ctx.files[owned.owner.file];
             if !span_fits(owned.decl.def_line, owned.decl.sig_end_line) {
                 push_exclusion(
@@ -861,12 +872,23 @@ fn emit_route(ctx: &mut DiscoveryContext<'_>, emission: RouteEmission<'_>) {
                 owned.decl.def_line,
                 owned.decl.sig_end_line,
             );
+            // For `@routes.view` (and same-file `add_view`/`web.view` close to
+            // the handler), include the handler signature line so the anchor
+            // gate verifies `def <method>(` inside the class block.
+            let context_end = if owned.owner.file == emission.file_idx {
+                let candidate = owned.decl.sig_end_line.max(emission.decl_end);
+                span_fits(emission.decl_start, candidate)
+                    .then_some(candidate)
+                    .or(emission.context_end)
+            } else {
+                emission.context_end
+            };
             let op_citation = match select_aiohttp_operation_citation(
                 &file.lines,
                 &file.rel,
                 emission.decl_start,
                 emission.decl_end,
-                emission.context_end,
+                context_end,
                 method,
                 &path,
             ) {

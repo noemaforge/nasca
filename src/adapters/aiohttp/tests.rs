@@ -658,4 +658,191 @@ fn aiohttp_anchor_rules_and_operation_anchor_safety() {
         "/items/{id}",
         AnchorLanguage::Python
     ));
+    // Trailing-slash + regex normalization on both sides.
+    assert!(operation_anchor_matches_in(
+        "app.router.add_get(r'/items/{id:\\d+}/', handler)",
+        "GET",
+        "/items/{id}",
+        AnchorLanguage::Python
+    ));
+    assert!(operation_anchor_matches_in(
+        "app.router.add_get('/items/{id:\\d+}', handler)",
+        "GET",
+        "/items/{id}/",
+        AnchorLanguage::Python
+    ));
+    // Non-HTTP methods and `websocket` never anchor aiohttp registrations.
+    assert!(!operation_anchor_matches_in(
+        "app.router.add_view('/items', ItemView)",
+        "BOGUS",
+        "/items",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "app.router.add_view('/items', ItemView)",
+        "WEBSOCKET",
+        "/items",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "app.router.add_websocket('/ws', handler)",
+        "WEBSOCKET",
+        "/ws",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "web.websocket('/ws', handler)",
+        "WEBSOCKET",
+        "/ws",
+        AnchorLanguage::Python
+    ));
+    // `@routes.view` requires the following class block to define the method.
+    let decorated_view = "@routes.view('/orders')\nclass OrderView(web.View):\n    async def get(self):\n        return web.Response()\n";
+    assert!(operation_anchor_matches_in(
+        decorated_view,
+        "GET",
+        "/orders",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        decorated_view,
+        "DELETE",
+        "/orders",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "@routes.view('/orders')",
+        "GET",
+        "/orders",
+        AnchorLanguage::Python
+    ));
+    // In-span class definition for `add_view` / `web.view` enforces defined methods.
+    let add_view_with_class = "class ItemView(web.View):\n    async def get(self):\n        pass\napp.router.add_view('/items', ItemView)\n";
+    assert!(operation_anchor_matches_in(
+        add_view_with_class,
+        "GET",
+        "/items",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        add_view_with_class,
+        "DELETE",
+        "/items",
+        AnchorLanguage::Python
+    ));
+    // Bare `get(...)` anchors only inside `add_routes([...])`.
+    assert!(operation_anchor_matches_in(
+        "app.add_routes([get('/bare', handler)])",
+        "GET",
+        "/bare",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "get('/bare', handler)",
+        "GET",
+        "/bare",
+        AnchorLanguage::Python
+    ));
+    // `hdrs.METH_*` and literal/same-span constant concatenation anchor cleanly.
+    assert!(operation_anchor_matches_in(
+        "app.router.add_route(hdrs.METH_POST, '/meth', handler)",
+        "POST",
+        "/meth",
+        AnchorLanguage::Python
+    ));
+    assert!(!operation_anchor_matches_in(
+        "app.router.add_route(hdrs.METH_POST, '/meth', handler)",
+        "GET",
+        "/meth",
+        AnchorLanguage::Python
+    ));
+    assert!(operation_anchor_matches_in(
+        "app.router.add_get('/a' + '/b', handler)",
+        "GET",
+        "/a/b",
+        AnchorLanguage::Python
+    ));
+    assert!(operation_anchor_matches_in(
+        "PREFIX = '/v1'\napp.router.add_get(PREFIX + '/items', handler)",
+        "GET",
+        "/v1/items",
+        AnchorLanguage::Python
+    ));
+}
+
+#[test]
+fn detects_multiline_imports_and_ignores_tests_comments_and_strings() {
+    let (_dir, tests_only_mock) = write_repo(&[
+        (
+            "client.py",
+            "import aiohttp\nasync def fetch(u):\n    async with aiohttp.ClientSession() as s:\n        return await s.get(u)\n",
+        ),
+        (
+            "tests/test_client.py",
+            "from aiohttp import web\n\napp = web.Application()\n",
+        ),
+    ]);
+    assert!(!AiohttpAdapter.detect(&tests_only_mock));
+
+    let (_dir, paren_import) = write_repo(&[(
+        "app.py",
+        "from aiohttp import (\n    ClientSession,\n    web,\n)\n",
+    )]);
+    assert!(AiohttpAdapter.detect(&paren_import));
+
+    let (_dir, comment_and_str) = write_repo(&[(
+        "doc.py",
+        "# from aiohttp import web\nDOC = \"web.Application()\"\n",
+    )]);
+    assert!(!AiohttpAdapter.detect(&comment_and_str));
+}
+
+#[test]
+fn discovers_bare_imports_hdrs_meth_concat_and_single_method_view() {
+    let source = r#"from aiohttp import hdrs, web
+from aiohttp.web import get, post
+
+
+async def handler(request: web.Request) -> web.Response:
+    return web.json_response({"ok": True})
+
+
+class DualView(web.View):
+    async def get(self) -> web.Response:
+        return web.json_response({"ok": True})
+
+    async def post(self) -> web.Response:
+        return web.json_response({"created": True})
+
+
+def make_app() -> web.Application:
+    app = web.Application()
+    app.add_routes([get("/bare-a", handler), post("/bare-b", handler)])
+    app.router.add_route(hdrs.METH_PUT, "/hdrs-put", handler)
+    app.router.add_get("/concat" + "/path", handler)
+    app.router.add_get("/dual", DualView)
+    return app
+"#;
+    let (_dir, repo) = write_repo(&[("srv.py", source)]);
+    let discovery = discover(&repo, &[]);
+
+    find_route(&discovery, Method::Get, "/bare-a");
+    find_route(&discovery, Method::Post, "/bare-b");
+    find_route(&discovery, Method::Put, "/hdrs-put");
+    find_route(&discovery, Method::Get, "/concat/path");
+    find_route(&discovery, Method::Get, "/dual");
+    // Method-specific `add_get("/dual", DualView)` must NOT leak `POST /dual`.
+    assert!(
+        !discovery
+            .routes
+            .iter()
+            .any(|r| r.method == Method::Post && r.path == "/dual")
+    );
+    assert!(
+        !discovery
+            .exclusions
+            .iter()
+            .any(|e| e.method == Method::Post && e.path == "/dual")
+    );
+    assert_all_citations(&repo, &discovery);
 }
