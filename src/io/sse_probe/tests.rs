@@ -452,6 +452,94 @@ fn non_monotonic_id_fails_while_numeric_increase_passes() {
 
     let good_val = validate_captured_stream(&step, &good);
     assert!(good_val.passed, "2 -> 10 must be monotonic: {good_val:?}");
+
+    // High-water mark: 10 -> 5 -> 6 must flag both 5 and 6 against 10.
+    let dip_body =
+        "id: 10\ndata: {\"v\":1}\n\nid: 5\ndata: {\"v\":2}\n\nid: 6\ndata: {\"v\":3}\n\n";
+    let (dip_url, dip_h) =
+        spawn_sse_server(1, move |_, _, s| write_sse_response(s, "200 OK", dip_body));
+    let dip = execute_sse_step(&dip_url, &plan, &step, &opts).expect("dip");
+    dip_h.join().expect("dip join");
+    let dip_val = validate_captured_stream(&step, &dip);
+    let mono_count = dip_val
+        .violations
+        .iter()
+        .filter(|v| v.kind == SseViolationKind::NonMonotonicId)
+        .count();
+    assert_eq!(
+        mono_count, 2,
+        "10 -> 5 -> 6 must keep high-water mark 10 and flag both 5 and 6: {dip_val:?}"
+    );
+}
+
+#[test]
+fn reconnect_decrease_before_reset_fails_cross_phase_monotonicity() {
+    let (url, handle) = spawn_sse_server(2, move |idx, _, s| {
+        if idx == 0 {
+            write_sse_response(s, "200 OK", "event: tick\nid: 10\ndata: {\"n\":10}\n\n");
+        } else {
+            write_sse_response(
+                s,
+                "200 OK",
+                "event: tick\nid: 1\ndata: {\"n\":1}\n\nevent: reset\ndata: {\"ok\":true}\n\n",
+            );
+        }
+    });
+
+    let mut step = default_step("late-reset", "/events");
+    step.id_ordering = SseIdOrdering::Monotonic;
+    step.reconnect_after_frame = Some(1);
+    step.expect_reset_on_reconnect = true;
+    let plan = base_plan(step.clone());
+
+    let captured =
+        execute_sse_step(&url, &plan, &step, &SseClientOptions::default()).expect("capture");
+    handle.join().expect("join");
+
+    let val = validate_captured_stream(&step, &captured);
+    assert!(!val.passed);
+    assert!(
+        val.violations
+            .iter()
+            .any(|v| v.kind == SseViolationKind::NonMonotonicId && v.phase == "reconnect"),
+        "expected reconnect NonMonotonicId before reset: {val:?}"
+    );
+}
+
+#[test]
+fn max_frames_stops_slow_stream_immediately_without_timeout() {
+    let (url, handle) = spawn_sse_server(1, move |_, _, s| {
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        if s.write_all(headers.as_bytes()).is_err() {
+            return;
+        }
+        for i in 1..=2 {
+            let chunk = format!("event: tick\nid: {i}\ndata: {{\"i\":{i}}}\n\n");
+            if s.write_all(chunk.as_bytes()).is_err() || s.flush().is_err() {
+                return;
+            }
+        }
+        // Hold connection open well beyond what a fast MaxFrames stop should take.
+        thread::sleep(Duration::from_secs(2));
+    });
+
+    let step = default_step("max-frames-now", "/events");
+    let mut plan = base_plan(step.clone());
+    plan.stream_timeout_ms = 5_000;
+    plan.max_frames = 2;
+
+    let start = Instant::now();
+    let captured =
+        execute_sse_step(&url, &plan, &step, &SseClientOptions::default()).expect("capture");
+    let elapsed = start.elapsed();
+
+    assert_eq!(captured.stop_reason, SseStopReason::MaxFrames);
+    assert_eq!(captured.frames.len(), 2);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "max_frames waited for next chunk/timeout: {elapsed:?}"
+    );
+    handle.join().expect("join");
 }
 
 #[test]
