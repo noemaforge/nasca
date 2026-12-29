@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -142,8 +143,12 @@ pub fn inspect_database(
     })
 }
 
-/// Execute a single SQL query read-only against `db_path` and return typed JSON rows.
+/// Execute a single read-only SQL query (`SELECT`/`WITH`/`VALUES`/`EXPLAIN`)
+/// against `db_path` with `SQLITE_DBCONFIG_DEFENSIVE` enabled and return typed
+/// JSON rows. Rejects multi-statement strings, `ATTACH`/`DETACH`/`PRAGMA`, and
+/// non-readonly statements via `Statement::readonly()`.
 pub fn query_rows(db_path: &Path, sql: &str) -> Result<SqliteQueryRows, SqliteProbeError> {
+    validate_readonly_query(sql)?;
     if !db_path.is_file() {
         return Err(SqliteProbeError::MissingDatabase(db_path.to_path_buf()));
     }
@@ -153,10 +158,16 @@ pub fn query_rows(db_path: &Path, sql: &str) -> Result<SqliteQueryRows, SqlitePr
             path: db_path.to_path_buf(),
             message: err.to_string(),
         })?;
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     let mut stmt = conn.prepare(sql).map_err(|err| SqliteProbeError::Sqlite {
         path: db_path.to_path_buf(),
         message: format!("query prepare failed: {err}"),
     })?;
+    if !stmt.readonly() {
+        return Err(SqliteProbeError::InvalidPlan(
+            "query must be strictly read-only (Statement::readonly() returned false)".to_owned(),
+        ));
+    }
     let columns: Vec<String> = stmt.column_names().map(ToOwned::to_owned).collect();
     let col_count = columns.len();
     let mut rows_out = Vec::new();
@@ -182,6 +193,80 @@ pub fn query_rows(db_path: &Path, sql: &str) -> Result<SqliteQueryRows, SqlitePr
         columns,
         rows: rows_out,
     })
+}
+
+fn validate_readonly_query(sql: &str) -> Result<(), SqliteProbeError> {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Err(SqliteProbeError::InvalidPlan(
+            "query SQL must not be empty".to_owned(),
+        ));
+    }
+    // Reject multiple statements separated by `;` outside quotes/comments.
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut seen_semi = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == q {
+                    if i + 1 < bytes.len() && bytes[i + 1] == q {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b';' {
+            seen_semi = true;
+            i += 1;
+            continue;
+        }
+        if seen_semi && !b.is_ascii_whitespace() {
+            return Err(SqliteProbeError::InvalidPlan(
+                "query SQL must contain a single statement".to_owned(),
+            ));
+        }
+        i += 1;
+    }
+
+    let first_word: String = trimmed
+        .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '(')
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if !matches!(
+        first_word.as_str(),
+        "SELECT" | "WITH" | "VALUES" | "EXPLAIN"
+    ) {
+        return Err(SqliteProbeError::InvalidPlan(format!(
+            "query must start with SELECT, WITH, VALUES, or EXPLAIN (got {first_word:?})"
+        )));
+    }
+    Ok(())
 }
 
 fn value_ref_to_json(value: ValueRef<'_>) -> JsonValue {

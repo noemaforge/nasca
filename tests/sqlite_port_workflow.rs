@@ -594,3 +594,281 @@ expect_rows_match = true
     assert!(plan_json["forward_leg"]["passed"].as_bool().unwrap());
     assert!(plan_json["reverse_leg"]["passed"].as_bool().unwrap());
 }
+
+#[test]
+fn regression_audit_findings_1_through_7() {
+    let scratch = ScratchDir::new("audit-reg");
+    let root = scratch.path();
+    setup_keel_repo(root);
+    fs::create_dir_all(root.join("src")).unwrap();
+
+    // Register baseline valid contract.
+    let (code, _, stderr) = run_json(
+        &[
+            "register-sqlite",
+            "--name",
+            "keel",
+            "--migration",
+            "migrations/001_init.sql",
+            "--migration",
+            "migrations/002_runs.sql",
+            "--migration",
+            "migrations/003_notes.sql",
+            "--ledger-table",
+            "keel_schema_migrations",
+            "--ledger-version",
+            "001",
+            "--ledger-version",
+            "002",
+            "--ledger-version",
+            "003",
+            "--out",
+            "contract.json",
+        ],
+        root,
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    let base_doc: SqliteContractDoc =
+        serde_json::from_str(&fs::read_to_string(root.join("contract.json")).unwrap()).unwrap();
+
+    // Finding 1a: Go log string must NOT anchor table.
+    fs::write(
+        root.join("src/spoof.go"),
+        "package s\nfunc f() { log.Println(\"remember to create keel_jobs someday\") }\n",
+    )
+    .unwrap();
+    let res = verify_sqlite_citation(
+        root,
+        &nasca::core::fragment::Citation {
+            file: "src/spoof.go".to_owned(),
+            start_line: 2,
+            end_line: 2,
+            snippet: "func f() { log.Println(\"remember to create keel_jobs someday\") }"
+                .to_owned(),
+        },
+        &SqliteAnchorTarget::Table {
+            name: "keel_jobs".to_owned(),
+        },
+    )
+    .unwrap();
+    assert!(!res.passed(), "Go log string must not anchor table");
+
+    // Finding 1b: Python `#` comment must NOT anchor table.
+    fs::write(root.join("src/spoof.py"), "# \"keel_jobs\"\nx = 1\n").unwrap();
+    let res = verify_sqlite_citation(
+        root,
+        &nasca::core::fragment::Citation {
+            file: "src/spoof.py".to_owned(),
+            start_line: 1,
+            end_line: 1,
+            snippet: "# \"keel_jobs\"".to_owned(),
+        },
+        &SqliteAnchorTarget::Table {
+            name: "keel_jobs".to_owned(),
+        },
+    )
+    .unwrap();
+    assert!(!res.passed(), "Python # comment must not anchor table");
+
+    // Finding 1c: extensionless README and .mdx must NOT anchor.
+    fs::write(root.join("README"), "\"keel_jobs\"\n").unwrap();
+    let res = verify_sqlite_citation(
+        root,
+        &nasca::core::fragment::Citation {
+            file: "README".to_owned(),
+            start_line: 1,
+            end_line: 1,
+            snippet: "\"keel_jobs\"".to_owned(),
+        },
+        &SqliteAnchorTarget::Table {
+            name: "keel_jobs".to_owned(),
+        },
+    )
+    .unwrap();
+    assert!(!res.passed(), "extensionless README must not anchor table");
+
+    // Finding 2: wrong PRAGMA value (`OFF` instead of `WAL`) and SELECT 'journal_mode' must fail.
+    fs::write(
+        root.join("migrations/bad_pragma.sql"),
+        "PRAGMA journal_mode = OFF;\nSELECT 'journal_mode';\n",
+    )
+    .unwrap();
+    let mut bad_pragma_doc = base_doc.clone();
+    bad_pragma_doc.pragmas.as_mut().unwrap().citations = vec![nasca::core::fragment::Citation {
+        file: "migrations/bad_pragma.sql".to_owned(),
+        start_line: 1,
+        end_line: 1,
+        snippet: "PRAGMA journal_mode = OFF;".to_owned(),
+    }];
+    let bad_pragma_path = root.join("bad-pragma.json");
+    fs::write(
+        &bad_pragma_path,
+        serde_json::to_string_pretty(&bad_pragma_doc).unwrap(),
+    )
+    .unwrap();
+    // Finding 3: register-sqlite --out must NOT write output when verification fails (exit 4).
+    let should_not_exist = root.join("should-not-exist.json");
+    let (code, reg_fail, _) = run_json(
+        &[
+            "register-sqlite",
+            "--contract",
+            "bad-pragma.json",
+            "--out",
+            "should-not-exist.json",
+        ],
+        root,
+    );
+    assert_eq!(code, 4, "json={reg_fail}");
+    assert!(
+        !should_not_exist.exists(),
+        "--out must not be written when citation check fails"
+    );
+
+    // SQL string literal `SELECT 'journal_mode';` must not match PRAGMA anchor.
+    let res = verify_sqlite_citation(
+        root,
+        &nasca::core::fragment::Citation {
+            file: "migrations/bad_pragma.sql".to_owned(),
+            start_line: 2,
+            end_line: 2,
+            snippet: "SELECT 'journal_mode';".to_owned(),
+        },
+        &SqliteAnchorTarget::Pragma {
+            journal_mode: None,
+            synchronous: None,
+            foreign_keys_on: None,
+            busy_timeout_min_ms: None,
+        },
+    )
+    .unwrap();
+    assert!(!res.passed(), "SQL string literal must not anchor PRAGMA");
+
+    // Finding 4a: changes --profile sqlite-port without --port-source exits 4 (does not trust unverified citations).
+    let (code, no_src_json, _) = run_json(
+        &[
+            "changes",
+            "--profile",
+            "sqlite-port",
+            "--contract-a",
+            "contract.json",
+            "--contract-b",
+            "contract.json",
+        ],
+        root,
+    );
+    assert_eq!(code, 4, "json={no_src_json}");
+    assert_eq!(no_src_json["evidence_present"], Value::Bool(false));
+
+    // Finding 4b: --ledger-mode prefix accepts extended history with --port-source.
+    let mut extended_doc = base_doc.clone();
+    extended_doc
+        .ledger
+        .as_mut()
+        .unwrap()
+        .versions
+        .push("004".to_owned());
+    fs::write(
+        root.join("extended.json"),
+        serde_json::to_string_pretty(&extended_doc).unwrap(),
+    )
+    .unwrap();
+    let (code, pref_json, _) = run_json(
+        &[
+            "changes",
+            "--profile",
+            "sqlite-port",
+            "--contract-a",
+            "contract.json",
+            "--contract-b",
+            "extended.json",
+            "--port-source",
+            ".",
+            "--ledger-mode",
+            "prefix",
+        ],
+        root,
+    );
+    assert_eq!(code, 0, "json={pref_json}");
+
+    // Finding 5: two EMPTY DBs compared against non-empty contract.json must FAIL (exit 3).
+    let e1 = root.join("empty1.db");
+    let e2 = root.join("empty2.db");
+    Connection::open(&e1)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    Connection::open(&e2)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    let (code, empty_json, _) = run_json(
+        &[
+            "port",
+            "compare-sqlite",
+            "--original-db",
+            "empty1.db",
+            "--ported-db",
+            "empty2.db",
+            "--contract",
+            "contract.json",
+        ],
+        root,
+    );
+    assert_eq!(
+        code, 3,
+        "empty DBs vs non-empty contract must fail: {empty_json}"
+    );
+    assert!(!empty_json["deltas"].as_array().unwrap().is_empty());
+
+    // Finding 6: 0-row SELECT returning 0 rows on both DBs must PASS (exit 0).
+    let full1 = root.join("full1.db");
+    let full2 = root.join("full2.db");
+    populate_keel_db(&full1, true, true, &["001", "002", "003"]);
+    populate_keel_db(&full2, true, true, &["001", "002", "003"]);
+    let (code, zero_json, stderr) = run_json(
+        &[
+            "port",
+            "compare-sqlite",
+            "--original-db",
+            "full1.db",
+            "--ported-db",
+            "full2.db",
+            "--contract",
+            "contract.json",
+            "--query",
+            "none=SELECT id FROM keel_jobs WHERE id = 'missing'",
+        ],
+        root,
+    );
+    assert_eq!(code, 0, "stderr={stderr}, json={zero_json}");
+
+    // Finding 7: ATTACH DATABASE and multi-statement queries must be rejected (exit 2).
+    let (code, _, _) = run_json(
+        &[
+            "port",
+            "compare-sqlite",
+            "--original-db",
+            "full1.db",
+            "--ported-db",
+            "full2.db",
+            "--query",
+            "evil=ATTACH DATABASE 'other.db' AS x",
+        ],
+        root,
+    );
+    assert_eq!(code, 2, "ATTACH DATABASE must be rejected");
+    let (code, _, _) = run_json(
+        &[
+            "port",
+            "compare-sqlite",
+            "--original-db",
+            "full1.db",
+            "--ported-db",
+            "full2.db",
+            "--query",
+            "multi=SELECT 1; SELECT 2",
+        ],
+        root,
+    );
+    assert_eq!(code, 2, "multi-statement query must be rejected");
+}

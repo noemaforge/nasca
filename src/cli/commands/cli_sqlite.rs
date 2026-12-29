@@ -255,7 +255,7 @@ pub(super) fn run_register_sqlite(
     };
 
     let mut out_path = None;
-    if let Some(out_arg) = &args.out {
+    if passed && let Some(out_arg) = &args.out {
         let target = resolve_path(repo, out_arg);
         atomic_write_json(&target, &doc)?;
         out_path = Some(target.to_string_lossy().into_owned());
@@ -424,59 +424,10 @@ pub(super) fn run_changes_sqlite_port(
         };
         (Some(ev), true, cit_report.failures)
     } else {
-        // Without --port-source, derive coverage from whether each required element in doc_b
-        // carries at least one citation.
-        let required = doc_b.evidence_keys();
-        let mut covered = Vec::new();
-        for t in &doc_b.tables {
-            if !t.citations.is_empty() {
-                covered.push(format!("table:{}", t.name));
-            }
-            for c in &t.columns {
-                if !c.citations.is_empty() {
-                    covered.push(format!("column:{}.{}", t.name, c.name));
-                }
-            }
-            for idx in &t.indexes {
-                if !idx.citations.is_empty() {
-                    covered.push(format!("index:{}.{}", t.name, idx.name));
-                }
-            }
-            for fk in &t.foreign_keys {
-                if !fk.citations.is_empty() {
-                    covered.push(format!(
-                        "fk:{}({}).{}",
-                        t.name,
-                        fk.from_cols.join(","),
-                        fk.ref_table
-                    ));
-                }
-            }
-        }
-        if doc_b
-            .ledger
-            .as_ref()
-            .is_some_and(|l| !l.citations.is_empty())
-        {
-            covered.push("ledger".to_owned());
-        }
-        if doc_b
-            .pragmas
-            .as_ref()
-            .is_some_and(|p| !p.citations.is_empty())
-        {
-            covered.push("pragmas".to_owned());
-        }
-        let present = !covered.is_empty() || required.is_empty();
-        (
-            present.then_some(SqliteDocPortEvidence {
-                required,
-                covered,
-                stale: Vec::new(),
-            }),
-            present,
-            Vec::new(),
-        )
+        // Without --port-source, never trust unverified citation strings from
+        // the contract JSON: report evidence as missing (exit 4 unless
+        // --skip-evidence), matching file-port semantics.
+        (None, false, Vec::new())
     };
 
     let flags = PortFlags {
@@ -486,7 +437,24 @@ pub(super) fn run_changes_sqlite_port(
         accept_skew: args.accept_fingerprint_skew,
     };
 
-    let decision = sqlite_port_gate(flags, &fp_a, &fp_b, evidence.as_ref(), None);
+    // When --ledger-mode prefix is active and compare_ledger already verified
+    // prefix compatibility with zero violations, omit ledger from the exact
+    // structural fingerprint diff so extended applied histories pass cleanly.
+    let mut gate_fp_a = fp_a.clone();
+    let mut gate_fp_b = fp_b.clone();
+    if ledger_mode == SqliteLedgerMatchMode::PrefixMatch
+        && doc_a.ledger.is_some()
+        && doc_b.ledger.is_some()
+        && ledger_violations.is_empty()
+    {
+        gate_fp_a.ledger = None;
+        gate_fp_b.ledger = None;
+    }
+
+    let mut decision = sqlite_port_gate(flags, &gate_fp_a, &gate_fp_b, evidence.as_ref(), None);
+    if !ledger_violations.is_empty() && decision.exit_code == 0 {
+        decision = crate::core::port_gate::decide_gate(false, false, true);
+    }
     let uncovered_evidence = evidence
         .as_ref()
         .map_or_else(Vec::new, crate::core::sqlite_contract::sqlite_doc_uncovered);

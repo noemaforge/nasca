@@ -456,22 +456,6 @@ pub struct ChangesArgs {
     )]
     pub to_evidence: Option<PathBuf>,
 
-    /// File-port profile: older `FileContractDoc` JSON path.
-    #[arg(
-        long = "contract-a",
-        value_name = "PATH",
-        conflicts_with_all = FILE_CONTRACT_CONFLICTS
-    )]
-    pub contract_a: Option<PathBuf>,
-
-    /// File-port profile: newer `FileContractDoc` JSON path.
-    #[arg(
-        long = "contract-b",
-        value_name = "PATH",
-        conflicts_with_all = FILE_CONTRACT_CONFLICTS
-    )]
-    pub contract_b: Option<PathBuf>,
-
     /// Path or name of the `vimanam` CLI binary for the structural diff
     /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
     /// Nasca's own diff when the binary or its `diff` subcommand is missing.

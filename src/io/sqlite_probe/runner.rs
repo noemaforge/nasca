@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,9 @@ use super::plan::{SqliteRuntimeCommand, load_sqlite_probe_plan};
 pub const CONNECTION_SCOPED_PRAGMA_NOTE: &str = "journal_mode is persisted in the SQLite file header; \
 synchronous, foreign_keys, and busy_timeout are connection-scoped in SQLite and reflect the \
 inspection connection defaults unless enforced via --strict-connection-pragmas or runtime self-report.";
+
+/// Maximum time to wait draining child stdout/stderr pipes after `kill()`.
+const POST_KILL_DRAIN_MS: u64 = 250;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -233,13 +237,46 @@ pub fn compare_databases(
     let pragma_violations_b =
         check_pragmas(&insp_b, required_pragmas, options.strict_connection_pragmas);
 
-    let ledger_violations = match (&insp_a.ledger, &insp_b.ledger) {
-        (Some(la), Some(lb)) => compare_ledger(options.ledger_mode, la, lb),
-        (Some(_), None) | (None, Some(_)) => {
+    let ledger_violations = match (&options.contract, &insp_a.ledger, &insp_b.ledger) {
+        (Some(c), la, lb) if c.ledger.is_some() => {
+            let exp = c.ledger.as_ref().expect("checked is_some");
+            let mut v = Vec::new();
+            match la {
+                Some(a) => v.extend(compare_ledger(options.ledger_mode, exp, a)),
+                None => v.push(SqliteLedgerViolationKind::TableNameMismatch),
+            }
+            match lb {
+                Some(b) => v.extend(compare_ledger(options.ledger_mode, exp, b)),
+                None => v.push(SqliteLedgerViolationKind::TableNameMismatch),
+            }
+            v
+        }
+        (_, Some(la), Some(lb)) => compare_ledger(options.ledger_mode, la, lb),
+        (_, Some(_), None) | (_, None, Some(_)) => {
             vec![SqliteLedgerViolationKind::TableNameMismatch]
         }
-        (None, None) => Vec::new(),
+        (_, None, None) => Vec::new(),
     };
+
+    // When a contract is provided, verify BOTH insp_a and insp_b against the
+    // contract tables as well as diffing A vs B directly.
+    let mut all_deltas = deltas.clone();
+    if let Some(c) = &options.contract {
+        let mut c_fp = sqlite_contract_fingerprint(c);
+        c_fp.pragmas = None;
+        let mut a_no_p = fp_a.clone();
+        a_no_p.pragmas = None;
+        let mut b_no_p = fp_b.clone();
+        b_no_p.pragmas = None;
+        if options.ledger_mode == SqliteLedgerMatchMode::PrefixMatch && ledger_violations.is_empty()
+        {
+            c_fp.ledger = None;
+            a_no_p.ledger = None;
+            b_no_p.ledger = None;
+        }
+        all_deltas.extend(diff_sqlite_fingerprints(&c_fp, &a_no_p));
+        all_deltas.extend(diff_sqlite_fingerprints(&c_fp, &b_no_p));
+    }
 
     let mut query_results = Vec::new();
     let mut queries_ok = true;
@@ -302,7 +339,8 @@ pub fn compare_databases(
         Some(&effective_evidence),
         Some(&runtime_check),
     );
-    let extra_drift = !pragma_violations_a.is_empty()
+    let extra_drift = !all_deltas.is_empty()
+        || !pragma_violations_a.is_empty()
         || !pragma_violations_b.is_empty()
         || !ledger_violations.is_empty()
         || !queries_ok
@@ -321,7 +359,7 @@ pub fn compare_databases(
         failure_class: decision.failure_class,
         from_fingerprint_sha256: sha_a,
         to_fingerprint_sha256: sha_b,
-        deltas,
+        deltas: all_deltas,
         integrity_a_ok: insp_a.integrity_ok,
         integrity_b_ok: insp_b.integrity_ok,
         foreign_keys_a_ok: insp_a.foreign_key_check_ok,
@@ -445,30 +483,77 @@ pub fn run_sqlite_probe_plan(
         }
     }
 
-    // Compare contract vs live DB (or forward vs reverse DB when both exist).
-    let fp_a = if let Some(c) = &contract {
-        sqlite_contract_fingerprint(c)
+    // Diff forward DB (insp_ab) against contract, reverse DB (insp_ba) against
+    // contract, and insp_ab against insp_ba when verify_reverse is enabled.
+    let fp_ab = sqlite_contract_fingerprint(&insp_ab.to_contract_doc(
+        "runtime_a",
+        fp_version,
+        required_pragmas,
+    ));
+    let fp_ba = insp_ba.as_ref().map(|i| {
+        sqlite_contract_fingerprint(&i.to_contract_doc("runtime_b", fp_version, required_pragmas))
+    });
+    let (fp_a, fp_b) = if let Some(c) = &contract {
+        (
+            sqlite_contract_fingerprint(c),
+            fp_ba.clone().unwrap_or_else(|| fp_ab.clone()),
+        )
     } else {
-        sqlite_contract_fingerprint(&insp_ab.to_contract_doc(
-            "runtime_a",
-            fp_version,
-            required_pragmas,
-        ))
+        (
+            fp_ab.clone(),
+            fp_ba.clone().unwrap_or_else(|| fp_ab.clone()),
+        )
     };
-    let fp_b = if let Some(insp) = &insp_ba {
-        sqlite_contract_fingerprint(&insp.to_contract_doc(
-            "runtime_b",
-            fp_version,
-            required_pragmas,
-        ))
-    } else {
-        sqlite_contract_fingerprint(&insp_ab.to_contract_doc(
-            "runtime_a",
-            fp_version,
-            required_pragmas,
-        ))
-    };
-    let deltas = diff_sqlite_fingerprints(&fp_a, &fp_b);
+    let mut ledger_violations = Vec::new();
+    if let Some(c) = &contract
+        && let Some(exp_l) = &c.ledger
+    {
+        match &insp_ab.ledger {
+            Some(obs_l) => {
+                ledger_violations.extend(compare_ledger(plan.ledger_mode, exp_l, obs_l));
+            }
+            None => ledger_violations.push(SqliteLedgerViolationKind::TableNameMismatch),
+        }
+        if let Some(ib) = &insp_ba {
+            match &ib.ledger {
+                Some(obs_l) => {
+                    ledger_violations.extend(compare_ledger(plan.ledger_mode, exp_l, obs_l));
+                }
+                None => ledger_violations.push(SqliteLedgerViolationKind::TableNameMismatch),
+            }
+        }
+    }
+    if let (Some(la), Some(ib)) = (&insp_ab.ledger, &insp_ba) {
+        match &ib.ledger {
+            Some(lb) => ledger_violations.extend(compare_ledger(plan.ledger_mode, la, lb)),
+            None => ledger_violations.push(SqliteLedgerViolationKind::TableNameMismatch),
+        }
+    }
+    let mut deltas = Vec::new();
+    if let Some(c) = &contract {
+        let mut c_fp = sqlite_contract_fingerprint(c);
+        c_fp.pragmas = None;
+        let mut ab_cmp = fp_ab.clone();
+        ab_cmp.pragmas = None;
+        if plan.ledger_mode == SqliteLedgerMatchMode::PrefixMatch && ledger_violations.is_empty() {
+            c_fp.ledger = None;
+            ab_cmp.ledger = None;
+        }
+        deltas.extend(diff_sqlite_fingerprints(&c_fp, &ab_cmp));
+        if let Some(ba) = &fp_ba {
+            let mut ba_cmp = ba.clone();
+            ba_cmp.pragmas = None;
+            if plan.ledger_mode == SqliteLedgerMatchMode::PrefixMatch
+                && ledger_violations.is_empty()
+            {
+                ba_cmp.ledger = None;
+            }
+            deltas.extend(diff_sqlite_fingerprints(&c_fp, &ba_cmp));
+            deltas.extend(diff_sqlite_fingerprints(&ab_cmp, &ba_cmp));
+        }
+    } else if let Some(ba) = &fp_ba {
+        deltas.extend(diff_sqlite_fingerprints(&fp_ab, ba));
+    }
     let sha_a = sqlite_fingerprint_sha256(&fp_a);
     let sha_b = sqlite_fingerprint_sha256(&fp_b);
 
@@ -477,18 +562,6 @@ pub fn run_sqlite_probe_plan(
     let pragma_violations_b = insp_ba.as_ref().map_or_else(Vec::new, |i| {
         check_pragmas(i, required_pragmas, strict_pragmas)
     });
-
-    let mut ledger_violations = Vec::new();
-    if let (Some(c), Some(obs_l)) = (&contract, &insp_ab.ledger)
-        && let Some(exp_l) = &c.ledger
-    {
-        ledger_violations.extend(compare_ledger(plan.ledger_mode, exp_l, obs_l));
-    }
-    if let (Some(la), Some(ib)) = (&insp_ab.ledger, &insp_ba)
-        && let Some(lb) = &ib.ledger
-    {
-        ledger_violations.extend(compare_ledger(plan.ledger_mode, la, lb));
-    }
 
     let integrity_b_ok = insp_ba.as_ref().is_none_or(|i| i.integrity_ok);
     let fk_b_ok = insp_ba.as_ref().is_none_or(|i| i.foreign_key_check_ok);
@@ -590,20 +663,16 @@ fn run_cross_runtime_leg(
     let insp = inspect_database(db_path, ledger_cfg)?;
     let mut query_results = Vec::new();
     let mut raw_rows = Vec::with_capacity(queries.len());
-    let mut queries_ok = true;
+    let queries_ok = true;
     for q in queries {
         let rows = query_rows(db_path, &q.sql)?;
-        let matched = !q.expect_rows_match || !rows.rows.is_empty();
-        if !matched {
-            queries_ok = false;
-        }
         query_results.push(SqliteQueryResult {
             name: q.name.clone(),
             sql: q.sql.clone(),
-            matched,
+            matched: true,
             row_count_a: rows.rows.len(),
             row_count_b: rows.rows.len(),
-            detail: (!matched).then(|| "query returned 0 rows".to_owned()),
+            detail: None,
         });
         raw_rows.push(rows);
     }
@@ -659,23 +728,10 @@ fn exec_runtime_command(
         message: format!("failed to spawn {role_label}: {err}"),
     })?;
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_handle = thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut r) = stdout_pipe.take() {
-            let _ = r.read_to_string(&mut buf);
-        }
-        buf
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut r) = stderr_pipe.take() {
-            let _ = r.read_to_string(&mut buf);
-        }
-        buf
-    });
+    let out_rx = child.stdout.take().map(spawn_pipe_reader);
+    let err_rx = child.stderr.take().map(spawn_pipe_reader);
 
+    let drain_timeout = Duration::from_millis(POST_KILL_DRAIN_MS);
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -684,8 +740,8 @@ fn exec_runtime_command(
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
+                    let _ = collect_pipe(out_rx, true, drain_timeout);
+                    let _ = collect_pipe(err_rx, true, drain_timeout);
                     return Err(SqliteProbeError::RuntimeTimeout {
                         role: role_label.to_owned(),
                         timeout_secs: timeout.as_secs(),
@@ -695,8 +751,9 @@ fn exec_runtime_command(
             }
             Err(err) => {
                 let _ = child.kill();
-                let _ = out_handle.join();
-                let _ = err_handle.join();
+                let _ = child.wait();
+                let _ = collect_pipe(out_rx, true, drain_timeout);
+                let _ = collect_pipe(err_rx, true, drain_timeout);
                 return Err(SqliteProbeError::Io {
                     path: PathBuf::from(&program),
                     message: format!("wait failed for {role_label}: {err}"),
@@ -705,8 +762,8 @@ fn exec_runtime_command(
         }
     };
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let stdout = collect_pipe(out_rx, false, drain_timeout);
+    let stderr = collect_pipe(err_rx, false, drain_timeout);
     if !status.success() {
         return Err(SqliteProbeError::RuntimeFailed {
             role: role_label.to_owned(),
@@ -715,6 +772,31 @@ fn exec_runtime_command(
         });
     }
     Ok((stdout, stderr))
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = reader.read_to_string(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+fn collect_pipe(
+    rx: Option<mpsc::Receiver<String>>,
+    timed_out: bool,
+    drain_timeout: Duration,
+) -> String {
+    let Some(rx) = rx else {
+        return String::new();
+    };
+    if timed_out {
+        rx.recv_timeout(drain_timeout).unwrap_or_default()
+    } else {
+        rx.recv().unwrap_or_default()
+    }
 }
 
 struct IsolatedTempDir(PathBuf);
