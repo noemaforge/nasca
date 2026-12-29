@@ -4,7 +4,7 @@
 "generator": "formal/OracleExport/Main.lean",
 "seed": 0,
 "notes": [
-"Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."
+"Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, arrow, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."
 ],
 "functions": [
 {"lean": "anchorMatches", "rust": "anchor_matches", "cases": [
@@ -4334,6 +4334,50 @@
 {"input":{"labelledOnly":true,"method":1,"path":1,"tokens":["symbol","symbol",{"word":1},"opener",{"literal":1,"method":null},"closer"]},"output":false},
 {"input":{"labelledOnly":true,"method":1,"path":1,"tokens":[{"word":null},"scope",{"word":1},"opener",{"literal":1,"method":null},"symbol","symbol"]},"output":false},
 {"input":{"labelledOnly":true,"method":1,"path":1,"tokens":[{"word":null},"opener","scope",{"word":1},"comma",{"literal":1,"method":null},"symbol","symbol","closer"]},"output":false}
+]},
+{"lean": "segmentAnchorMatches", "rust": "segment_anchor_matches", "cases": [
+{"input":{"method":1,"segments":[1],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow",{"word":null}]},"output":true},
+{"input":{"method":2,"segments":[1],"tokens":["opener",{"literal":1,"method":null},"closer","comma",{"word":2},"arrow",{"word":null}]},"output":true},
+{"input":{"method":1,"segments":[1,null],"tokens":[{"word":null},"scope",{"word":1},"comma","opener",{"literal":1,"method":null},"comma",{"word":null},"closer","arrow",{"word":null}]},"output":true},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":null},"scope",{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow"]},"output":true},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":null},"scope",{"word":1},"comma","opener",{"literal":1,"method":null},"comma","closer","arrow"]},"output":true},
+{"input":{"method":1,"segments":[],"tokens":[{"word":1},"comma","opener","closer","arrow",{"word":null}]},"output":true},
+{"input":{"method":1,"segments":[null],"tokens":["opener",{"word":null},"closer","comma",{"word":1},"arrow"]},"output":true},
+{"input":{"method":1,"segments":[null],"tokens":["opener",{"word":null},"comma","closer","comma",{"word":1},"arrow"]},"output":true},
+{"input":{"method":2,"segments":[1],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[2],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"closer",{"word":null}]},"output":false},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"comma",{"word":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1,null],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"comma",{"literal":2,"method":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"join",{"word":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1,null],"tokens":[{"word":1},"comma","opener",{"literal":1,"method":null},"comma","scope","scope",{"word":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1],"tokens":["labelOther",{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow"]},"output":false},
+{"input":{"method":1,"segments":[1],"tokens":[{"word":null},"scope",{"word":null},"scope",{"word":1},"comma","opener",{"literal":1,"method":null},"closer","arrow"]},"output":false}
+]},
+{"lean": "nextjsExportMatches", "rust": "nextjs_export_matches", "cases": [
+{"input":{"method":1,"tokens":["exportKw","asyncKw","functionKw",{"word":1},"opener","closer","braceOpen","braceClose"]},"output":true},
+{"input":{"method":1,"tokens":["exportKw","functionKw",{"word":1},"opener","closer"]},"output":true},
+{"input":{"method":2,"tokens":["exportKw","varDecl",{"word":2},"assign","other"]},"output":true},
+{"input":{"method":2,"tokens":["exportKw","varDecl",{"word":2},"colon",{"word":null},"assign","other"]},"output":true},
+{"input":{"method":2,"tokens":["exportKw","varDecl",{"word":2},"colon","opener",{"word":null},"closer","other","assign","other"]},"output":true},
+{"input":{"method":2,"tokens":["exportKw","varDecl",{"word":2},"colon",{"word":null}]},"output":false},
+{"input":{"method":1,"tokens":["exportKw","braceOpen",{"word":null},"asKw",{"word":1},"braceClose"]},"output":true},
+{"input":{"method":1,"tokens":["exportKw","braceOpen",{"word":2},"comma",{"word":1},"braceClose"]},"output":true},
+{"input":{"method":1,"tokens":["exportKw","braceOpen",{"word":1},"asKw",{"word":null},"braceClose"]},"output":false},
+{"input":{"method":1,"tokens":["functionKw",{"word":1},"opener","closer"]},"output":false},
+{"input":{"method":2,"tokens":["varDecl",{"word":2},"assign","other"]},"output":false},
+{"input":{"method":1,"tokens":["braceOpen","exportKw","asyncKw","functionKw",{"word":1},"opener","closer","braceClose"]},"output":false},
+{"input":{"method":1,"tokens":["exportKw","asyncKw","functionKw",{"word":2},"opener","closer"]},"output":false}
+]},
+{"lean": "djangoInlineMatches", "rust": "django_inline_matches", "cases": [
+{"input":{"method":1,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":1},"opener",{"word":null},"closer","closer"]},"output":true},
+{"input":{"method":2,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":2},"opener",{"word":null},"closer","closer"]},"output":true},
+{"input":{"method":2,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":null},"opener","opener",{"literal":3,"method":1},"comma",{"literal":4,"method":2},"closer","closer","opener",{"word":null},"closer","closer"]},"output":true},
+{"input":{"method":1,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":null},"scope",{"word":null},"closer"]},"output":false},
+{"input":{"method":2,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":1},"opener",{"word":null},"closer","closer"]},"output":false},
+{"input":{"method":1,"path":1,"tokens":[{"word":null},"opener",{"literal":1,"method":null},"comma",{"word":null},"comma","labelOther",{"literal":3,"method":1},"closer"]},"output":false},
+{"input":{"method":1,"path":1,"tokens":[{"word":null},"opener",{"literal":2,"method":null},"comma",{"word":1},"opener",{"word":null},"closer","closer"]},"output":false},
+{"input":{"method":1,"path":1,"tokens":[{"word":null},"opener","labelPath",{"literal":1,"method":null},"comma",{"word":1},"opener",{"word":null},"closer","closer"]},"output":true}
 ]}
 ]
 }

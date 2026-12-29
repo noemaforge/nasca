@@ -64,6 +64,8 @@ inductive Token where
   | decorator
   /-- `do`. -/
   | block
+  /-- `->` when not joining a receiver to a member (Gleam pattern arms). -/
+  | arrow
   /-- A keyword that takes an expression: `if`, `while`, `new`, `return`, ... -/
   | keyword
   /-- Any other symbol. -/
@@ -776,6 +778,611 @@ theorem enum_case_near_misses :
       anchorMatches false 1 1
         [.word none, .scope, .word none, .opener false, .scope, .word (some 1), .comma,
           .literal 1 none, .comma, .literal 2 none, .closer, .opener true, .closer] = false := by
+  decide
+
+/-! ## Gleam segment-list pattern arms -/
+
+/-- Consume a method name or a single-qualified method name (`http.Get`),
+returning the remaining tokens. -/
+def matchQualMethod (method : Nat) : List Token → Option (List Token)
+  | .word none :: .scope :: .word named :: rest =>
+    if named == some method then some rest else none
+  | .word named :: rest => if named == some method then some rest else none
+  | _ => none
+
+/-- Match a Gleam list pattern of exact path segments against `segments`,
+returning the tokens after the closing `]`. `some s` requires a literal with id
+`s` and `none` requires a bare non-method identifier binding. -/
+def matchSegments : List (Option Nat) → List Token → Option (List Token)
+  | [], .closer :: rest => some rest
+  | [none], .word none :: .closer :: rest => some rest
+  | [none], .word none :: .comma :: .closer :: rest => some rest
+  | [some s], .literal t _ :: .closer :: rest => if t == s then some rest else none
+  | [some s], .literal t _ :: .comma :: .closer :: rest => if t == s then some rest else none
+  | none :: m' :: ms', .word none :: .comma :: rest => matchSegments (m' :: ms') rest
+  | some s :: m' :: ms', .literal t _ :: .comma :: rest =>
+    if t == s then matchSegments (m' :: ms') rest else none
+  | _, _ => none
+
+/-- Whether a Gleam pattern arm starts here in method-first or path-first form
+and ends with `->`. -/
+def segmentArmAt (method : Nat) (segments : List (Option Nat)) (tokens : List Token) : Bool :=
+  (match matchQualMethod method tokens with
+    | some (.comma :: .opener false :: after) =>
+      match matchSegments segments after with
+      | some (.arrow :: _) => true
+      | _ => false
+    | _ => false) ||
+  (match tokens with
+    | .opener false :: after =>
+      match matchSegments segments after with
+      | some (.comma :: afterComma) =>
+        match matchQualMethod method afterComma with
+        | some (.arrow :: _) => true
+        | _ => false
+      | _ => false
+    | _ => false)
+
+/-- Whether a new pattern arm may start after `token`. -/
+def afterForSeg : Token → Bool
+  | .label _ | .join | .scope | .word _ | .literal _ _ => false
+  | _ => true
+
+def segmentAnchorFrom (method : Nat) (segments : List (Option Nat)) :
+    Bool → List Token → Bool
+  | _, [] => false
+  | canStart, tokens@(t :: rest) =>
+    (canStart && segmentArmAt method segments tokens) ||
+      segmentAnchorFrom method segments (afterForSeg t) rest
+
+/-- Whether a span contains a Gleam segment-list pattern arm matching `method`
+and `segments`. -/
+def segmentAnchorMatches (method : Nat) (segments : List (Option Nat))
+    (tokens : List Token) : Bool :=
+  segmentAnchorFrom method segments true tokens
+
+/-- Every literal segment in `segments` appears as a literal token in `tokens`. -/
+def hasSegments (segments : List (Option Nat)) (tokens : List Token) : Prop :=
+  ∀ s, some s ∈ segments → hasPath s tokens
+
+theorem matchQualMethod_spec {method : Nat} {tokens rest : List Token}
+    (h : matchQualMethod method tokens = some rest) :
+    hasMethod method tokens ∧ (∀ t, t ∈ rest → t ∈ tokens) := by
+  cases tokens with
+  | nil => simp [matchQualMethod] at h
+  | cons a rest1 =>
+    cases a with
+    | word named =>
+      cases named with
+      | some m =>
+        simp only [matchQualMethod] at h
+        split at h
+        · rename_i heq
+          cases h
+          have hm : m = method := Option.some.inj (beq_iff_eq.mp heq)
+          subst hm
+          exact ⟨.inl List.mem_cons_self, fun t ht => List.mem_cons_of_mem _ ht⟩
+        · cases h
+      | none =>
+        cases rest1 with
+        | nil => simp [matchQualMethod] at h
+        | cons b rest2 =>
+          cases b with
+          | scope =>
+            cases rest2 with
+            | nil => simp [matchQualMethod] at h
+            | cons c rest3 =>
+              cases c with
+              | word named2 =>
+                simp only [matchQualMethod] at h
+                split at h
+                · rename_i heq
+                  cases h
+                  have hn : named2 = some method := beq_iff_eq.mp heq
+                  subst hn
+                  exact ⟨.inl (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)),
+                    fun t ht => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ht))⟩
+                · cases h
+              | _ => simp [matchQualMethod] at h
+          | _ => simp [matchQualMethod] at h
+    | _ => simp [matchQualMethod] at h
+
+theorem matchSegments_spec (segments : List (Option Nat)) (tokens : List Token) :
+    ∀ rest, matchSegments segments tokens = some rest →
+      hasSegments segments tokens ∧ (∀ t, t ∈ rest → t ∈ tokens) := by
+  fun_induction matchSegments segments tokens with
+  | case1 rest =>
+    intro out h; cases h
+    exact ⟨(fun _ hs => nomatch hs), fun t ht => List.mem_cons_of_mem _ ht⟩
+  | case2 rest =>
+    intro out h; cases h
+    exact ⟨fun _ hs => by simp at hs,
+      fun t ht => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ht)⟩
+  | case3 rest =>
+    intro out h; cases h
+    exact ⟨fun _ hs => by simp at hs,
+      fun t ht => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ht))⟩
+  | case4 s t named rest heq =>
+    intro out h; cases h
+    have hts : t = s := beq_iff_eq.mp heq; subst hts
+    refine ⟨fun s' hs' => ?_,
+      fun x hx => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hx)⟩
+    simp only [List.mem_singleton, Option.some.injEq] at hs'; subst hs'
+    exact ⟨named, List.mem_cons_self⟩
+  | case5 => intro out h; cases h
+  | case6 s t named rest heq =>
+    intro out h; cases h
+    have hts : t = s := beq_iff_eq.mp heq; subst hts
+    refine ⟨fun s' hs' => ?_,
+      fun x hx => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hx))⟩
+    simp only [List.mem_singleton, Option.some.injEq] at hs'; subst hs'
+    exact ⟨named, List.mem_cons_self⟩
+  | case7 => intro out h; cases h
+  | case8 m' ms' rest ih =>
+    intro out h
+    obtain ⟨hseg, hsub⟩ := ih out h
+    refine ⟨fun s' hs' => ?_,
+      fun x hx => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hsub x hx))⟩
+    rcases List.mem_cons.mp hs' with hbad | hmem
+    · cases hbad
+    · exact hasPath_cons (hasPath_cons (hseg s' hmem))
+  | case9 s m' ms' t named rest heq ih =>
+    intro out h
+    have hts : t = s := beq_iff_eq.mp heq; subst hts
+    obtain ⟨hseg, hsub⟩ := ih out h
+    refine ⟨fun s' hs' => ?_,
+      fun x hx => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hsub x hx))⟩
+    rcases List.mem_cons.mp hs' with hhead | hmem
+    · cases Option.some.inj hhead; exact ⟨named, List.mem_cons_self⟩
+    · exact hasPath_cons (hasPath_cons (hseg s' hmem))
+  | case10 => intro out h; cases h
+  | case11 => intro out h; cases h
+
+theorem segmentArmAt_spec {method : Nat} {segments : List (Option Nat)} {tokens : List Token}
+    (h : segmentArmAt method segments tokens = true) :
+    hasMethod method tokens ∧ hasSegments segments tokens ∧ Token.arrow ∈ tokens := by
+  unfold segmentArmAt at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with h | h
+  · split at h
+    · rename_i after hq
+      obtain ⟨hm, hqsub⟩ := matchQualMethod_spec hq
+      split at h
+      · rename_i tail hs
+        obtain ⟨hseg, hssub⟩ := matchSegments_spec segments after _ hs
+        refine ⟨hm, fun s hs' => ?_, ?_⟩
+        · obtain ⟨n, hn⟩ := hseg s hs'
+          exact ⟨n, hqsub _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hn))⟩
+        · exact hqsub _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hssub _ List.mem_cons_self)))
+      · cases h
+    · cases h
+  · split at h
+    · rename_i after
+      split at h
+      · rename_i afterComma hs
+        obtain ⟨hseg, hssub⟩ := matchSegments_spec segments after _ hs
+        split at h
+        · rename_i tail hq
+          obtain ⟨hm, hqsub⟩ := matchQualMethod_spec hq
+          refine ⟨?_, fun s hs' => hasPath_cons (hseg s hs'), ?_⟩
+          · rcases hm with hm | ⟨x, hm⟩
+            · exact .inl (List.mem_cons_of_mem _ (hssub _ (List.mem_cons_of_mem _ hm)))
+            · exact .inr ⟨x, List.mem_cons_of_mem _ (hssub _ (List.mem_cons_of_mem _ hm))⟩
+          · exact List.mem_cons_of_mem _ (hssub _ (List.mem_cons_of_mem _ (hqsub _ List.mem_cons_self)))
+        · cases h
+      · cases h
+    · cases h
+
+theorem segmentAnchorFrom_spec (method : Nat) (segments : List (Option Nat))
+    (tokens : List Token) :
+    ∀ canStart, segmentAnchorFrom method segments canStart tokens = true →
+      hasMethod method tokens ∧ hasSegments segments tokens ∧ Token.arrow ∈ tokens := by
+  induction tokens with
+  | nil => intro canStart h; simp [segmentAnchorFrom] at h
+  | cons t rest ih =>
+    intro canStart h
+    simp only [segmentAnchorFrom, Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with ⟨_, h⟩ | h
+    · exact segmentArmAt_spec h
+    · obtain ⟨hm, hseg, ha⟩ := ih _ h
+      exact ⟨hasMethod_cons hm, fun s hs => hasPath_cons (hseg s hs), List.mem_cons_of_mem _ ha⟩
+
+theorem segmentAnchor_needs_method {method : Nat} {segments : List (Option Nat)}
+    {tokens : List Token} (h : segmentAnchorMatches method segments tokens = true) :
+    hasMethod method tokens :=
+  (segmentAnchorFrom_spec method segments tokens true h).1
+
+theorem segmentAnchor_needs_arrow {method : Nat} {segments : List (Option Nat)}
+    {tokens : List Token} (h : segmentAnchorMatches method segments tokens = true) :
+    Token.arrow ∈ tokens :=
+  (segmentAnchorFrom_spec method segments tokens true h).2.2
+
+theorem segmentAnchor_needs_segments {method : Nat} {segments : List (Option Nat)}
+    {tokens : List Token} (h : segmentAnchorMatches method segments tokens = true) :
+    hasSegments segments tokens :=
+  (segmentAnchorFrom_spec method segments tokens true h).2.1
+
+theorem gleam_method_first_arm :
+    segmentAnchorMatches 1 [some 1]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .closer, .arrow, .word none] =
+      true := by
+  decide
+
+theorem gleam_path_first_arm :
+    segmentAnchorMatches 2 [some 1]
+      [.opener false, .literal 1 none, .closer, .comma, .word (some 2), .arrow, .word none] =
+      true := by
+  decide
+
+theorem gleam_param_segment_arm :
+    segmentAnchorMatches 1 [some 1, none]
+      [.word none, .scope, .word (some 1), .comma, .opener false, .literal 1 none, .comma,
+        .word none, .closer, .arrow, .word none] = true := by
+  decide
+
+theorem gleam_qualified_method_arm :
+    segmentAnchorMatches 1 [some 1]
+      [.word none, .scope, .word (some 1), .comma, .opener false, .literal 1 none, .closer,
+        .arrow] = true := by
+  decide
+
+theorem gleam_root_arm :
+    segmentAnchorMatches 1 []
+      [.word (some 1), .comma, .opener false, .closer, .arrow, .word none] = true := by
+  decide
+
+theorem gleam_near_misses :
+    -- Wrong method.
+    segmentAnchorMatches 2 [some 1]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .closer, .arrow] = false ∧
+    -- Wrong segment literal.
+    segmentAnchorMatches 1 [some 2]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .closer, .arrow] = false ∧
+    -- Missing arrow.
+    segmentAnchorMatches 1 [some 1]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .closer, .word none] = false ∧
+    -- Extra segment.
+    segmentAnchorMatches 1 [some 1]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .comma, .word none, .closer,
+        .arrow] = false ∧
+    -- Literal where param binding expected.
+    segmentAnchorMatches 1 [some 1, none]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .comma, .literal 2 none, .closer,
+        .arrow] = false ∧
+    -- Concatenated segment.
+    segmentAnchorMatches 1 [some 1]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .join, .word none, .closer,
+        .arrow] = false ∧
+    -- Spread `..rest`.
+    segmentAnchorMatches 1 [some 1, none]
+      [.word (some 1), .comma, .opener false, .literal 1 none, .comma, .scope, .scope, .word none,
+        .closer, .arrow] = false := by
+  decide
+
+/-! ## Next.js App Router exports -/
+
+/-- One token for top-level Next.js App Router export detection. -/
+inductive ExportToken where
+  | exportKw
+  | asyncKw
+  | functionKw
+  | varDecl
+  | asKw
+  | word (method : Option Nat)
+  | opener
+  | closer
+  | braceOpen
+  | braceClose
+  | assign
+  | comma
+  | colon
+  | other
+  deriving DecidableEq, Repr
+
+/-- Whether a `word (some method)` token occurs in `tokens`. -/
+def hasExportMethod (method : Nat) (tokens : List ExportToken) : Prop :=
+  ExportToken.word (some method) ∈ tokens
+
+theorem hasExportMethod_cons {method : Nat} {t : ExportToken} {rest : List ExportToken}
+    (h : hasExportMethod method rest) : hasExportMethod method (t :: rest) :=
+  List.mem_cons_of_mem _ h
+
+/-- After `:` on `export const GET: Type = ...`, whether a top-level `=` appears
+before any delimiter that ends the binding. -/
+def afterColonAssign : (depth : Nat) → List ExportToken → Bool
+  | _, [] => false
+  | 0, .assign :: _ => true
+  | 0, .exportKw :: _ | 0, .functionKw :: _ | 0, .varDecl :: _ => false
+  | 0, .closer :: _ | 0, .braceClose :: _ => false
+  | depth, .opener :: rest | depth, .braceOpen :: rest => afterColonAssign (depth + 1) rest
+  | depth + 1, .closer :: rest | depth + 1, .braceClose :: rest => afterColonAssign depth rest
+  | depth, _ :: rest => afterColonAssign depth rest
+
+/-- Whether an `export { ... }` specifier list exports `method` under its
+exported name (for `foo as BAR`, only `BAR` counts). -/
+def exportListMatches (method : Nat) : List ExportToken → Bool
+  | .word _ :: .asKw :: .word named :: .comma :: rest =>
+    (named == some method) || exportListMatches method rest
+  | .word _ :: .asKw :: .word named :: .braceClose :: _ => named == some method
+  | .word named :: .comma :: rest => (named == some method) || exportListMatches method rest
+  | .word named :: .braceClose :: _ => named == some method
+  | _ => false
+
+/-- Whether a top-level Next.js route handler export starts here. -/
+def nextjsExportAt (method : Nat) : List ExportToken → Bool
+  | .exportKw :: .asyncKw :: .functionKw :: .word named :: .opener :: _ => named == some method
+  | .exportKw :: .functionKw :: .word named :: .opener :: _ => named == some method
+  | .exportKw :: .varDecl :: .word named :: .assign :: _ => named == some method
+  | .exportKw :: .varDecl :: .word named :: .colon :: rest =>
+    named == some method && afterColonAssign 0 rest
+  | .exportKw :: .braceOpen :: rest => exportListMatches method rest
+  | _ => false
+
+def nextjsExportFrom (method : Nat) : (depth : Nat) → List ExportToken → Bool
+  | _, [] => false
+  | 0, tokens@(t :: rest) =>
+    nextjsExportAt method tokens ||
+      match t with
+      | .opener | .braceOpen => nextjsExportFrom method 1 rest
+      | _ => nextjsExportFrom method 0 rest
+  | depth + 1, .opener :: rest | depth + 1, .braceOpen :: rest =>
+    nextjsExportFrom method (depth + 2) rest
+  | depth + 1, .closer :: rest | depth + 1, .braceClose :: rest =>
+    nextjsExportFrom method depth rest
+  | depth + 1, _ :: rest => nextjsExportFrom method (depth + 1) rest
+
+/-- Whether a tokenized JS/TS file exports a Next.js App Router handler for
+`method` at top level. -/
+def nextjsExportMatches (method : Nat) (tokens : List ExportToken) : Bool :=
+  nextjsExportFrom method 0 tokens
+
+theorem exportListMatches_spec (method : Nat) (tokens : List ExportToken) :
+    exportListMatches method tokens = true → hasExportMethod method tokens := by
+  fun_induction exportListMatches method tokens with
+  | case1 orig named rest ih =>
+    intro h
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | h
+    · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+    · exact hasExportMethod_cons (hasExportMethod_cons (hasExportMethod_cons (hasExportMethod_cons (ih h))))
+  | case2 orig named rest =>
+    intro h; have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  | case3 named rest ih =>
+    intro h
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | h
+    · exact List.mem_cons_self
+    · exact hasExportMethod_cons (hasExportMethod_cons (ih h))
+  | case4 named rest =>
+    intro h; have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_self
+  | case5 => simp
+
+theorem nextjsExportAt_spec {method : Nat} {tokens : List ExportToken}
+    (h : nextjsExportAt method tokens = true) : hasExportMethod method tokens := by
+  unfold nextjsExportAt at h
+  split at h
+  · rename_i named _
+    have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
+  · rename_i named _
+    have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  · rename_i named _
+    have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  · rename_i named _
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    have := h.1; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  · rename_i rest
+    exact hasExportMethod_cons (hasExportMethod_cons (exportListMatches_spec method rest h))
+  · cases h
+
+theorem nextjsExportFrom_spec (method : Nat) (tokens : List ExportToken) :
+    ∀ depth, nextjsExportFrom method depth tokens = true → hasExportMethod method tokens := by
+  induction tokens with
+  | nil => intro depth h; simp [nextjsExportFrom] at h
+  | cons t rest ih =>
+    intro depth h
+    cases depth with
+    | zero =>
+      simp only [nextjsExportFrom, Bool.or_eq_true] at h
+      rcases h with h | h
+      · exact nextjsExportAt_spec h
+      · cases t <;> simp only at h <;> exact hasExportMethod_cons (ih _ h)
+    | succ depth =>
+      cases t <;> simp only [nextjsExportFrom] at h <;> exact hasExportMethod_cons (ih _ h)
+
+theorem nextjsExport_needs_method {method : Nat} {tokens : List ExportToken}
+    (h : nextjsExportMatches method tokens = true) : hasExportMethod method tokens :=
+  nextjsExportFrom_spec method tokens 0 h
+
+theorem nextjs_export_forms :
+    nextjsExportMatches 1
+      [.exportKw, .asyncKw, .functionKw, .word (some 1), .opener, .closer, .braceOpen,
+        .braceClose] = true ∧
+    nextjsExportMatches 2
+      [.exportKw, .varDecl, .word (some 2), .assign, .other] = true ∧
+    nextjsExportMatches 2
+      [.exportKw, .varDecl, .word (some 2), .colon, .word none, .assign, .other] = true ∧
+    nextjsExportMatches 1
+      [.exportKw, .braceOpen, .word none, .asKw, .word (some 1), .braceClose] = true := by
+  decide
+
+theorem nextjs_non_export_refused :
+    nextjsExportMatches 1
+      [.functionKw, .word (some 1), .opener, .closer] = false ∧
+    nextjsExportMatches 2
+      [.varDecl, .word (some 2), .assign, .other] = false ∧
+    nextjsExportMatches 1
+      [.braceOpen, .exportKw, .asyncKw, .functionKw, .word (some 1), .opener, .closer,
+        .braceClose] = false := by
+  decide
+
+theorem nextjs_reexport_alias_refused :
+    nextjsExportMatches 1
+      [.exportKw, .braceOpen, .word (some 1), .asKw, .word none, .braceClose] = false := by
+  decide
+
+/-! ## Django inline view wrappers -/
+
+/-- Whether a string-literal list `[ "GET", ... ]` contains `method`. -/
+def methodInStringList (method : Nat) : List Token → Bool
+  | .literal _ named :: .comma :: rest => (named == some method) || methodInStringList method rest
+  | .literal _ named :: .closer :: _ => named == some method
+  | .closer :: _ => false
+  | _ => false
+
+/-- Skip past the first argument of a call group to the start of its second
+argument. -/
+def skipFirstArg : (depth : Nat) → List Token → Option (List Token)
+  | _, [] => none
+  | depth, .opener _ :: rest => skipFirstArg (depth + 1) rest
+  | 0, .closer :: _ => none
+  | depth + 1, .closer :: rest => skipFirstArg depth rest
+  | 0, .comma :: rest => some rest
+  | depth, _ :: rest => skipFirstArg depth rest
+
+/-- Whether the start of a Django view argument wraps the view with `method`
+(`require_GET(view)`, `require_http_methods(["GET"])(view)`). -/
+def djangoViewMethod (method : Nat) : List Token → Bool
+  | .word none :: .opener false :: .opener false :: listBody =>
+    methodInStringList method listBody
+  | .word named :: .opener false :: _ => named == some method
+  | _ => false
+
+/-- Whether a `path(...)` or `re_path(...)` call declares `path` in its first
+argument and wraps its view argument with `method`. -/
+def djangoInlineAt (method path : Nat) : List Token → Bool
+  | .word none :: .opener false :: body =>
+    pathArgument path .first 0 body &&
+      match skipFirstArg 0 body with
+      | some viewArg => djangoViewMethod method viewArg
+      | none => false
+  | _ => false
+
+def djangoInlineMatches (method path : Nat) : List Token → Bool
+  | [] => false
+  | tokens@(_ :: rest) =>
+    djangoInlineAt method path tokens || djangoInlineMatches method path rest
+
+theorem methodInStringList_hasMethod (method : Nat) (tokens : List Token) :
+    methodInStringList method tokens = true → hasMethod method tokens := by
+  fun_induction methodInStringList method tokens with
+  | case1 text named rest ih =>
+    intro h
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | h
+    · exact .inr ⟨text, List.mem_cons_self⟩
+    · exact hasMethod_cons (hasMethod_cons (ih h))
+  | case2 text named rest =>
+    intro h; have := beq_iff_eq.mp h; subst this
+    exact .inr ⟨text, List.mem_cons_self⟩
+  | case3 => simp
+  | case4 => simp
+
+theorem skipFirstArg_sub (depth : Nat) (tokens : List Token) :
+    ∀ rest, skipFirstArg depth tokens = some rest → ∀ t, t ∈ rest → t ∈ tokens := by
+  induction tokens generalizing depth with
+  | nil => intro rest h; cases h
+  | cons tok rest ih =>
+    intro out h t ht
+    cases tok with
+    | opener brace =>
+      simp only [skipFirstArg] at h
+      exact List.mem_cons_of_mem _ (ih (depth + 1) out h t ht)
+    | closer =>
+      cases depth with
+      | zero => simp [skipFirstArg] at h
+      | succ d =>
+        simp only [skipFirstArg] at h
+        exact List.mem_cons_of_mem _ (ih d out h t ht)
+    | comma =>
+      cases depth with
+      | zero =>
+        simp only [skipFirstArg, Option.some.injEq] at h
+        subst h
+        exact List.mem_cons_of_mem _ ht
+      | succ d =>
+        simp only [skipFirstArg] at h
+        exact List.mem_cons_of_mem _ (ih (d + 1) out h t ht)
+    | _ =>
+      simp only [skipFirstArg] at h
+      exact List.mem_cons_of_mem _ (ih depth out h t ht)
+
+theorem djangoViewMethod_hasMethod {method : Nat} {tokens : List Token}
+    (h : djangoViewMethod method tokens = true) : hasMethod method tokens := by
+  unfold djangoViewMethod at h
+  split at h
+  · rename_i listBody
+    exact hasMethod_cons (hasMethod_cons (hasMethod_cons (methodInStringList_hasMethod method listBody h)))
+  · rename_i named _
+    have := beq_iff_eq.mp h; subst this
+    exact .inl List.mem_cons_self
+  · cases h
+
+theorem djangoInlineAt_spec {method path : Nat} {tokens : List Token}
+    (h : djangoInlineAt method path tokens = true) :
+    hasPath path tokens ∧ hasMethod method tokens := by
+  unfold djangoInlineAt at h
+  split at h
+  · rename_i body
+    simp only [Bool.and_eq_true] at h
+    refine ⟨hasPath_cons (hasPath_cons (pathArgument_hasPath path body .first 0 h.1)), ?_⟩
+    cases hs : skipFirstArg 0 body with
+    | none => rw [hs] at h; simp at h
+    | some viewArg =>
+      rw [hs] at h
+      have hm := djangoViewMethod_hasMethod h.2
+      have hsub := skipFirstArg_sub 0 body viewArg hs
+      rcases hm with hm | ⟨x, hm⟩
+      · exact .inl (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hsub _ hm)))
+      · exact .inr ⟨x, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hsub _ hm))⟩
+  · cases h
+
+theorem djangoInline_spec (method path : Nat) (tokens : List Token) :
+    djangoInlineMatches method path tokens = true →
+      hasPath path tokens ∧ hasMethod method tokens := by
+  induction tokens with
+  | nil => intro h; simp [djangoInlineMatches] at h
+  | cons t rest ih =>
+    intro h
+    simp only [djangoInlineMatches, Bool.or_eq_true] at h
+    rcases h with h | h
+    · exact djangoInlineAt_spec h
+    · obtain ⟨hp, hm⟩ := ih h
+      exact ⟨hasPath_cons hp, hasMethod_cons hm⟩
+
+theorem djangoInline_needs_path {method path : Nat} {tokens : List Token}
+    (h : djangoInlineMatches method path tokens = true) : hasPath path tokens :=
+  (djangoInline_spec method path tokens h).1
+
+theorem djangoInline_needs_method {method path : Nat} {tokens : List Token}
+    (h : djangoInlineMatches method path tokens = true) : hasMethod method tokens :=
+  (djangoInline_spec method path tokens h).2
+
+theorem django_inline_forms :
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 1 none, .comma, .word (some 1), .opener false,
+        .word none, .closer, .closer] = true ∧
+    djangoInlineMatches 2 1
+      [.word none, .opener false, .literal 1 none, .comma, .word none, .opener false,
+        .opener false, .literal 3 (some 1), .comma, .literal 4 (some 2), .closer, .closer,
+        .opener false, .word none, .closer, .closer] = true := by
+  decide
+
+theorem django_inline_near_misses :
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 1 none, .comma, .word none, .scope, .word none,
+        .closer] = false ∧
+    djangoInlineMatches 2 1
+      [.word none, .opener false, .literal 1 none, .comma, .word (some 1), .opener false,
+        .word none, .closer, .closer] = false ∧
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 1 none, .comma, .word none, .comma, .label .other,
+        .literal 3 (some 1), .closer] = false := by
   decide
 
 end Nasca.RouteAnchor

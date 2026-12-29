@@ -115,12 +115,14 @@ pub fn operation_anchor_matches_in(
     {
         return true;
     }
-    if let AnchorLanguage::Other(_) = language {
-        return declared_route_matches(text, method, path, language);
+    if let AnchorLanguage::Other(family) = language {
+        return declared_route_matches(text, method, path, language)
+            || (family == Family::Gleam && gleam_segment_route_matches(text, method, path));
     }
     if language == AnchorLanguage::Python
         && (fastapi_operation_anchor_matches(text, method, path)
-            || declared_route_matches(text, method, path, language))
+            || declared_route_matches(text, method, path, language)
+            || django_inline_route_matches(text, method, path))
     {
         return true;
     }

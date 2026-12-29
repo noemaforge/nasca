@@ -57,9 +57,34 @@ pub(super) fn parse_token(value: &Value) -> Token {
         "scope" => Token::Scope,
         "decorator" => Token::Decorator,
         "block" => Token::Block,
+        "arrow" => Token::Arrow,
         "keyword" => Token::Keyword,
         "symbol" => Token::Symbol,
         other => panic!("unknown token {other}"),
+    }
+}
+pub(super) fn parse_export_token(value: &Value) -> ExportToken {
+    if let Some(object) = value.as_object() {
+        return ExportToken::Word(parse_opt_nat(
+            get(object, "word", "ExportToken"),
+            "ExportToken.word",
+        ));
+    }
+    match expect_str(value, "ExportToken") {
+        "exportKw" => ExportToken::ExportKw,
+        "asyncKw" => ExportToken::AsyncKw,
+        "functionKw" => ExportToken::FunctionKw,
+        "varDecl" => ExportToken::VarDecl,
+        "asKw" => ExportToken::AsKw,
+        "opener" => ExportToken::Opener,
+        "closer" => ExportToken::Closer,
+        "braceOpen" => ExportToken::BraceOpen,
+        "braceClose" => ExportToken::BraceClose,
+        "assign" => ExportToken::Assign,
+        "comma" => ExportToken::Comma,
+        "colon" => ExportToken::Colon,
+        "other" => ExportToken::Other,
+        other => panic!("unknown export token {other}"),
     }
 }
 pub(super) fn parse_port_evidence(value: &Value) -> PortEvidence<u64> {

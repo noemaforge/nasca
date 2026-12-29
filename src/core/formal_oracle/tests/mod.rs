@@ -60,7 +60,10 @@ pub(super) use crate::core::repo_scope::{
     Location, ReadScope, ReadTarget, Refusal, RepoPath, RootFacts, TrackProbe, classify, from_git,
     pinned_commit, read_path, read_scope, scope_paths, to_git,
 };
-pub(super) use crate::core::route_anchor::{Label, Token, anchor_matches};
+pub(super) use crate::core::route_anchor::{
+    ExportToken, Label, Token, anchor_matches, django_inline_matches, nextjs_export_matches,
+    segment_anchor_matches,
+};
 pub(super) use crate::core::schema_inline;
 pub(super) use crate::core::security::{
     self, Category, Confidence, Decision, Dictionary, Element as SecurityElement, Kind, Override,
@@ -276,7 +279,7 @@ fn replays_lexical_oracle_vectors() {
 #[test]
 fn replays_route_anchor_oracle_vectors() {
     let (functions, cases) = replay_model("RouteAnchor", ROUTE_ANCHOR_JSON);
-    assert_eq!((functions, cases), (1, 4326));
+    assert_eq!((functions, cases), (4, 4364));
 }
 #[test]
 fn replays_param_key_oracle_vectors() {
@@ -366,7 +369,7 @@ fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
         ("RepoScope", REPO_SCOPE_JSON, 7, 769),
         ("ClaimScan", CLAIM_SCAN_JSON, 8, 1233),
         ("Lexical", LEXICAL_JSON, 2, 4750),
-        ("RouteAnchor", ROUTE_ANCHOR_JSON, 1, 4326),
+        ("RouteAnchor", ROUTE_ANCHOR_JSON, 4, 4364),
         ("Bundle", BUNDLE_JSON, 8, 1755),
         ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
         ("ParamKey", PARAM_KEY_JSON, 7, 16065),
@@ -391,6 +394,6 @@ fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
         total_functions += functions;
         total_cases += cases;
     }
-    assert_eq!(total_functions, 133);
-    assert_eq!(total_cases, 80793);
+    assert_eq!(total_functions, 136);
+    assert_eq!(total_cases, 80831);
 }

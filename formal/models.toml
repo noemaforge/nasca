@@ -146,8 +146,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RouteAnchor.lean"
-read_against = "eda157752096"
-read_digest = "v1:sha256:67e598e08228ed57f323bc1f72e6a2f25f54b9ea46a95c8ecd465e09164fe9b0"
+read_against = "4ae88895b792"
+read_digest = "v1:sha256:160260689608f137356ff6036fd0fa94002b06f2af774bda652e7dd790092152"
 # Lexing and the spelling of method names (`tokenize`) are outside the model.
 rust = [
   "src/core/route_anchor.rs",

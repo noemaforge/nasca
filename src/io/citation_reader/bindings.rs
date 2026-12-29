@@ -80,7 +80,9 @@ impl CitationReader {
     ) -> CitationCheck {
         let mut check = self.check(citation, anchor, false);
         if check.failure == Some(CitationFailure::AnchorMismatch)
-            && self.python_operation_anchor_fallback(citation, method, path)
+            && (self.python_operation_anchor_fallback(citation, method, path)
+                || self.nextjs_operation_anchor_fallback(citation, method, path)
+                || self.django_operation_anchor_fallback(citation, method, path))
         {
             check.facts.anchor_matches = true;
             check.failure = None;
@@ -196,7 +198,9 @@ impl CitationReader {
         if check.failure == Some(CitationFailure::AnchorMismatch)
             && element.kind == ElementKind::Operation
             && let AnchorTarget::Operation { method, path } = &element.target
-            && self.python_operation_anchor_fallback(citation, method, path)
+            && (self.python_operation_anchor_fallback(citation, method, path)
+                || self.nextjs_operation_anchor_fallback(citation, method, path)
+                || self.django_operation_anchor_fallback(citation, method, path))
         {
             check.facts.anchor_matches = true;
             check.failure = None;
