@@ -415,14 +415,22 @@ fn property_example_with_schemas(
                 "request body references unknown schema `{schema_ref}`"
             ))
         })?;
-        let mut object = JsonMap::new();
-        for (name, prop) in &schema.properties {
-            object.insert(
-                name.clone(),
-                property_example_with_schemas(prop, schemas, depth + 1)?,
-            );
-        }
-        return Ok(JsonValue::Object(object));
+        return match schema.schema_type {
+            SchemaType::Object => {
+                let mut object = JsonMap::new();
+                for (name, prop) in &schema.properties {
+                    object.insert(
+                        name.clone(),
+                        property_example_with_schemas(prop, schemas, depth + 1)?,
+                    );
+                }
+                Ok(JsonValue::Object(object))
+            }
+            SchemaType::String | SchemaType::Null => Ok(JsonValue::String(String::new())),
+            SchemaType::Integer | SchemaType::Number => Ok(JsonValue::from(0)),
+            SchemaType::Boolean => Ok(JsonValue::Bool(false)),
+            SchemaType::Array => Ok(JsonValue::Array(Vec::new())),
+        };
     }
     if property.schema_type == SchemaType::Array
         && let Some(items) = &property.items

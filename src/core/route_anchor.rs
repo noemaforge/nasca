@@ -2,14 +2,21 @@
 //!
 //! Mirrors `formal/NascaProofs/RouteAnchor.lean`. A cited span anchors an
 //! operation only when one declaration names both the path, as a whole string
-//! literal, and the method. Two forms are accepted:
+//! literal, and the method. General forms accepted include:
 //!
 //! - **head form**: the method name is applied to the path, as in
 //!   `get "/nodes"`, `router.get("/nodes", h)` or
 //!   `@GetMapping(value = "/nodes")`;
 //! - **argument form**: a group whose head is not itself a method name holds
 //!   the path and lists the method, as in
-//!   `(value = "/nodes", method = Method.GET)` or `{"/nodes", h, [get]}`.
+//!   `(value = "/nodes", method = Method.GET)` or `{"/nodes", h, [get]}`;
+//! - **enum form**: the method is a short enum case before the path, as in
+//!   `b.add(.Get, "/nodes", 1)`.
+//!
+//! Specialized helpers also cover Gleam segment-list pattern arms
+//! ([`segment_anchor_matches`]), Next.js App Router top-level exports
+//! ([`nextjs_export_matches`], [`nextjs_route_path_from_file`]), and Django
+//! inline view wrappers ([`django_inline_matches`], [`normalize_django_path`]).
 //!
 //! The path may also be an item of a list of string literals, as in Spring's
 //! `@GetMapping({"/nodes", "/nodes/"})`, which declares each of them.
@@ -60,6 +67,8 @@ pub enum Token {
     Block,
     /// `->` when not joining a receiver to a member (Gleam pattern arms).
     Arrow,
+    /// Django `require_http_methods` wrapper callee.
+    HttpMethods,
     /// A keyword that takes an expression: `if`, `while`, `new`, `return`, ...
     Keyword,
     /// Any other symbol.
@@ -278,6 +287,7 @@ fn method_argument(labelled_only: bool, method: u64, body: &[Token]) -> bool {
             | Token::Decorator
             | Token::Block
             | Token::Arrow
+            | Token::HttpMethods
             | Token::Keyword
             | Token::Symbol => position.phase = Phase::Spent,
         }
@@ -387,9 +397,12 @@ impl Context {
                 keyword: false,
                 ..plain
             },
-            Token::Literal(..) | Token::Closer | Token::Comma | Token::Arrow | Token::Symbol => {
-                plain
-            }
+            Token::Literal(..)
+            | Token::Closer
+            | Token::Comma
+            | Token::Arrow
+            | Token::HttpMethods
+            | Token::Symbol => plain,
         }
     }
 
@@ -634,7 +647,6 @@ pub fn tokenize(
             '|' if rest.starts_with('>') => (Token::Scope, 2),
             ':' if rest.starts_with(':') => (Token::Scope, 2),
             '-' if before_name("->") => (Token::Scope, 2),
-            '-' if rest.starts_with('>') => (Token::Arrow, 2),
             // `client.<Node>get(...)`.
             '>' if before_name(">") => (Token::Scope, 1),
             '.' => (Token::Scope, 1),
@@ -706,7 +718,12 @@ fn label_end(text: &str, end: usize) -> Option<usize> {
 /// returning the remaining tokens.
 fn match_qual_method(method: u64, tokens: &[Token]) -> Option<&[Token]> {
     match tokens {
-        [Token::Word(None), Token::Scope, Token::Word(named), rest @ ..]
+        [
+            Token::Word(None),
+            Token::Scope,
+            Token::Word(named),
+            rest @ ..,
+        ]
         | [Token::Word(named), rest @ ..] => (*named == Some(method)).then_some(rest),
         _ => None,
     }
@@ -723,9 +740,7 @@ fn match_segments<'a>(segments: &[Option<u64>], tokens: &'a [Token]) -> Option<&
         | ([Some(s)], [Token::Literal(t, _), Token::Comma, Token::Closer, rest @ ..]) => {
             (*t == *s).then_some(rest)
         }
-        ([None, more @ ..], [Token::Word(None), Token::Comma, rest @ ..])
-            if !more.is_empty() =>
-        {
+        ([None, more @ ..], [Token::Word(None), Token::Comma, rest @ ..]) if !more.is_empty() => {
             match_segments(more, rest)
         }
         ([Some(s), more @ ..], [Token::Literal(t, _), Token::Comma, rest @ ..])
@@ -745,25 +760,19 @@ fn match_segments<'a>(segments: &[Option<u64>], tokens: &'a [Token]) -> Option<&
 /// and ends with `->`.
 fn segment_arm_at(method: u64, segments: &[Option<u64>], tokens: &[Token]) -> bool {
     let method_first = match match_qual_method(method, tokens) {
-        Some(
-            [
-                Token::Comma,
-                Token::Opener { brace: false },
-                after @ ..,
-            ],
-        ) => matches!(match_segments(segments, after), Some([Token::Arrow, ..])),
+        Some([Token::Comma, Token::Opener { brace: false }, after @ ..]) => {
+            matches!(match_segments(segments, after), Some([Token::Arrow, ..]))
+        }
         _ => false,
     };
     let path_first = match tokens {
-        [Token::Opener { brace: false }, after @ ..] => {
-            match match_segments(segments, after) {
-                Some([Token::Comma, after_comma @ ..]) => matches!(
-                    match_qual_method(method, after_comma),
-                    Some([Token::Arrow, ..])
-                ),
-                _ => false,
-            }
-        }
+        [Token::Opener { brace: false }, after @ ..] => match match_segments(segments, after) {
+            Some([Token::Comma, after_comma @ ..]) => matches!(
+                match_qual_method(method, after_comma),
+                Some([Token::Arrow, ..])
+            ),
+            _ => false,
+        },
         _ => false,
     };
     method_first || path_first
@@ -825,7 +834,7 @@ pub fn tokenize_segments(
                 tokens.push(if KEYWORDS.contains(&word) {
                     Token::Keyword
                 } else {
-                    Token::Word(method_of_word(word))
+                    Token::Word(capitalized_method(word))
                 });
                 at = end;
             }
@@ -887,6 +896,10 @@ pub enum ExportToken {
     Comma,
     /// `:`.
     Colon,
+    /// `;`.
+    Semi,
+    /// `.`.
+    Dot,
     /// Any other token.
     Other,
 }
@@ -896,7 +909,8 @@ fn after_colon_assign(tokens: &[ExportToken]) -> bool {
     for token in tokens {
         match token {
             ExportToken::Assign if depth == 0 => return true,
-            ExportToken::ExportKw
+            ExportToken::Semi
+            | ExportToken::ExportKw
             | ExportToken::FunctionKw
             | ExportToken::VarDecl
             | ExportToken::Closer
@@ -921,6 +935,14 @@ fn export_list_matches(method: u64, mut tokens: &[ExportToken]) -> bool {
                 ExportToken::AsKw,
                 ExportToken::Word(named),
                 ExportToken::Comma,
+                ExportToken::BraceClose,
+                ..,
+            ] => return *named == Some(method),
+            [
+                ExportToken::Word(_),
+                ExportToken::AsKw,
+                ExportToken::Word(named),
+                ExportToken::Comma,
                 rest @ ..,
             ] => {
                 if *named == Some(method) {
@@ -932,6 +954,12 @@ fn export_list_matches(method: u64, mut tokens: &[ExportToken]) -> bool {
                 ExportToken::Word(_),
                 ExportToken::AsKw,
                 ExportToken::Word(named),
+                ExportToken::BraceClose,
+                ..,
+            ] => return *named == Some(method),
+            [
+                ExportToken::Word(named),
+                ExportToken::Comma,
                 ExportToken::BraceClose,
                 ..,
             ] => return *named == Some(method),
@@ -992,14 +1020,22 @@ fn nextjs_export_at(method: u64, tokens: &[ExportToken]) -> bool {
 #[must_use]
 pub fn nextjs_export_matches(method: u64, tokens: &[ExportToken]) -> bool {
     let mut depth = 0usize;
+    let mut after_dot = false;
     for (at, token) in tokens.iter().enumerate() {
-        if depth == 0 && nextjs_export_at(method, &tokens[at..]) {
+        if depth == 0 && !after_dot && nextjs_export_at(method, &tokens[at..]) {
             return true;
         }
         match token {
-            ExportToken::Opener | ExportToken::BraceOpen => depth += 1,
-            ExportToken::Closer | ExportToken::BraceClose => depth = depth.saturating_sub(1),
-            _ => {}
+            ExportToken::Opener | ExportToken::BraceOpen => {
+                depth += 1;
+                after_dot = false;
+            }
+            ExportToken::Closer | ExportToken::BraceClose => {
+                depth = depth.saturating_sub(1);
+                after_dot = false;
+            }
+            ExportToken::Dot if depth == 0 => after_dot = true,
+            _ => after_dot = false,
         }
     }
     false
@@ -1031,7 +1067,9 @@ pub fn tokenize_js_exports(text: &str, literals: &[LiteralSpan]) -> Vec<ExportTo
                 "const" | "let" | "var" => ExportToken::VarDecl,
                 "as" => ExportToken::AsKw,
                 _ => {
-                    let upper = word.chars().all(|ch| ch.is_ascii_uppercase())
+                    let upper = word
+                        .chars()
+                        .all(|ch| ch.is_ascii_uppercase())
                         .then(|| method_id(word))
                         .flatten();
                     ExportToken::Word(upper)
@@ -1050,6 +1088,8 @@ pub fn tokenize_js_exports(text: &str, literals: &[LiteralSpan]) -> Vec<ExportTo
             '=' => (ExportToken::Assign, 1),
             ',' => (ExportToken::Comma, 1),
             ':' => (ExportToken::Colon, 1),
+            ';' => (ExportToken::Semi, 1),
+            '.' => (ExportToken::Dot, 1),
             c if c.is_whitespace() => {
                 at += c.len_utf8();
                 continue;
@@ -1074,10 +1114,8 @@ pub fn nextjs_route_path_from_file(file: &str) -> Option<String> {
     let normalized = file.replace('\\', "/");
     let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
     let (dir, filename) = normalized.rsplit_once('/')?;
-    let (_, ext) = filename.rsplit_once('.')?;
-    if !filename.starts_with("route.")
-        || !matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts")
-    {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    if stem != "route" || !matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts") {
         return None;
     }
     let dir = dir.strip_prefix("src/").unwrap_or(dir);
@@ -1091,6 +1129,9 @@ pub fn nextjs_route_path_from_file(file: &str) -> Option<String> {
         if seg.is_empty() {
             continue;
         }
+        if seg == "." || seg == ".." {
+            return None;
+        }
         // Parallel route slots and intercepting routes fail closed.
         if seg.starts_with('@')
             || seg.starts_with("(.)")
@@ -1099,8 +1140,12 @@ pub fn nextjs_route_path_from_file(file: &str) -> Option<String> {
         {
             return None;
         }
-        // Route groups are omitted from the URL path.
-        if seg.starts_with('(') && seg.ends_with(')') && seg.len() >= 2 {
+        // Route groups are omitted from the URL path (must be one balanced group).
+        if seg.starts_with('(')
+            && seg.ends_with(')')
+            && seg.len() >= 2
+            && !seg[1..seg.len() - 1].contains(['(', ')'])
+        {
             continue;
         }
         if let Some(inner) = seg
@@ -1109,9 +1154,7 @@ pub fn nextjs_route_path_from_file(file: &str) -> Option<String> {
             .or_else(|| seg.strip_prefix("[...").and_then(|s| s.strip_suffix(']')))
             .or_else(|| seg.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
         {
-            if inner.is_empty()
-                || inner.contains(['[', ']', '/', '.'])
-            {
+            if inner.is_empty() || inner.contains(['[', ']', '/', '.']) {
                 return None;
             }
             out_segments.push(format!("{{{inner}}}"));
@@ -1130,17 +1173,19 @@ pub fn nextjs_route_path_from_file(file: &str) -> Option<String> {
 // Django inline view wrappers and path normalization
 // ---------------------------------------------------------------------------
 
-fn method_in_string_list(method: u64, mut tokens: &[Token]) -> bool {
+fn method_in_string_list_rest(method: u64, mut tokens: &[Token]) -> Option<&[Token]> {
+    let mut found = false;
     loop {
         match tokens {
             [Token::Literal(_, named), Token::Comma, rest @ ..] => {
-                if *named == Some(method) {
-                    return true;
-                }
+                found |= *named == Some(method);
                 tokens = rest;
             }
-            [Token::Literal(_, named), Token::Closer, ..] => return *named == Some(method),
-            [Token::Closer, ..] | _ => return false,
+            [Token::Literal(_, named), Token::Closer, rest @ ..] => {
+                return (found || *named == Some(method)).then_some(rest);
+            }
+            [Token::Closer, rest @ ..] => return found.then_some(rest),
+            _ => return None,
         }
     }
 }
@@ -1162,11 +1207,14 @@ fn skip_first_arg(tokens: &[Token]) -> Option<&[Token]> {
 fn django_view_method(method: u64, tokens: &[Token]) -> bool {
     match tokens {
         [
-            Token::Word(None),
+            Token::HttpMethods,
             Token::Opener { brace: false },
             Token::Opener { brace: false },
             list_body @ ..,
-        ] => method_in_string_list(method, list_body),
+        ] => matches!(
+            method_in_string_list_rest(method, list_body),
+            Some([Token::Closer, Token::Opener { brace: false }, ..])
+        ),
         [Token::Word(named), Token::Opener { brace: false }, ..] => *named == Some(method),
         _ => false,
     }
@@ -1182,16 +1230,16 @@ fn django_inline_at(method: u64, path: u64, tokens: &[Token]) -> bool {
     }
 }
 
-/// Whether a `path(...)` or `re_path(...)` call declares `path` in its first
-/// argument and wraps its view argument with `method`.
+/// Whether a `path(...)` or `re_path(...)` call starting at offset 0 declares
+/// `path` in its first argument and wraps its view argument with `method`.
 #[must_use]
 pub fn django_inline_matches(method: u64, path: u64, tokens: &[Token]) -> bool {
-    (0..tokens.len()).any(|at| django_inline_at(method, path, &tokens[at..]))
+    django_inline_at(method, path, tokens)
 }
 
 /// Normalize a Django `path()` / `urls.py` route string (`nodes/<int:id>/`,
-/// `nodes/<slug>/`, `/nodes`) to OpenAPI template form (`/nodes/{id}`,
-/// `/nodes/{slug}`, `/nodes`).
+/// `users/<str:a>-<str:b>/`, `/nodes`) to OpenAPI template form (`/nodes/{id}`,
+/// `/users/{a}-{b}`, `/nodes`).
 #[must_use]
 pub fn normalize_django_path(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -1207,14 +1255,32 @@ pub fn normalize_django_path(raw: &str) -> String {
         if seg.is_empty() {
             continue;
         }
-        if let Some(inner) = seg.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-            let name = inner.rsplit_once(':').map_or(inner, |(_, name)| name);
-            if !name.is_empty() {
-                out_segments.push(format!("{{{name}}}"));
-                continue;
+        let mut rendered = String::with_capacity(seg.len());
+        let mut rest = seg;
+        while let Some(open) = rest.find('<') {
+            rendered.push_str(&rest[..open]);
+            let after_open = &rest[open + 1..];
+            if let Some(close) = after_open.find('>') {
+                let inner = &after_open[..close];
+                let name = inner.rsplit_once(':').map_or(inner, |(_, name)| name);
+                if !name.is_empty() {
+                    rendered.push('{');
+                    rendered.push_str(name);
+                    rendered.push('}');
+                } else {
+                    rendered.push('<');
+                    rendered.push_str(inner);
+                    rendered.push('>');
+                }
+                rest = &after_open[close + 1..];
+            } else {
+                rendered.push('<');
+                rest = after_open;
+                break;
             }
         }
-        out_segments.push(seg.to_owned());
+        rendered.push_str(rest);
+        out_segments.push(rendered);
     }
     if out_segments.is_empty() {
         "/".to_owned()
@@ -1225,8 +1291,8 @@ pub fn normalize_django_path(raw: &str) -> String {
 
 /// Tokenize comment-stripped Python text for [`django_inline_matches`],
 /// tagging only Django method wrapper names (`require_GET`, `require_POST`,
-/// and `require_safe` when seeking GET or HEAD) so bare handler names like
-/// `views.get(...)` never match.
+/// `require_http_methods`, and `require_safe` when seeking GET or HEAD) so
+/// bare handler names like `views.get(...)` never match.
 #[must_use]
 pub fn tokenize_django_inline(
     text: &str,
@@ -1237,22 +1303,34 @@ pub fn tokenize_django_inline(
     let get_id = method_id("GET");
     let head_id = method_id("HEAD");
     let post_id = method_id("POST");
+    let target_trim = if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    };
     let mut tokens = Vec::new();
     let mut literals = literals.iter().peekable();
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
-        if let Some(literal) = literals.next_if(|literal| literal.start <= at) {
-            if literal.start == at && literal.end > at {
-                let content = &text[literal.content_start..literal.content_end];
-                let norm = normalize_django_path(content);
-                let is_path = content == path || norm == path;
-                tokens.push(Token::Literal(
-                    u64::from(is_path),
-                    plain_method(content),
-                ));
-                at = literal.end;
+        if let Some(&literal) = literals.peek() {
+            if literal.start < at {
+                literals.next();
+                continue;
             }
-            continue;
+            if literal.start == at
+                || (literal.start - at <= 2
+                    && python_prefix_len(&text[at..literal.start]).is_some())
+            {
+                literals.next();
+                if literal.end > literal.start {
+                    let content = &text[literal.content_start..literal.content_end];
+                    let norm = normalize_django_path(content);
+                    let is_path = content == path || norm == target_trim;
+                    tokens.push(Token::Literal(u64::from(is_path), plain_method(content)));
+                    at = literal.end;
+                    continue;
+                }
+            }
         }
         if is_name(c) {
             let end = name_end(text, at);
@@ -1264,6 +1342,9 @@ pub fn tokenize_django_inline(
                     Label::Other
                 }));
                 at = after;
+            } else if word == "require_http_methods" {
+                tokens.push(Token::HttpMethods);
+                at = end;
             } else {
                 let method = match word {
                     "require_GET" => get_id,
@@ -1304,6 +1385,18 @@ pub fn tokenize_django_inline(
         at += len;
     }
     tokens
+}
+
+fn python_prefix_len(prefix: &str) -> Option<usize> {
+    if prefix.len() > 2 || !prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let lower = prefix.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "r" | "b" | "u" | "f" | "rb" | "br" | "rf" | "fr"
+    )
+    .then_some(prefix.len())
 }
 
 #[cfg(test)]

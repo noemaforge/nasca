@@ -481,7 +481,7 @@ import NascaProofs.Serve
 #print axioms Nasca.RouteAnchor.nextjs_export_forms
 #print axioms Nasca.RouteAnchor.nextjs_non_export_refused
 #print axioms Nasca.RouteAnchor.nextjs_reexport_alias_refused
-#print axioms Nasca.RouteAnchor.methodInStringList_hasMethod
+#print axioms Nasca.RouteAnchor.methodInStringListRest_hasMethod
 #print axioms Nasca.RouteAnchor.skipFirstArg_sub
 #print axioms Nasca.RouteAnchor.djangoViewMethod_hasMethod
 #print axioms Nasca.RouteAnchor.djangoInlineAt_spec

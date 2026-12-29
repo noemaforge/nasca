@@ -512,7 +512,7 @@ fn walk_schema_children(
                 &name,
                 (response_body_status(pointer).is_none()
                     && request_body_items_depth(pointer).is_none())
-                    .then_some(Constraint::Pattern(pattern)),
+                .then_some(Constraint::Pattern(pattern)),
             ),
         );
     }

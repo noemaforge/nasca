@@ -62,13 +62,13 @@ Every number on the benchmark pages comes from a recorded end-to-end run; see
 The deterministic core is mirrored by 23 Lean 4.37.0 models (no Mathlib, 764
 audited theorems) under
 [`formal/`](https://github.com/noemaforge/nasca/blob/main/formal/README.md) for
-evidence, citations, discovery, merge, probing, briefs, structural
-fingerprints, port gating, repository scope, claim scans, lexical rules, route
-anchors, bundles, trust, locking, parameter keys, inline schemas, constraints,
-gap summaries, security review, and `nasca serve`. The committed differential
-oracle vectors (136 function entries / 80,831 cases) replay under
-`cargo test --lib formal_oracle`, so the Rust core that ships stays tied to the
-models that were proved. The
+evidence, citations, discovery, merge, probing, probe replay, briefs,
+structural fingerprints, port gating, repository scope, claim scans, lexical
+rules, route anchors, bundles, bundle trust, locking, context budgets,
+parameter keys, inline schemas, constraints, gap summaries, security review,
+and `nasca serve`. The committed differential oracle vectors (136 function
+entries / 80,837 cases) replay under `cargo test --lib formal_oracle`, so the
+Rust core that ships stays tied to the models that were proved. The
 [Nasca ❤️ Lean](/nasca/nasca-hearts-lean/) page has the theorem table and model
 boundaries, and the [trust model](/nasca/trust-model/) states what each layer
 guarantees and does not.

@@ -9,6 +9,34 @@ use crate::core::route_anchor::{self, LiteralSpan};
 const MAX_DJANGO_VIEW_FILES: usize = 16;
 const MAX_DJANGO_VIEW_BYTES: usize = 512 * 1024;
 
+/// Normalize trailing slashes for comparison (`"/nodes/"` and `"/nodes"` match;
+/// `"/"` stays `"/"`).
+fn trim_trailing_slash_route(path: &str) -> &str {
+    if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    }
+}
+
+/// Reject `path(`/`re_path(` calls that are member calls (`router.path(...)`,
+/// `self.path(...)`) or function definitions (`def path(...)`).
+fn is_bare_django_path_call(text: &str, idx: usize) -> bool {
+    let before = text[..idx].trim_end();
+    if before.ends_with('.') {
+        return false;
+    }
+    if before.ends_with("def")
+        && before[..before.len() - 3]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+    {
+        return false;
+    }
+    true
+}
+
 /// Whether a comment-stripped Gleam span contains a segment-list pattern arm
 /// matching `method` and `path` (e.g. `Get, ["nodes"] ->`,
 /// `http.Get, ["nodes", id] ->`, or `["nodes"], Post ->`).
@@ -68,6 +96,7 @@ pub(super) fn django_inline_route_matches(text: &str, method: &str, path: &str) 
             let end = idx + call_name.len();
             if left_ident_boundary(text, idx)
                 && right_ident_boundary(text, end)
+                && is_bare_django_path_call(text, idx)
                 && !literals.iter().any(|lit| lit.start <= idx && idx < lit.end)
             {
                 let after_ws = text[end..].trim_start();
@@ -89,6 +118,10 @@ pub(super) fn django_inline_route_matches(text: &str, method: &str, path: &str) 
                         if route_anchor::django_inline_matches(method_id, 1, &tokens) {
                             return true;
                         }
+                        // Never inspect nested `path(...)` / `re_path(...)` calls
+                        // inside an outer `path(...)` / `re_path(...)` call.
+                        search = close + 1;
+                        continue;
                     }
                 }
             }
@@ -101,11 +134,49 @@ pub(super) fn django_inline_route_matches(text: &str, method: &str, path: &str) 
     false
 }
 
+/// Compute the brace/paren nesting depth at the start of 1-based `start_line`
+/// across the comment-stripped full JS/TS file. Fails closed (`false` / `> 0`)
+/// when the cited span sits inside a block, namespace, or function body.
+fn js_entering_depth(cached: &super::reader::CachedSource, start_line: u32) -> usize {
+    if start_line <= 1 {
+        return 0;
+    }
+    let prefix = cached.anchor_text(1, start_line - 1);
+    let literals: Vec<LiteralSpan> = find_string_spans(&prefix, AnchorLanguage::JavaScript)
+        .iter()
+        .map(|span| literal_span(&prefix, *span))
+        .collect();
+    let tokens = route_anchor::tokenize_js_exports(&prefix, &literals);
+    let mut depth = 0usize;
+    for token in tokens {
+        match token {
+            route_anchor::ExportToken::Opener | route_anchor::ExportToken::BraceOpen => {
+                depth += 1;
+            }
+            route_anchor::ExportToken::Closer | route_anchor::ExportToken::BraceClose => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    depth
+}
+
+/// Mask comments AND multiline Python strings (`"""..."""`, `'''...'''`,
+/// backslash-continued strings) across an entire Python file before scanning
+/// imports, decorators, or class blocks.
+fn masked_python_file(cached: &super::reader::CachedSource) -> String {
+    let raw = String::from_utf8_lossy(&cached.content);
+    let stripped = cached.full_anchor_text();
+    comments::mask_multiline_python_strings(&stripped, &raw, comments::PythonStringState::Code)
+}
+
 impl CitationReader {
     /// Repo-aware Next.js App Router fallback: accepts a citation into
     /// `(src/)?app/.../route.{ts,tsx,js,jsx,mjs,mts}` when the route path
-    /// derived from the file path matches `path` and the cited span exports a
-    /// top-level uppercase handler for `method`.
+    /// derived from the file path matches `path`, the span begins at top level
+    /// (depth 0 in the file), and the span exports a top-level uppercase
+    /// handler for `method`.
     pub(super) fn nextjs_operation_anchor_fallback(
         &self,
         citation: &Citation,
@@ -116,7 +187,7 @@ impl CitationReader {
             return false;
         };
         let target_route = normalize_path_template(path).path;
-        if file_route != target_route {
+        if trim_trailing_slash_route(&file_route) != trim_trailing_slash_route(&target_route) {
             return false;
         }
         let Some(method_id) = route_anchor::method_id(method) else {
@@ -125,6 +196,9 @@ impl CitationReader {
         let Ok(cached) = self.load_source(&citation.file) else {
             return false;
         };
+        if js_entering_depth(&cached, citation.start_line) != 0 {
+            return false;
+        }
         let span_text = cached.anchor_text(citation.start_line, citation.end_line);
         let literals: Vec<LiteralSpan> = find_string_spans(&span_text, AnchorLanguage::JavaScript)
             .iter()
@@ -135,10 +209,11 @@ impl CitationReader {
     }
 
     /// Repo-aware Django `urls.py` -> `views.py` fallback: when the cited span
-    /// contains a `path(...)` or `re_path(...)` entry whose route normalizes to
-    /// `path`, resolves the referenced view symbol strictly inside `repo_root`
-    /// and verifies that the view explicitly declares `method` via a Django/DRF
-    /// decorator or class-based view handler method.
+    /// contains a bare `path(...)` or `re_path(...)` entry whose route
+    /// normalizes to `path`, resolves the referenced view symbol strictly
+    /// inside `repo_root` and verifies that the view explicitly declares
+    /// `method` via a Django/DRF decorator (top-level FBV) or direct class-body
+    /// handler method (CBV `.as_view()`).
     pub(super) fn django_operation_anchor_fallback(
         &self,
         citation: &Citation,
@@ -157,27 +232,25 @@ impl CitationReader {
         if entries.is_empty() {
             return false;
         }
-        let full_text = cached.full_anchor_text();
-        let raw_full = String::from_utf8_lossy(&cached.content);
-        let imports = parse_python_imports(&full_text);
+        let masked_full = masked_python_file(&cached);
+        let imports = parse_python_imports(&masked_full);
         let mut visited = BTreeSet::new();
         visited.insert(citation.file.replace('\\', "/"));
         let mut files_read = 1usize;
         let mut bytes_read = cached.content.len();
 
         for view_ref in entries {
-            let candidates = resolve_django_view_candidates(
-                &citation.file,
-                &view_ref,
-                &imports,
-                &full_text,
-                &raw_full,
-            );
+            // Respect explicit `.as_view(http_method_names=[...])` restrictions.
+            if let Some(allowed) = &view_ref.allowed_methods
+                && !allowed.iter().any(|m| m.eq_ignore_ascii_case(method))
+            {
+                continue;
+            }
+            let candidates = resolve_django_view_candidates(&citation.file, &view_ref, &imports);
             for candidate in candidates {
                 match candidate {
                     ViewCandidate::Local { symbol, is_cbv } => {
-                        if django_file_declares_method(&full_text, &raw_full, &symbol, is_cbv, method)
-                        {
+                        if django_file_declares_method(&masked_full, &symbol, is_cbv, method) {
                             return true;
                         }
                     }
@@ -189,13 +262,10 @@ impl CitationReader {
                         for rel in rel_paths {
                             let norm = rel.replace('\\', "/");
                             if visited.contains(&norm) {
-                                // Still check cached file if we already loaded it.
                                 if let Ok(mod_cached) = self.load_source(&norm) {
-                                    let mod_anchor = mod_cached.full_anchor_text();
-                                    let mod_raw = String::from_utf8_lossy(&mod_cached.content);
+                                    let mod_masked = masked_python_file(&mod_cached);
                                     if django_file_declares_method(
-                                        &mod_anchor,
-                                        &mod_raw,
+                                        &mod_masked,
                                         &symbol,
                                         is_cbv,
                                         method,
@@ -206,7 +276,7 @@ impl CitationReader {
                                 continue;
                             }
                             if files_read >= MAX_DJANGO_VIEW_FILES {
-                                return false;
+                                continue;
                             }
                             let Ok(mod_cached) = self.load_source(&norm) else {
                                 continue;
@@ -218,15 +288,8 @@ impl CitationReader {
                             visited.insert(norm);
                             files_read += 1;
                             bytes_read += size;
-                            let mod_anchor = mod_cached.full_anchor_text();
-                            let mod_raw = String::from_utf8_lossy(&mod_cached.content);
-                            if django_file_declares_method(
-                                &mod_anchor,
-                                &mod_raw,
-                                &symbol,
-                                is_cbv,
-                                method,
-                            ) {
+                            let mod_masked = masked_python_file(&mod_cached);
+                            if django_file_declares_method(&mod_masked, &symbol, is_cbv, method) {
                                 return true;
                             }
                         }
@@ -242,6 +305,9 @@ impl CitationReader {
 struct DjangoViewRef {
     segments: Vec<String>,
     is_cbv: bool,
+    /// When `.as_view(http_method_names=[...])` restricts methods, stores the
+    /// allowed names; `None` means no restriction was specified.
+    allowed_methods: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -259,15 +325,16 @@ enum ViewCandidate {
 
 #[derive(Debug)]
 enum PythonImport {
-    /// `from <level dots><module> import <name> [as <alias>]`
     From {
         dots: usize,
         module: String,
         name: String,
         alias: String,
     },
-    /// `import <module> [as <alias>]`
-    Direct { module: String, alias: String },
+    Direct {
+        module: String,
+        alias: String,
+    },
 }
 
 fn django_url_entries(span_text: &str, target_route: &str) -> Vec<DjangoViewRef> {
@@ -280,6 +347,7 @@ fn django_url_entries(span_text: &str, target_route: &str) -> Vec<DjangoViewRef>
             let end = idx + call_name.len();
             if left_ident_boundary(span_text, idx)
                 && right_ident_boundary(span_text, end)
+                && is_bare_django_path_call(span_text, idx)
                 && !occurrence_in_string(&spans, idx, end)
             {
                 let after_ws = span_text[end..].trim_start();
@@ -338,7 +406,6 @@ fn extract_django_view_ref(args: &[&str], target_route: &str) -> Option<DjangoVi
     if args.len() < 2 {
         return None;
     }
-    // First argument (or `route=...`) must be a plain string literal normalizing to target_route.
     let route_arg = args[0]
         .strip_prefix("route")
         .and_then(|s| s.trim_start().strip_prefix('='))
@@ -347,7 +414,8 @@ fn extract_django_view_ref(args: &[&str], target_route: &str) -> Option<DjangoVi
     if !route_arg[after..].trim().is_empty() {
         return None;
     }
-    if route_anchor::normalize_django_path(route_lit) != target_route {
+    let norm = route_anchor::normalize_django_path(route_lit);
+    if trim_trailing_slash_route(&norm) != trim_trailing_slash_route(target_route) {
         return None;
     }
     let view_arg = args[1]
@@ -359,11 +427,12 @@ fn extract_django_view_ref(args: &[&str], target_route: &str) -> Option<DjangoVi
 
 fn parse_view_expr(expr: &str) -> Option<DjangoViewRef> {
     let trimmed = expr.trim();
-    let (base, is_cbv) = if let Some(prefix) = trimmed.strip_suffix(')') {
-        let (callee, _) = prefix.rsplit_once(".as_view(")?;
-        (callee.trim(), true)
+    let (base, is_cbv, allowed_methods) = if let Some(prefix) = trimmed.strip_suffix(')') {
+        let (callee, as_view_args) = prefix.rsplit_once(".as_view(")?;
+        let allowed = parse_as_view_allowed_methods(as_view_args)?;
+        (callee.trim(), true, allowed)
     } else {
-        (trimmed, false)
+        (trimmed, false, None)
     };
     let segments: Vec<String> = base
         .split('.')
@@ -378,7 +447,40 @@ fn parse_view_expr(expr: &str) -> Option<DjangoViewRef> {
     {
         return None;
     }
-    Some(DjangoViewRef { segments, is_cbv })
+    Some(DjangoViewRef {
+        segments,
+        is_cbv,
+        allowed_methods,
+    })
+}
+
+/// Inspect `.as_view(...)` arguments for `http_method_names=[...]`.
+/// Returns `Some(None)` when no restriction is passed, `Some(Some(list))` when
+/// restricted to a static literal list/tuple, and `None` (fail closed) if
+/// `http_method_names` is dynamic/unparseable.
+fn parse_as_view_allowed_methods(as_view_args: &str) -> Option<Option<Vec<String>>> {
+    for arg in split_top_level_args(as_view_args) {
+        if let Some(after_kw) = arg
+            .strip_prefix("http_method_names")
+            .and_then(|s| s.trim_start().strip_prefix('='))
+        {
+            let expr = after_kw.trim();
+            let body = expr
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .or_else(|| expr.strip_prefix('(').and_then(|s| s.strip_suffix(')')))?;
+            let mut methods = Vec::new();
+            for item in split_top_level_args(body) {
+                let (lit, after) = string_literal_at(item, 0, AnchorLanguage::Python)?;
+                if !item[after..].trim().is_empty() {
+                    return None;
+                }
+                methods.push(lit.to_owned());
+            }
+            return Some(Some(methods));
+        }
+    }
+    Some(None)
 }
 
 fn parse_python_imports(text: &str) -> Vec<PythonImport> {
@@ -454,8 +556,6 @@ fn resolve_django_view_candidates(
     cited_file: &str,
     view_ref: &DjangoViewRef,
     imports: &[PythonImport],
-    _full_text: &str,
-    _raw_full: &str,
 ) -> Vec<ViewCandidate> {
     let mut out = Vec::new();
     let cited_dir = Path::new(cited_file)
@@ -565,33 +665,76 @@ fn python_module_candidate_paths(cited_dir: &Path, dots: usize, module: &str) ->
     paths
 }
 
+fn line_indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 fn django_file_declares_method(
-    anchor_text: &str,
-    _raw_text: &str,
+    masked_text: &str,
     symbol: &str,
     is_cbv: bool,
     method: &str,
 ) -> bool {
     if is_cbv {
-        return python_class_blocks(anchor_text).into_iter().any(|block| {
-            let header = block.text.lines().next().unwrap_or("");
-            let Some(after_class) = header.trim_start().strip_prefix("class ") else {
+        return python_class_blocks(masked_text).into_iter().any(|block| {
+            let mut block_lines = block.text.lines();
+            let Some(header) = block_lines.next() else {
+                return false;
+            };
+            // Only top-level class definitions anchor CBVs.
+            if line_indent(header) != 0 {
+                return false;
+            }
+            let Some(after_class) = header.strip_prefix("class ") else {
                 return false;
             };
             let class_name: String = after_class
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            class_name == symbol
-                && handler_definition_matches(block.text, method, AnchorLanguage::Python)
+            if class_name != symbol {
+                return false;
+            }
+            let body_lines: Vec<&str> = block_lines.collect();
+            let Some(body_indent) = body_lines
+                .iter()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| line_indent(l))
+            else {
+                return false;
+            };
+            // Match `def <method>(` / `async def <method>(` ONLY at the direct
+            // class-body indentation (never nested helpers inside another method).
+            let lower_method = method.to_ascii_lowercase();
+            body_lines.iter().any(|line| {
+                if line.trim().is_empty() || line_indent(line) != body_indent {
+                    return false;
+                }
+                let trimmed = line.trim_start();
+                let Some(rest) = trimmed
+                    .strip_prefix("async def ")
+                    .or_else(|| trimmed.strip_prefix("def "))
+                else {
+                    return false;
+                };
+                let fn_name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                fn_name.eq_ignore_ascii_case(&lower_method)
+                    && rest[fn_name.len()..].trim_start().starts_with('(')
+            })
         });
     }
-    let lines: Vec<&str> = anchor_text.lines().collect();
+    let lines: Vec<&str> = masked_text.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        let def_rest = trimmed
+        // Only top-level function views (indent 0) anchor FBV routes.
+        if line_indent(line) != 0 {
+            continue;
+        }
+        let def_rest = line
             .strip_prefix("async def ")
-            .or_else(|| trimmed.strip_prefix("def "));
+            .or_else(|| line.strip_prefix("def "));
         let Some(rest) = def_rest else {
             continue;
         };
@@ -613,19 +756,21 @@ fn django_file_declares_method(
     false
 }
 
-/// Collect the contiguous decorator expressions immediately above a `def` line
-/// (supporting multiline decorator calls such as `@require_http_methods([...])`).
-/// Never crosses another function, class, or statement above the decorator block.
+/// Collect the contiguous top-level decorator expressions immediately above a
+/// top-level `def` line (supporting multiline decorator calls such as
+/// `@require_http_methods([...])`). Never crosses another function, class, or
+/// statement above the decorator block.
 fn collect_decorators_above(lines: &[&str], def_idx: usize) -> Vec<String> {
     let mut decorators = Vec::new();
     let mut i = def_idx;
     while i > 0 {
         i -= 1;
-        let trimmed = lines[i].trim();
+        let line = lines[i];
+        let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.starts_with('@') {
+        if line_indent(line) == 0 && trimmed.starts_with('@') {
             let mut full = trimmed.to_owned();
             let mut j = i + 1;
             while paren_balance(&full) > 0 && j < def_idx {
@@ -638,9 +783,6 @@ fn collect_decorators_above(lines: &[&str], def_idx: usize) -> Vec<String> {
             }
             continue;
         }
-        // Only enter a multiline decorator when this line closes an unmatched
-        // `(` or `[` (strictly negative paren balance). Never walk past a
-        // previous function/class body or balanced statement.
         let mut bal = paren_balance(trimmed);
         if bal < 0 {
             let mut candidate = trimmed.to_owned();
@@ -648,7 +790,8 @@ fn collect_decorators_above(lines: &[&str], def_idx: usize) -> Vec<String> {
             let mut found = None;
             while j > 0 && bal < 0 {
                 j -= 1;
-                let prev = lines[j].trim();
+                let prev_line = lines[j];
+                let prev = prev_line.trim();
                 if prev.starts_with("def ")
                     || prev.starts_with("async def ")
                     || prev.starts_with("class ")
@@ -657,7 +800,7 @@ fn collect_decorators_above(lines: &[&str], def_idx: usize) -> Vec<String> {
                 }
                 bal += paren_balance(prev);
                 candidate = format!("{prev} {candidate}");
-                if prev.starts_with('@') {
+                if line_indent(prev_line) == 0 && prev.starts_with('@') {
                     if bal == 0 {
                         found = Some((j, candidate));
                     }
@@ -675,14 +818,22 @@ fn collect_decorators_above(lines: &[&str], def_idx: usize) -> Vec<String> {
     decorators
 }
 
+/// Net `(`, `[` minus `)`, `]` outside Python string literals.
 fn paren_balance(text: &str) -> isize {
+    let bytes = text.as_bytes();
     let mut balance = 0isize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' => balance += 1,
-            ')' | ']' => balance -= 1,
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(after) = skip_string_literal_at(text, i, AnchorLanguage::Python) {
+            i = after;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'[' => balance += 1,
+            b')' | b']' => balance -= 1,
             _ => {}
         }
+        i = next_char_boundary(text, i);
     }
     balance
 }
@@ -708,6 +859,10 @@ fn decorator_allows_method(decorator: &str, method: &str) -> bool {
             let Some(close) = matching_paren(rest, open, AnchorLanguage::Python) else {
                 return false;
             };
+            // Refuse trailing expressions such as `@require_http_methods(["GET"]) if cond else id`.
+            if !rest[close + 1..].trim().is_empty() {
+                return false;
+            }
             let inner = rest[open + 1..close].trim();
             let kwarg_name = if short == "require_http_methods" {
                 "request_method_list"
@@ -729,8 +884,6 @@ fn decorator_allows_method(decorator: &str, method: &str) -> bool {
             else {
                 return false;
             };
-            // Every item in the list/tuple must be a plain string literal (no
-            // computed expressions like `if`/`else`/`not` or variables).
             let mut matched = false;
             let mut seen_any = false;
             for item in split_top_level_args(body) {

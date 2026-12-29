@@ -279,7 +279,7 @@ fn replays_lexical_oracle_vectors() {
 #[test]
 fn replays_route_anchor_oracle_vectors() {
     let (functions, cases) = replay_model("RouteAnchor", ROUTE_ANCHOR_JSON);
-    assert_eq!((functions, cases), (4, 4364));
+    assert_eq!((functions, cases), (4, 4370));
 }
 #[test]
 fn replays_param_key_oracle_vectors() {
@@ -356,7 +356,7 @@ fn replays_probe_replay_oracle_vectors() {
     assert_eq!((functions, cases), (3, 614));
 }
 #[test]
-fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
+fn oracle_files_contain_all_136_function_entries_and_80837_cases() {
     let models = [
         ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
         ("Citation", CITATION_JSON, 4, 136),
@@ -369,7 +369,7 @@ fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
         ("RepoScope", REPO_SCOPE_JSON, 7, 769),
         ("ClaimScan", CLAIM_SCAN_JSON, 8, 1233),
         ("Lexical", LEXICAL_JSON, 2, 4750),
-        ("RouteAnchor", ROUTE_ANCHOR_JSON, 4, 4364),
+        ("RouteAnchor", ROUTE_ANCHOR_JSON, 4, 4370),
         ("Bundle", BUNDLE_JSON, 8, 1755),
         ("ProbeReplay", PROBE_REPLAY_JSON, 3, 614),
         ("ParamKey", PARAM_KEY_JSON, 7, 16065),
@@ -395,5 +395,5 @@ fn oracle_files_contain_all_133_function_entries_and_80793_cases() {
         total_cases += cases;
     }
     assert_eq!(total_functions, 136);
-    assert_eq!(total_cases, 80831);
+    assert_eq!(total_cases, 80837);
 }

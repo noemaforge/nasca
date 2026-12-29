@@ -1,6 +1,6 @@
 ---
 title: "Framework Adapters"
-description: "The FrameworkAdapter trait, registry and detection, glob includes, discovery merge semantics, the built-in rust-axum, python-ha, express, fastapi, and go adapters, fallback register-route, and how to write a new adapter."
+description: "The FrameworkAdapter trait, registry and detection, glob includes, discovery merge semantics, the built-in rust-axum, python-ha, express, fastapi, go, and blood adapters, fallback register-route, and how to write a new adapter."
 ---
 
 Nasca separates framework-specific static scanning (`src/adapters/`) from the
@@ -10,7 +10,7 @@ They never verify evidence and never emit `observed` evidence; trust isolation
 is enforced by construction and proved in `formal/NascaProofs/Discovery.lean`.
 
 This page covers the adapter contract, glob scoping, registry merge semantics,
-the five built-in adapters, the citation-gated fallback route, and how to add
+the six built-in adapters, the citation-gated fallback route, and how to add
 a new adapter. For evidence grades and the citation gate, see
 [Evidence and Citations](./evidence-and-citations.mdx).
 
@@ -125,6 +125,7 @@ in deterministic order:
 3. `express` (`ExpressAdapter`)
 4. `fastapi` (`FastApiAdapter`)
 5. `go` (`GoAdapter`)
+6. `blood` (`BloodAdapter`)
 
 `register` rejects a duplicate adapter id. `adapter_ids` and `detect_all(repo)`
 return ids in registration order; `detect_all` is what `nasca init` records as

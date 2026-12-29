@@ -25,7 +25,7 @@ evidence, and `evidence.json`; the oracle encodes `Observed(n)` as the pair
 
 | Grade | Meaning | Where it comes from |
 |---|---|---|
-| `static` | Deterministic adapter-derived static fact. | Schema tasks whose stored payload has `source_kind = deterministic_static` (shared schema declarations and properties discovered by `rust-axum`, `python-ha`, `express`, `fastapi`, or `go`). The exemption is limited to elements the adapter declared (`property_spans` / `property_metadata`); an undeclared property is gated as an ordinary draft (issue #131, see [Citation gate rules](#citation-gate-rules)). The pure discovery model also grades an `adapter_static` route source as `static`; emitted route fragments still pass the citation gate as LLM drafts and carry `cited` evidence. |
+| `static` | Deterministic adapter-derived static fact. | Schema tasks whose stored payload has `source_kind = deterministic_static` (shared schema declarations and properties discovered by `rust-axum`, `python-ha`, `express`, `fastapi`, `go`, or `blood`). The exemption is limited to elements the adapter declared (`property_spans` / `property_metadata`); an undeclared property is gated as an ordinary draft (issue #131, see [Citation gate rules](#citation-gate-rules)). The pure discovery model also grades an `adapter_static` route source as `static`; emitted route fragments still pass the citation gate as LLM drafts and carry `cited` evidence. |
 | `cited` | A verified LLM-drafted element backed by a passing `file:line` citation. | Route fragments (operation, parameters, request body, responses/status codes, headers, security, inline fields) and schema fragments submitted as `llm_draft`. Every structural element proposed by a route or an `llm_draft` schema must pass all five gate rules. |
 | `observed:N` | Confirmed live at least `N` times by probing. | `nasca probe` reconciliation upgrades a confirmed element's grade: `observed n` increments to `observed n+1`, and every other grade becomes `observed:1`. Mismatches never upgrade evidence. The count saturates at `u32::MAX` in Rust. |
 | `inferred` | Uncited free-text annotation permitted only under a verified parent. | Operation `summary`/`description` and schema/property/parameter/response/header `description` fields. Inferred descriptions are never structural; if the parent element fails verification, the description is dropped. |
@@ -243,8 +243,10 @@ Route-specific fields:
 - `request_body` has `content_type`, optional `required` (boolean, defaults to
   `false`; emitted as OpenAPI `requestBody.required` when `true`), `citation`,
   optional `description`, and **exactly one** of `schema_ref` (`$ref` to a
-  shared component schema) or non-empty inline `properties`. Declaring both is
-  `ConflictingBodySchema`; declaring neither is `MissingRequestBodySchema`.
+  shared component schema), non-empty inline `properties`, or `items` (for a
+  JSON array body, in the same shape as `responses.<status>.items`). Declaring
+  more than one is `ConflictingBodySchema`; declaring none is
+  `MissingRequestBodySchema`.
 - `responses` maps status keys to objects with `citation`, optional
   `content_type`, optional `description`, optional `headers` (each a typed
   field with its own citation), and at most one of `schema_ref`, inline
@@ -283,7 +285,7 @@ Route-specific fields:
   `components.securitySchemes`; when `header_name` is absent, the emitter uses
   `name` as the `apiKey` header name.
 - `$ref` targets are schema names in `request_body.schema_ref`,
-  `responses.<status>.schema_ref` or
+  `request_body.items.schema_ref`, `responses.<status>.schema_ref`, or
   `responses.<status>.items.schema_ref`; the emitter renders
   `#/components/schemas/<escaped name>` and rejects dangling references.
 - `summary` and all `description` fields carry no citation. They are kept as

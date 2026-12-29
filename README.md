@@ -116,13 +116,13 @@ of the recorded demo run.
 
 The deterministic core is mirrored by **23 Lean 4.37.0 models** (no Mathlib,
 **764 audited theorems**) under [`formal/`](formal/README.md) covering
-evidence, citations, discovery, merge, probing, briefs, structural
-fingerprints, port gating, repository scope, claim scans, lexical rules, route
-anchors, bundles, trust, locking, parameter keys, inline schemas, constraints,
-gap summaries, security review, and `nasca serve`. All committed differential
-oracle vectors (136 function entries / 80,831 cases) replay under
-`cargo test --lib formal_oracle`, tying the Rust binary directly to the proved
-models. See
+evidence, citations, discovery, merge, probing, probe replay, briefs,
+structural fingerprints, port gating, repository scope, claim scans, lexical
+rules, route anchors, bundles, bundle trust, locking, context budgets,
+parameter keys, inline schemas, constraints, gap summaries, security review,
+and `nasca serve`. All committed differential oracle vectors (136 function
+entries / 80,837 cases) replay under `cargo test --lib formal_oracle`, tying
+the Rust binary directly to the proved models. See
 [Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/) for the theorem
 table and the [trust model](https://vimanam.dev/nasca/trust-model/) for what
 each layer guarantees.

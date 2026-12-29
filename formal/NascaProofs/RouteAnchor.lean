@@ -66,6 +66,8 @@ inductive Token where
   | block
   /-- `->` when not joining a receiver to a member (Gleam pattern arms). -/
   | arrow
+  /-- Django `require_http_methods` wrapper callee. -/
+  | httpMethods
   /-- A keyword that takes an expression: `if`, `while`, `new`, `return`, ... -/
   | keyword
   /-- Any other symbol. -/
@@ -1076,6 +1078,8 @@ inductive ExportToken where
   | assign
   | comma
   | colon
+  | semi
+  | dot
   | other
   deriving DecidableEq, Repr
 
@@ -1092,6 +1096,7 @@ before any delimiter that ends the binding. -/
 def afterColonAssign : (depth : Nat) → List ExportToken → Bool
   | _, [] => false
   | 0, .assign :: _ => true
+  | 0, .semi :: _ => false
   | 0, .exportKw :: _ | 0, .functionKw :: _ | 0, .varDecl :: _ => false
   | 0, .closer :: _ | 0, .braceClose :: _ => false
   | depth, .opener :: rest | depth, .braceOpen :: rest => afterColonAssign (depth + 1) rest
@@ -1099,11 +1104,13 @@ def afterColonAssign : (depth : Nat) → List ExportToken → Bool
   | depth, _ :: rest => afterColonAssign depth rest
 
 /-- Whether an `export { ... }` specifier list exports `method` under its
-exported name (for `foo as BAR`, only `BAR` counts). -/
+exported name (for `foo as BAR`, only `BAR` counts). Trailing comma allowed. -/
 def exportListMatches (method : Nat) : List ExportToken → Bool
+  | .word _ :: .asKw :: .word named :: .comma :: .braceClose :: _ => named == some method
   | .word _ :: .asKw :: .word named :: .comma :: rest =>
     (named == some method) || exportListMatches method rest
   | .word _ :: .asKw :: .word named :: .braceClose :: _ => named == some method
+  | .word named :: .comma :: .braceClose :: _ => named == some method
   | .word named :: .comma :: rest => (named == some method) || exportListMatches method rest
   | .word named :: .braceClose :: _ => named == some method
   | _ => false
@@ -1118,46 +1125,53 @@ def nextjsExportAt (method : Nat) : List ExportToken → Bool
   | .exportKw :: .braceOpen :: rest => exportListMatches method rest
   | _ => false
 
-def nextjsExportFrom (method : Nat) : (depth : Nat) → List ExportToken → Bool
-  | _, [] => false
-  | 0, tokens@(t :: rest) =>
-    nextjsExportAt method tokens ||
+def nextjsExportFrom (method : Nat) : (depth : Nat) → (afterDot : Bool) → List ExportToken → Bool
+  | _, _, [] => false
+  | 0, afterDot, tokens@(t :: rest) =>
+    (!afterDot && nextjsExportAt method tokens) ||
       match t with
-      | .opener | .braceOpen => nextjsExportFrom method 1 rest
-      | _ => nextjsExportFrom method 0 rest
-  | depth + 1, .opener :: rest | depth + 1, .braceOpen :: rest =>
-    nextjsExportFrom method (depth + 2) rest
-  | depth + 1, .closer :: rest | depth + 1, .braceClose :: rest =>
-    nextjsExportFrom method depth rest
-  | depth + 1, _ :: rest => nextjsExportFrom method (depth + 1) rest
+      | .opener | .braceOpen => nextjsExportFrom method 1 false rest
+      | .dot => nextjsExportFrom method 0 true rest
+      | _ => nextjsExportFrom method 0 false rest
+  | depth + 1, _, .opener :: rest | depth + 1, _, .braceOpen :: rest =>
+    nextjsExportFrom method (depth + 2) false rest
+  | depth + 1, _, .closer :: rest | depth + 1, _, .braceClose :: rest =>
+    nextjsExportFrom method depth false rest
+  | depth + 1, _, _ :: rest => nextjsExportFrom method (depth + 1) false rest
 
 /-- Whether a tokenized JS/TS file exports a Next.js App Router handler for
 `method` at top level. -/
 def nextjsExportMatches (method : Nat) (tokens : List ExportToken) : Bool :=
-  nextjsExportFrom method 0 tokens
+  nextjsExportFrom method 0 false tokens
 
 theorem exportListMatches_spec (method : Nat) (tokens : List ExportToken) :
     exportListMatches method tokens = true → hasExportMethod method tokens := by
   fun_induction exportListMatches method tokens with
-  | case1 orig named rest ih =>
+  | case1 orig named rest =>
+    intro h; have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  | case2 orig named rest _ ih =>
     intro h
     simp only [Bool.or_eq_true, beq_iff_eq] at h
     rcases h with rfl | h
     · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
     · exact hasExportMethod_cons (hasExportMethod_cons (hasExportMethod_cons (hasExportMethod_cons (ih h))))
-  | case2 orig named rest =>
+  | case3 orig named rest =>
     intro h; have := beq_iff_eq.mp h; subst this
     exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
-  | case3 named rest ih =>
+  | case4 named rest =>
+    intro h; have := beq_iff_eq.mp h; subst this
+    exact List.mem_cons_self
+  | case5 named rest _ ih =>
     intro h
     simp only [Bool.or_eq_true, beq_iff_eq] at h
     rcases h with rfl | h
     · exact List.mem_cons_self
     · exact hasExportMethod_cons (hasExportMethod_cons (ih h))
-  | case4 named rest =>
+  | case6 named rest =>
     intro h; have := beq_iff_eq.mp h; subst this
     exact List.mem_cons_self
-  | case5 => simp
+  | case7 => simp
 
 theorem nextjsExportAt_spec {method : Nat} {tokens : List ExportToken}
     (h : nextjsExportAt method tokens = true) : hasExportMethod method tokens := by
@@ -1181,23 +1195,24 @@ theorem nextjsExportAt_spec {method : Nat} {tokens : List ExportToken}
   · cases h
 
 theorem nextjsExportFrom_spec (method : Nat) (tokens : List ExportToken) :
-    ∀ depth, nextjsExportFrom method depth tokens = true → hasExportMethod method tokens := by
+    ∀ depth afterDot, nextjsExportFrom method depth afterDot tokens = true →
+      hasExportMethod method tokens := by
   induction tokens with
-  | nil => intro depth h; simp [nextjsExportFrom] at h
+  | nil => intro depth afterDot h; simp [nextjsExportFrom] at h
   | cons t rest ih =>
-    intro depth h
+    intro depth afterDot h
     cases depth with
     | zero =>
-      simp only [nextjsExportFrom, Bool.or_eq_true] at h
-      rcases h with h | h
+      simp only [nextjsExportFrom, Bool.or_eq_true, Bool.and_eq_true] at h
+      rcases h with ⟨_, h⟩ | h
       · exact nextjsExportAt_spec h
-      · cases t <;> simp only at h <;> exact hasExportMethod_cons (ih _ h)
+      · cases t <;> simp only at h <;> exact hasExportMethod_cons (ih _ _ h)
     | succ depth =>
-      cases t <;> simp only [nextjsExportFrom] at h <;> exact hasExportMethod_cons (ih _ h)
+      cases t <;> simp only [nextjsExportFrom] at h <;> exact hasExportMethod_cons (ih _ _ h)
 
 theorem nextjsExport_needs_method {method : Nat} {tokens : List ExportToken}
     (h : nextjsExportMatches method tokens = true) : hasExportMethod method tokens :=
-  nextjsExportFrom_spec method tokens 0 h
+  nextjsExportFrom_spec method tokens 0 false h
 
 theorem nextjs_export_forms :
     nextjsExportMatches 1
@@ -1223,17 +1238,25 @@ theorem nextjs_non_export_refused :
 
 theorem nextjs_reexport_alias_refused :
     nextjsExportMatches 1
-      [.exportKw, .braceOpen, .word (some 1), .asKw, .word none, .braceClose] = false := by
+      [.exportKw, .braceOpen, .word (some 1), .asKw, .word none, .braceClose] = false ∧
+    nextjsExportMatches 1
+      [.word none, .dot, .exportKw, .functionKw, .word (some 1), .opener, .closer] = false ∧
+    nextjsExportMatches 1
+      [.exportKw, .varDecl, .word (some 1), .colon, .word none, .semi, .word none, .assign,
+        .other] = false := by
   decide
 
 /-! ## Django inline view wrappers -/
 
-/-- Whether a string-literal list `[ "GET", ... ]` contains `method`. -/
-def methodInStringList (method : Nat) : List Token → Bool
-  | .literal _ named :: .comma :: rest => (named == some method) || methodInStringList method rest
-  | .literal _ named :: .closer :: _ => named == some method
-  | .closer :: _ => false
-  | _ => false
+/-- Check a string-literal list `[ "GET", ... ]` for `method`, returning the
+tokens after the closing `]` when matched. -/
+def methodInStringListRest (method : Nat) : (found : Bool) → List Token → Option (List Token)
+  | found, .literal _ named :: .comma :: rest =>
+    methodInStringListRest method (found || named == some method) rest
+  | found, .literal _ named :: .closer :: rest =>
+    if found || named == some method then some rest else none
+  | found, .closer :: rest => if found then some rest else none
+  | _, _ => none
 
 /-- Skip past the first argument of a call group to the start of its second
 argument. -/
@@ -1248,13 +1271,15 @@ def skipFirstArg : (depth : Nat) → List Token → Option (List Token)
 /-- Whether the start of a Django view argument wraps the view with `method`
 (`require_GET(view)`, `require_http_methods(["GET"])(view)`). -/
 def djangoViewMethod (method : Nat) : List Token → Bool
-  | .word none :: .opener false :: .opener false :: listBody =>
-    methodInStringList method listBody
+  | .httpMethods :: .opener false :: .opener false :: listBody =>
+    match methodInStringListRest method false listBody with
+    | some (.closer :: .opener false :: _) => true
+    | _ => false
   | .word named :: .opener false :: _ => named == some method
   | _ => false
 
-/-- Whether a `path(...)` or `re_path(...)` call declares `path` in its first
-argument and wraps its view argument with `method`. -/
+/-- Whether a `path(...)` or `re_path(...)` call starting at offset 0 declares
+`path` in its first argument and wraps its view argument with `method`. -/
 def djangoInlineAt (method path : Nat) : List Token → Bool
   | .word none :: .opener false :: body =>
     pathArgument path .first 0 body &&
@@ -1263,25 +1288,33 @@ def djangoInlineAt (method path : Nat) : List Token → Bool
       | none => false
   | _ => false
 
-def djangoInlineMatches (method path : Nat) : List Token → Bool
-  | [] => false
-  | tokens@(_ :: rest) =>
-    djangoInlineAt method path tokens || djangoInlineMatches method path rest
+/-- Offset-0 check only: an inner nested call inside `path("other/", ...)`
+cannot anchor `path`. -/
+def djangoInlineMatches (method path : Nat) (tokens : List Token) : Bool :=
+  djangoInlineAt method path tokens
 
-theorem methodInStringList_hasMethod (method : Nat) (tokens : List Token) :
-    methodInStringList method tokens = true → hasMethod method tokens := by
-  fun_induction methodInStringList method tokens with
-  | case1 text named rest ih =>
-    intro h
-    simp only [Bool.or_eq_true, beq_iff_eq] at h
-    rcases h with rfl | h
-    · exact .inr ⟨text, List.mem_cons_self⟩
-    · exact hasMethod_cons (hasMethod_cons (ih h))
-  | case2 text named rest =>
-    intro h; have := beq_iff_eq.mp h; subst this
-    exact .inr ⟨text, List.mem_cons_self⟩
-  | case3 => simp
-  | case4 => simp
+theorem methodInStringListRest_hasMethod (method : Nat) (tokens : List Token) (found : Bool) :
+    ∀ rest, methodInStringListRest method found tokens = some rest →
+      found = true ∨ hasMethod method tokens := by
+  fun_induction methodInStringListRest method found tokens with
+  | case1 found text named rest ih =>
+    intro out h
+    rcases ih out h with hf | hm
+    · simp only [Bool.or_eq_true, beq_iff_eq] at hf
+      rcases hf with hf | rfl
+      · exact .inl hf
+      · exact .inr (.inr ⟨text, List.mem_cons_self⟩)
+    · exact .inr (hasMethod_cons (hasMethod_cons hm))
+  | case2 found text named rest hf =>
+    intro out h; cases h
+    simp only [Bool.or_eq_true, beq_iff_eq] at hf
+    rcases hf with hf | rfl
+    · exact .inl hf
+    · exact .inr (.inr ⟨text, List.mem_cons_self⟩)
+  | case3 => intro out h; cases h
+  | case4 rest => intro out h; cases h; exact .inl rfl
+  | case5 => intro out h; cases h
+  | case6 => intro out h; cases h
 
 theorem skipFirstArg_sub (depth : Nat) (tokens : List Token) :
     ∀ rest, skipFirstArg depth tokens = some rest → ∀ t, t ∈ rest → t ∈ tokens := by
@@ -1317,7 +1350,11 @@ theorem djangoViewMethod_hasMethod {method : Nat} {tokens : List Token}
   unfold djangoViewMethod at h
   split at h
   · rename_i listBody
-    exact hasMethod_cons (hasMethod_cons (hasMethod_cons (methodInStringList_hasMethod method listBody h)))
+    split at h
+    · rename_i hs
+      have hm := (methodInStringListRest_hasMethod method listBody false _ hs).resolve_left (by simp)
+      exact hasMethod_cons (hasMethod_cons (hasMethod_cons hm))
+    · cases h
   · rename_i named _
     have := beq_iff_eq.mp h; subst this
     exact .inl List.mem_cons_self
@@ -1344,16 +1381,8 @@ theorem djangoInlineAt_spec {method path : Nat} {tokens : List Token}
 
 theorem djangoInline_spec (method path : Nat) (tokens : List Token) :
     djangoInlineMatches method path tokens = true →
-      hasPath path tokens ∧ hasMethod method tokens := by
-  induction tokens with
-  | nil => intro h; simp [djangoInlineMatches] at h
-  | cons t rest ih =>
-    intro h
-    simp only [djangoInlineMatches, Bool.or_eq_true] at h
-    rcases h with h | h
-    · exact djangoInlineAt_spec h
-    · obtain ⟨hp, hm⟩ := ih h
-      exact ⟨hasPath_cons hp, hasMethod_cons hm⟩
+      hasPath path tokens ∧ hasMethod method tokens :=
+  djangoInlineAt_spec
 
 theorem djangoInline_needs_path {method path : Nat} {tokens : List Token}
     (h : djangoInlineMatches method path tokens = true) : hasPath path tokens :=
@@ -1368,7 +1397,7 @@ theorem django_inline_forms :
       [.word none, .opener false, .literal 1 none, .comma, .word (some 1), .opener false,
         .word none, .closer, .closer] = true ∧
     djangoInlineMatches 2 1
-      [.word none, .opener false, .literal 1 none, .comma, .word none, .opener false,
+      [.word none, .opener false, .literal 1 none, .comma, .httpMethods, .opener false,
         .opener false, .literal 3 (some 1), .comma, .literal 4 (some 2), .closer, .closer,
         .opener false, .word none, .closer, .closer] = true := by
   decide
@@ -1382,7 +1411,21 @@ theorem django_inline_near_misses :
         .word none, .closer, .closer] = false ∧
     djangoInlineMatches 1 1
       [.word none, .opener false, .literal 1 none, .comma, .word none, .comma, .label .other,
-        .literal 3 (some 1), .closer] = false := by
+        .literal 3 (some 1), .closer] = false ∧
+    -- Arbitrary callee `exclude_methods(["GET"])(v)` refused.
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 1 none, .comma, .word none, .opener false,
+        .opener false, .literal 3 (some 1), .closer, .closer, .opener false, .word none,
+        .closer, .closer] = false ∧
+    -- Unapplied `require_http_methods(["GET"])` refused.
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 1 none, .comma, .httpMethods, .opener false,
+        .opener false, .literal 3 (some 1), .closer, .closer, .closer] = false ∧
+    -- Nested call inside another `path(...)` refused.
+    djangoInlineMatches 1 1
+      [.word none, .opener false, .literal 2 none, .comma, .word none, .opener false,
+        .word none, .opener false, .literal 1 none, .comma, .word (some 1), .opener false,
+        .word none, .closer, .closer, .closer, .closer] = false := by
   decide
 
 end Nasca.RouteAnchor

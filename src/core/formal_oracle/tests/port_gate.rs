@@ -58,6 +58,7 @@ pub(super) fn parse_token(value: &Value) -> Token {
         "decorator" => Token::Decorator,
         "block" => Token::Block,
         "arrow" => Token::Arrow,
+        "httpMethods" => Token::HttpMethods,
         "keyword" => Token::Keyword,
         "symbol" => Token::Symbol,
         other => panic!("unknown token {other}"),
@@ -83,6 +84,8 @@ pub(super) fn parse_export_token(value: &Value) -> ExportToken {
         "assign" => ExportToken::Assign,
         "comma" => ExportToken::Comma,
         "colon" => ExportToken::Colon,
+        "semi" => ExportToken::Semi,
+        "dot" => ExportToken::Dot,
         "other" => ExportToken::Other,
         other => panic!("unknown export token {other}"),
     }

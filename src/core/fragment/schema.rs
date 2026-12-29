@@ -339,7 +339,7 @@ impl SecurityDraft {
     }
 }
 
-/// Request body with either a `$ref` schema name or inline object fields.
+/// Request body with a `$ref` schema name, inline object fields, or array `items`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestBodyDraft {
     /// Media type (e.g. `application/json`).

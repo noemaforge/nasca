@@ -141,7 +141,11 @@ fn list_request_body_ref_and_inline_roundtrip_verify_probe_and_port_gate() {
 
     // Standalone strict verification passes.
     let verify = success(go_root, STANDALONE);
-    assert_eq!(verify["stale"].as_array().map(Vec::len), Some(0), "{verify}");
+    assert_eq!(
+        verify["stale"].as_array().map(Vec::len),
+        Some(0),
+        "{verify}"
+    );
 
     // Probe plan emits an array JSON example body with schema fields.
     let plan = success(go_root, &["probe", "--plan-from-spec"]);

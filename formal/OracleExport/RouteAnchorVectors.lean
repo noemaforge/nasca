@@ -36,6 +36,7 @@ def tokenJson : Token → Json
   | .decorator => toJson "decorator"
   | .block => toJson "block"
   | .arrow => toJson "arrow"
+  | .httpMethods => toJson "httpMethods"
   | .keyword => toJson "keyword"
   | .symbol => toJson "symbol"
 
@@ -197,6 +198,8 @@ def exportTokenJson : ExportToken → Json
   | .assign => toJson "assign"
   | .comma => toJson "comma"
   | .colon => toJson "colon"
+  | .semi => toJson "semi"
+  | .dot => toJson "dot"
   | .other => toJson "other"
 
 def segmentJson : Option Nat → Json
@@ -231,8 +234,11 @@ def nextjsCases : List (Nat × List ExportToken) := [
   (2, [.exportKw, .varDecl, .word (some 2), .colon, .opener, .word none, .closer, .other, .assign, .other]),
   (2, [.exportKw, .varDecl, .word (some 2), .colon, .word none]),
   (1, [.exportKw, .braceOpen, .word none, .asKw, .word (some 1), .braceClose]),
+  (1, [.exportKw, .braceOpen, .word none, .asKw, .word (some 1), .comma, .braceClose]),
   (1, [.exportKw, .braceOpen, .word (some 2), .comma, .word (some 1), .braceClose]),
   (1, [.exportKw, .braceOpen, .word (some 1), .asKw, .word none, .braceClose]),
+  (1, [.word none, .dot, .exportKw, .functionKw, .word (some 1), .opener, .closer]),
+  (1, [.exportKw, .varDecl, .word (some 1), .colon, .word none, .semi, .word none, .assign, .other]),
   (1, [.functionKw, .word (some 1), .opener, .closer]),
   (2, [.varDecl, .word (some 2), .assign, .other]),
   (1, [.braceOpen, .exportKw, .asyncKw, .functionKw, .word (some 1), .opener, .closer, .braceClose]),
@@ -242,7 +248,10 @@ def nextjsCases : List (Nat × List ExportToken) := [
 def djangoCases : List (Nat × Nat × List Token) := [
   (1, 1, [name, opener, path, .comma, get, opener, name, .closer, .closer]),
   (2, 1, [name, opener, path, .comma, post, opener, name, .closer, .closer]),
-  (2, 1, [name, opener, path, .comma, name, opener, opener, .literal 3 (some 1), .comma, .literal 4 (some 2), .closer, .closer, opener, name, .closer, .closer]),
+  (2, 1, [name, opener, path, .comma, .httpMethods, opener, opener, .literal 3 (some 1), .comma, .literal 4 (some 2), .closer, .closer, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, name, opener, opener, .literal 3 (some 1), .closer, .closer, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, .httpMethods, opener, opener, .literal 3 (some 1), .closer, .closer, .closer]),
+  (1, 1, [name, opener, .literal 2 none, .comma, name, opener, name, opener, path, .comma, get, opener, name, .closer, .closer, .closer, .closer]),
   (1, 1, [name, opener, path, .comma, name, .scope, name, .closer]),
   (2, 1, [name, opener, path, .comma, get, opener, name, .closer, .closer]),
   (1, 1, [name, opener, path, .comma, name, .comma, .label .other, .literal 3 (some 1), .closer]),
