@@ -102,9 +102,10 @@ fn repo_with_markers(markers: &[&str]) -> (tempfile::TempDir, PathBuf) {
 fn trait_is_object_safe_and_builtin_adapters_implement_it() {
     fn takes_object_safe(_adapter: &dyn FrameworkAdapter) {}
 
-    let adapters: [Box<dyn FrameworkAdapter>; 6] = [
+    let adapters: [Box<dyn FrameworkAdapter>; 7] = [
         Box::new(RustAxumAdapter),
         Box::new(PythonHaAdapter),
+        Box::new(AiohttpAdapter),
         Box::new(ExpressAdapter),
         Box::new(FastApiAdapter),
         Box::new(GoAdapter),
@@ -116,6 +117,7 @@ fn trait_is_object_safe_and_builtin_adapters_implement_it() {
         [
             "rust-axum",
             "python-ha",
+            "python-aiohttp",
             "express",
             "fastapi",
             "go",
@@ -138,13 +140,14 @@ fn registry_registers_builtins_in_deterministic_order() {
         [
             "rust-axum",
             "python-ha",
+            "python-aiohttp",
             "express",
             "fastapi",
             "go",
             "blood"
         ]
     );
-    assert_eq!(registry.iter().count(), 6);
+    assert_eq!(registry.iter().count(), 7);
 }
 
 #[test]
@@ -619,8 +622,8 @@ fn registry_anchor_rules_empty_policy_for_unsupported_frameworks() {
     assert!(empty.implicit_ok_markers().is_empty());
     assert!(empty.rules().status_symbols(404).is_empty());
 
-    // The built-in registry unions rust-axum, python-ha, express, fastapi
-    // and go tables in registration order.
+    // The built-in registry unions rust-axum, python-ha, python-aiohttp,
+    // express, fastapi, go, and blood tables in registration order.
     let builtins = AdapterRegistry::with_builtin_adapters().anchor_rules();
     assert_eq!(
         builtins.status_symbols(404),
@@ -650,6 +653,7 @@ fn registry_anchor_rules_empty_policy_for_unsupported_frameworks() {
             "self.json(",
             "self.json_message(",
             "web.Response(",
+            "web.json_response(",
             "res.json(",
             "res.send(",
             "res.status(200)",
