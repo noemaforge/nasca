@@ -48,6 +48,7 @@ mod anchors;
 mod bindings;
 mod cli_anchors;
 mod comments;
+mod file_anchors;
 mod framework_routes;
 mod go_routes;
 mod go_stdlib;
@@ -88,6 +89,10 @@ pub use comments::{
     is_rust_path, strip_comments, strip_comments_in,
 };
 use comments::{join_trimmed, scan_file};
+pub use file_anchors::{
+    FileAnchorError, FileAnchorTarget, FileCitationCheck, is_fixture_path, verify_file_citation,
+    verify_file_citation_with_reader,
+};
 use framework_routes::{django_inline_route_matches, gleam_segment_route_matches};
 use go_routes::{go_anchor_text, go_matching_paren, go_operation_anchor_matches};
 use go_stdlib::{

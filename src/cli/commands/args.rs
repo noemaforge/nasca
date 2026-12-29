@@ -40,7 +40,7 @@ pub enum Command {
     /// Reconcile the workspace with source changes since a git ref.
     Refresh(RefreshArgs),
     /// Report contract changes (with evidence) between two git revisions.
-    Changes(ChangesArgs),
+    Changes(Box<ChangesArgs>),
     /// Lease the next batch of tasks with source spans and verified `$ref` index.
     Next(NextArgs),
     /// Verify citations for a DraftFragment JSON payload and store kept elements.
@@ -75,6 +75,8 @@ pub enum Command {
     RegisterRoute(RegisterRouteArgs),
     /// Register a citation-gated fallback CLI command missed by deterministic adapters.
     RegisterCommand(RegisterCommandArgs),
+    /// Validate and verify citations for a file-format contract JSON document.
+    RegisterFile(RegisterFileArgs),
     /// Print route coverage, drop rate, evidence mix, hygiene, completeness, and probe stats.
     Report(ReportArgs),
     /// Evaluate policy thresholds and baselines, or record a baseline.
@@ -246,6 +248,8 @@ pub enum ProfileArg {
     Port,
     /// Strict CLI port conformance gate over `CliContractDoc` documents.
     CliPort,
+    /// Strict file-format port conformance gate over `FileContractDoc` documents.
+    FilePort,
 }
 
 impl ProfileArg {
@@ -255,7 +259,7 @@ impl ProfileArg {
         match self {
             Self::Standard => Some(crate::changes::ChangeProfile::Standard),
             Self::Port => Some(crate::changes::ChangeProfile::Port),
-            Self::CliPort => None,
+            Self::CliPort | Self::FilePort => None,
         }
     }
 }
@@ -274,7 +278,14 @@ pub struct ChangesArgs {
     #[arg(
         long = "from",
         value_name = "REF",
-        required_unless_present_any = ["spec_a", "spec_b", "from_contract", "to_contract"],
+        required_unless_present_any = [
+            "spec_a",
+            "spec_b",
+            "from_contract",
+            "to_contract",
+            "contract_a",
+            "contract_b"
+        ],
         conflicts_with_all = [
             "spec_a",
             "spec_b",
@@ -283,7 +294,9 @@ pub struct ChangesArgs {
             "from_contract",
             "to_contract",
             "from_evidence",
-            "to_evidence"
+            "to_evidence",
+            "contract_a",
+            "contract_b"
         ]
     )]
     pub from: Option<String>,
@@ -397,6 +410,46 @@ pub struct ChangesArgs {
     )]
     pub to_evidence: Option<PathBuf>,
 
+    /// File-port profile: older `FileContractDoc` JSON path.
+    #[arg(
+        long = "contract-a",
+        value_name = "PATH",
+        conflicts_with_all = [
+            "from",
+            "to",
+            "spec",
+            "spec_a",
+            "spec_b",
+            "evidence_a",
+            "evidence_b",
+            "from_contract",
+            "to_contract",
+            "from_evidence",
+            "to_evidence"
+        ]
+    )]
+    pub contract_a: Option<PathBuf>,
+
+    /// File-port profile: newer `FileContractDoc` JSON path.
+    #[arg(
+        long = "contract-b",
+        value_name = "PATH",
+        conflicts_with_all = [
+            "from",
+            "to",
+            "spec",
+            "spec_a",
+            "spec_b",
+            "evidence_a",
+            "evidence_b",
+            "from_contract",
+            "to_contract",
+            "from_evidence",
+            "to_evidence"
+        ]
+    )]
+    pub contract_b: Option<PathBuf>,
+
     /// Path or name of the `vimanam` CLI binary for the structural diff
     /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
     /// Nasca's own diff when the binary or its `diff` subcommand is missing.
@@ -439,9 +492,10 @@ pub struct ChangesArgs {
     #[arg(long = "briefs", value_name = "DIR")]
     pub briefs: Option<PathBuf>,
 
-    /// Port profile, plain-files mode: the port's source checkout. Verifies
-    /// the port's citations there; without it citations are not checked.
-    #[arg(long = "port-source", value_name = "DIR", requires = "spec_b")]
+    /// Port profile (plain-files mode) or file-port profile: the port's source
+    /// checkout. Verifies the port's citations there; without it citations are
+    /// not checked.
+    #[arg(long = "port-source", value_name = "DIR")]
     pub port_source: Option<PathBuf>,
 
     /// Write port-gate records as SARIF 2.1.0 to PATH (`-` = stdout, which
@@ -549,6 +603,86 @@ pub enum PortCommand {
     CompareCli(PortCompareCliArgs),
     /// Differentially probe a TOML SSE plan against original and ported servers.
     CompareSse(PortCompareSseArgs),
+    /// Verify emitted files in a directory against a `FileContractDoc` contract.
+    VerifyFiles(PortVerifyFilesArgs),
+    /// Differentially compare emitted file artifacts across dirs or a TOML probe plan.
+    CompareFiles(PortCompareFilesArgs),
+}
+
+/// Arguments for `nasca register-file`.
+#[derive(Debug, Args)]
+pub struct RegisterFileArgs {
+    /// Path to a concrete `FileContractDoc` JSON document.
+    #[arg(long = "contract", value_name = "PATH", required = true)]
+    pub contract: PathBuf,
+
+    /// Optional destination path to write the verified contract JSON atomically.
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// Arguments for `nasca port verify-files`.
+#[derive(Debug, Args)]
+pub struct PortVerifyFilesArgs {
+    /// Path to a concrete `FileContractDoc` JSON document.
+    #[arg(long = "contract", value_name = "PATH", required = true)]
+    pub contract: PathBuf,
+
+    /// Directory containing emitted file artifacts to verify.
+    #[arg(long = "dir", value_name = "DIR", required = true)]
+    pub dir: PathBuf,
+
+    /// Optional base directory for resolving declared `golden_path` fixtures.
+    #[arg(long = "golden-root", value_name = "DIR")]
+    pub golden_root: Option<PathBuf>,
+
+    /// Optional repository checkout to verify artifact `citations` against.
+    #[arg(long = "port-source", value_name = "REPO")]
+    pub port_source: Option<PathBuf>,
+}
+
+/// Arguments for `nasca port compare-files`.
+#[derive(Debug, Args)]
+pub struct PortCompareFilesArgs {
+    /// Path to a concrete `FileContractDoc` JSON document.
+    #[arg(long = "contract", value_name = "PATH", required = true)]
+    pub contract: PathBuf,
+
+    /// Original output directory (requires `--ported`; conflicts with `--plan`).
+    #[arg(
+        long = "original",
+        alias = "orig",
+        value_name = "DIR",
+        requires = "ported",
+        conflicts_with = "plan"
+    )]
+    pub original: Option<PathBuf>,
+
+    /// Ported output directory (requires `--original`; conflicts with `--plan`).
+    #[arg(
+        long = "ported",
+        alias = "port",
+        value_name = "DIR",
+        requires = "original",
+        conflicts_with = "plan"
+    )]
+    pub ported: Option<PathBuf>,
+
+    /// TOML file probe plan executing original/ported argv directly into temp dirs.
+    #[arg(
+        long = "plan",
+        value_name = "PATH",
+        conflicts_with_all = ["original", "ported"]
+    )]
+    pub plan: Option<PathBuf>,
+
+    /// Allow extra files present only on the ported side.
+    #[arg(long = "allow-added")]
+    pub allow_added: bool,
+
+    /// Allow files present on the original side but missing on the ported side.
+    #[arg(long = "allow-missing")]
+    pub allow_missing: bool,
 }
 
 /// Arguments for `nasca port check-plan`.
@@ -647,6 +781,8 @@ pub enum PortBriefProfileArg {
     Http,
     /// Per-command CLI port briefs from a `cli-contract.json` document.
     Cli,
+    /// Per-artifact file-format port briefs from a `FileContractDoc` document.
+    File,
 }
 
 /// Arguments for `nasca port brief`.
