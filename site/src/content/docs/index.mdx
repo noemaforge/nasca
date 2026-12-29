@@ -1,10 +1,10 @@
 ---
-title: "OpenAPI you can trace back to the code"
-description: "Generate evidence-backed OpenAPI 3.1 contracts from source code. Deterministic citation verification, live probing, and Lean 4 models. CLI + MCP."
+title: "Code-verified API contracts and source citations"
+description: "Verify source citations against git commits, extract evidence-backed OpenAPI 3.1 contracts, gate cross-language ports, probe live APIs, and serve signed contracts over MCP. Lean 4 models. CLI + MCP."
 template: splash
 editUrl: https://github.com/noemaforge/nasca/edit/main/site/src/content/docs/index.mdx
 hero:
-  title: "OpenAPI you can trace back to the code."
+  title: "Code-verified API contracts and source citations."
   tagline: "Nasca draws the lines on the ground; Vimanam flies over them."
   actions:
     - text: "Quickstart"
@@ -41,10 +41,11 @@ import SourceToContractDemo from '../../components/SourceToContractDemo.astro';
 
 <SourceToContractDemo />
 
-Give your coding agent a repository. Nasca turns its understanding into an
-OpenAPI 3.1 contract, verifies source citations, and records what has been
-confirmed at runtime. No model calls inside Nasca. No API key required by the
-binary.
+Give your coding agent a repository. Nasca verifies source citations with a
+deterministic Rust core backed by 23 Lean 4 models — for OpenAPI 3.1
+extraction, standalone git citation checks, cross-language port gates, live
+probing, and signed MCP tool serving. No model calls inside Nasca. No API key
+required by the binary.
 
 ## Start here
 

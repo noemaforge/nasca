@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Top-level array request bodies: `RequestBodyDraft` now accepts `items` (instead
+  of `schema_ref` or `properties`), mirroring list responses from #209 across
+  citation anchoring, pruning, OpenAPI emission, standalone strict verification,
+  completeness, explorer references, semantic checks, probe-plan example
+  generation, and the port gate.
+
+- `register-route` and standalone `verify` now accept Gleam segment-list
+  pattern arms (`Get, ["nodes"] -> ...`, `http.Get, ["nodes", id] -> ...`,
+  `["nodes"], Post -> ...`), Next.js App Router file-path + top-level export
+  handlers (`app/.../route.ts`), and Django inline wrappers plus repo-confined
+  `urls.py` -> `views.py` resolution (decorated function views and CBV
+  `.as_view()` classes). Modeled and proved in `formal/NascaProofs/RouteAnchor.lean`
+  (764 audited theorems total).
+
 - Built-in `blood` framework adapter for `nasca discover` (#212). Discovers HTTP
   routes from `http.RouterBuilder` (`add` / `add_with_plan`, including `Route.of`
   dispatch resolution and handler `schema_seeds`) and `@derive(http.Api)`

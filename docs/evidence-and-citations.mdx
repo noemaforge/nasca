@@ -640,14 +640,18 @@ like a lookup in a client's response.
 For schema elements, the identifier is derived from the canonical pointer:
 the schema name for the declaration, each property name, and for array item
 schemas the nearest property/schema/header/response/parameter/security-scheme
-token while walking back over trailing `/items` markers. For a route
-request-body `$ref`, the identifier is the referenced schema name at the
-extraction site. For a route `schema_ref` response, the reference is carried
-on the status element, whose citation is anchored as a status code. The `items`
-of a list response are anchored by the name of their shared schema; inline ones
-by the status of the response, and their fields individually. For a status such as
-`default` or `2XX`, inline `items` need only a citation that matches the source.
-Inline request-body fields are anchored individually.
+token while walking back over trailing `/items` markers. For a route request-body `$ref`, the identifier is the referenced schema name
+at the extraction site. A request body that is a JSON array uses `items`
+instead of `schema_ref`/`properties`: `$ref` entries are anchored by the name
+of their shared schema, while inline entries are verified for rules 1-4 only
+(and any inline object properties beneath them are anchored individually).
+Constraints cannot be placed directly on unnamed list entries. For a route
+`schema_ref` response, the reference is carried on the status element, whose
+citation is anchored as a status code. The `items` of a list response are
+anchored by the name of their shared schema; inline ones by the status of the
+response, and their fields individually. For a status such as `default` or
+`2XX`, inline `items` need only a citation that matches the source. Inline
+request-body fields are anchored individually.
 
 #### `StatusCode`
 
