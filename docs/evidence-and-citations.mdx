@@ -623,7 +623,7 @@ header:
 
 | Language | Calls |
 | --- | --- |
-| Go | `w.Header().Set(...)`, `w.Header().Add(...)`, Gin's `c.Header(...)` |
+| Go | `w.Header().Set(...)`, `w.Header().Add(...)`, Gin's `c.Header(...)`, `http.SetCookie(w, ...)` (`Set-Cookie`, #232), `http.Redirect(w, r, ...)` (`Location`, #233), `http.ServeContent` / `http.ServeFile` (`Accept-Ranges`, `Content-Range`, #231) |
 | JavaScript, TypeScript | `res.set`, `res.header`, `res.append`, `res.setHeader`, `res.headers.set` and `.append`, the same on `response`; `reply.header`, `c.header`, `ctx.set` |
 | Python | `response.headers.append(...)`, `response.set_header(...)` |
 | Rust | Actix's `.insert_header((...))` and `.append_header((...))` |
@@ -667,6 +667,12 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
 - **Non-`200` (`201`, `204`, `400`, `401`, `404`, `422`, and so on):** must
   match the numeric literal or an adapter-declared status symbol for that
   exact code. Implicit-OK markers are never accepted for non-200 codes.
+- **Go stdlib implicit statuses and request headers (#231, #233):**
+  `http.ServeContent` and `http.ServeFile` anchor `200`, `206`, `304`, and
+  `416`, request headers `Range` and `If-None-Match` (parameter anchoring
+  only, never `ApiKey` security), and response headers `Accept-Ranges` and
+  `Content-Range`. `http.Redirect` anchors the `Location` response header.
+  Implemented in `src/io/citation_reader/go_stdlib.rs`.
 - **Blood** (see [Adapters](./adapters.mdx)). A call that makes a response with one status, by its
   full name, is evidence of that status: `http.ResponseHead.ok()`,
   `http.ResponseHead.sse()`, `http.Response.ok(...)` and `http.With.ok(...)` of
@@ -695,8 +701,13 @@ names (`get_current_user`, `OAuth2PasswordBearer`, ...), and Go accepts
 and `JWTMiddleware`. Ordinary log or error strings mentioning these words
 never anchor.
 
-For an `api_key` scheme, a call that reads the key's header from the request is
-evidence too. The header is the draft's `header_name`, or its `name` without one.
+For an `api_key` scheme (`in: header` or `in: cookie`, #232), a call that
+reads the key's header or cookie from the request is evidence too. For header
+keys, the name is the draft's `header_name`, or its `name` without one; for
+cookie keys (`in: cookie`), it is `cookie_name`, or `name` without one (matched
+case-sensitively per RFC 6265, e.g. Go `r.Cookie(...)`, Blood
+`http.cookie_str(...)` / `@http.cookies(...)`). Dual-auth routes can declare OR
+`security_alternatives` (each alternative indexed at `/security/<i>`).
 In a guard called `hasPasscode`, cite the line
 `return r.Header.Get("X-Passcode") == key`. The calls are the header lookups of
 [parameters](#field-parameter-header-and-ref-identifiers). In Blood, a call that is
@@ -706,7 +717,7 @@ a usual name: `req`, `request`, `wire`, `head`, `rx`, `raw`, or `r` for the
 `http.At<R>` of a mounted handler. A read from another service's response, such as
 `resp.Header.Get(...)`, does not count. Neither does a read from a request that
 the code sent (`resp.request.headers[...]`), an assignment to the header or its
-deletion. When a header lookup or `api_key` check passes a constant or
+deletion. When a header or cookie lookup or `api_key` check passes a constant or
 config-default identifier (such as `g.passcodeHeader` or
 `DEFAULT_PASSCODE_HEADER`), Nasca resolves unambiguous string-constant bindings
 across the cited span, file, non-test siblings, and referenced same-repo
@@ -716,6 +727,28 @@ Nasca does not see whether `headers` or `parts` was taken from a response.
 
 This shows that the code reads the header, not that the route refuses a request
 without it. Check the guard when you review the contract.
+
+#### Multi-profile anchors (v0.11.0)
+
+Beyond HTTP OpenAPI citations, Nasca verifies citation anchors across four
+additional contract profiles:
+
+- **CLI (`src/io/citation_reader/cli_anchors.rs`, #218):** command paths,
+  long/short flags, positionals, env vars, config keys, and exit codes across
+  Rust `clap`, Go `flag`/`cobra`, JS/TS `commander`/`yargs`, Python
+  `argparse`/`click`/`typer`, Zig, and Blood.
+- **SSE (`src/io/citation_reader/sse_anchors.rs`, #222):** event names,
+  `: ping` / comment heartbeats, `Last-Event-ID` reconnect handling, `reset`,
+  and terminal frames across Go, Rust, JS/TS, Python, and Blood.
+- **SQLite / SQL (`src/io/citation_reader/sqlite_anchors.rs`, #221):** tables,
+  columns, foreign keys, indexes, migration ledger names
+  (`<ns>_schema_migrations`), and required `PRAGMA` directives (`WAL`,
+  `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout`) with comment/string
+  stripping, PRAGMA value verification, and a strict code-language allowlist.
+- **File formats (`src/io/citation_reader/file_anchors.rs`, #223):** Go
+  backtick struct tags, Rust `#[serde(...)]` / struct fields, Blood struct
+  fields, caption markers (`WEBVTT`, `-->`), and golden fixture paths with
+  post-symlink resolution and prose/comment anti-spoofing.
 
 #### Allowed values, bounds and patterns
 

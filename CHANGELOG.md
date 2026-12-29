@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- **CLI + config contract profile (#217, #218, #219):** Lean 4 models
+  (`CliContract`, `CliFingerprint`, `CliPortGate`), Rust core mirror, CLI
+  citation anchoring (`src/io/citation_reader/cli_anchors.rs`), `rust-clap` and
+  `go-cli` adapters, `nasca discover --profile cli`, `nasca register-command`,
+  deterministic per-command `nasca port brief --profile cli`,
+  `nasca changes --profile cli-port`, and differential `nasca port compare-cli`.
+
+- **SSE / streaming event contract extension (#222):** Lean 4 model
+  (`SseContract`), `ResponseDraft.sse` emitting OpenAPI `x-nasca-sse` on
+  `text/event-stream` responses, Go/Rust/JS/Python/Blood SSE anchors
+  (`src/io/citation_reader/sse_anchors.rs`), `PortGate` diffing, and fenced
+  two-phase `Last-Event-ID` live differential prober `nasca port compare-sse`.
+
+- **SQLite / SQL schema and migration contract profile (#221):** Lean 4 model
+  (`SqliteContract`), pure SQLite DDL & migration parser (`STRICT`,
+  `WITHOUT ROWID`, inline/table-level foreign keys, partial indexes,
+  `ALTER TABLE ADD COLUMN`, `PRAGMA`), anti-spoofed SQL/PRAGMA citation anchors
+  with strict code-language allowlist and PRAGMA value verification, read-only
+  `rusqlite` cross-runtime prober (`PRAGMA integrity_check`,
+  `foreign_key_check`, forward/reverse row equality), `nasca register-sqlite`,
+  `nasca port compare-sqlite`, `nasca port brief --profile sqlite`, and
+  `nasca changes --profile sqlite-port` (`--ledger-mode exact|prefix`).
+
+- **Golden / structured file-format contract verification (#223):** Lean 4 model
+  (`FileContract`), pure normalizers and differs for JSON, YAML, TOML (with
+  RFC 6901 `~1`/`~0` pointer redaction), UTF-8/BOM/CRLF-aware `.srt`/`.vtt`
+  captions, `WireText` regex redactions, and `RawBytes` SHA-256 comparison,
+  lightweight JSON Schema subset validator, anti-spoofed citation anchors,
+  symlink-confined `nasca register-file`, `nasca port verify-files`,
+  `nasca port compare-files` (directory and direct-argv plan modes),
+  `nasca port brief --profile file`, and `nasca changes --profile file-port`.
+
+- **Cookie parameters, `in: cookie` security, `Set-Cookie`, and dual-auth
+  (#232):** Go and Blood cookie readers with cross-file constant bindings,
+  Go `http.SetCookie`, `ApiKeyLocation::Cookie` (`cookie_name`), dual-auth OR
+  `security_alternatives` (indexed at `/security/<i>`), and
+  `SecuritySchemeFingerprint`.
+
+- **Go stdlib range and redirect anchors (#231, #233):**
+  `http.ServeContent` and `http.ServeFile` anchor `200`/`206`/`304`/`416`,
+  `Range`/`If-None-Match` request headers, and `Accept-Ranges`/`Content-Range`
+  response headers; `http.Redirect` anchors `Location`.
+
+- **Tracked local git hooks (#240):** `.githooks/pre-commit`,
+  `.githooks/pre-push`, and `scripts/install-hooks.sh` (using `scratch/tmp` as
+  `TMPDIR`).
+
+### Changed
+
+- Generalized `src/adapters/python_ha.rs` into generic `aiohttp` submodules
+  under `src/adapters/aiohttp/` (#216).
+- Slimmed PR/push CI to a single `Lightweight CI` job (model drift, release-gate
+  tests, hook syntax, conditional release-config check) and moved all five full
+  verification jobs (`verify-rust`, `verify-package`, `verify-action`,
+  `verify-msrv`, `verify-formal`) into `.github/workflows/release.yml` on `v*`
+  tag pushes (#240).
+- Expanded Blood and multi-profile documentation across `docs/adapters.mdx`,
+  `docs/framework-support.mdx`, `docs/evidence-and-citations.mdx`,
+  `docs/porting.mdx`, `docs/nasca-hearts-lean.mdx`, and `README.md` (#238).
+- Lean formal totals increased from 23 models / 764 theorems / 136 oracle
+  functions (80,837 cases) to **29 models / 920 audited public theorems / 29
+  oracle files / 169 functions (81,265 cases)** using standard axioms only.
+
+### Fixed
+
+- Blood `@derive(http.Api)` typed handler signatures and `@http.<verb>`
+  annotations anchor implicit `200` with anti-spoofing checks across the cited
+  span, implicit-unit rejection, and fail-closed ambiguous-service handling
+  (#236).
+- Blood inline `fails`/`needs` return-type slicing tracks generic/tuple depth
+  so multi-argument generic and tuple return types (`Map<str, PieceView>`,
+  `Result<PieceView, ApiError>`, `(PieceView, u64)`) preserve schema seeds
+  (#237).
+
 ## [0.10.0] - 2026-12-29
 
 ### Added

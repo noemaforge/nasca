@@ -1,0 +1,112 @@
+---
+title: "Nasca 0.11.0"
+description: "Multi-profile port contracts for CLI, SSE, SQLite, and golden/structured file formats; Blood implicit 200 and inline effects fixes plus expanded Blood docs; cookie auth and Go stdlib anchors; 920 audited Lean theorems."
+sidebar:
+  label: "0.11.0"
+  order: 0
+---
+
+import { Badge } from '@astrojs/starlight/components';
+
+Nasca 0.11.0 expands Nasca from an HTTP OpenAPI verifier into a multi-profile
+cross-language porting suite covering **CLI + config**, **SSE streams**,
+**SQLite schemas & migrations**, and **golden/structured file formats** — all
+without adding new Cargo dependencies. It also lands Blood `@derive(http.Api)`
+implicit `200` and inline-effect seed fixes, expands Blood documentation across
+the site, adds cookie auth / dual-auth OR security and Go stdlib anchors, and
+brings the Lean 4 audit to **29 models / 920 audited theorems** (169 oracle
+functions, 81,265 cases). As before, the binary makes no model calls.
+
+For the full list, see the [0.11.0 changelog entry](https://github.com/noemaforge/nasca/blob/main/CHANGELOG.md#0110---2026-12-30).
+
+Install or upgrade with `brew install noemaforge/tap/nasca` /
+`brew upgrade nasca`, or `cargo install nasca --locked`. See
+[Installation](../installation.mdx) for other options.
+
+## Before you upgrade
+
+<Badge text="Changed" variant="caution" />
+
+- **Workflows that pin the Action** (`noemaforge/nasca@v0.10.0`) need the new
+  tag.
+- **Contributors** should run `./scripts/install-hooks.sh` once after pulling:
+  PR/push CI now runs `Lightweight CI` only, and full Rust + Lean verification
+  runs locally on push and in `.github/workflows/release.yml` on `v*` tags.
+
+The workspace format and the format of `evidence.json` remain compatible.
+
+## Multi-profile contract verification
+
+<Badge text="Added" variant="success" />
+
+- **CLI + config contracts (#217, #218, #219):** Lean models
+  (`CliContract`, `CliFingerprint`, `CliPortGate`), `rust-clap` and `go-cli`
+  adapters, `nasca discover --profile cli`, `nasca register-command`,
+  `nasca port brief --profile cli`, `nasca changes --profile cli-port`, and
+  differential `nasca port compare-cli`.
+- **SSE / streaming contracts (#222):** `SseContract.lean`, `ResponseDraft.sse`
+  emitting `x-nasca-sse` on `text/event-stream`, Go/Rust/JS/Python/Blood SSE
+  anchors, `PortGate` diffing, and fenced two-phase `Last-Event-ID` probing via
+  `nasca port compare-sse`.
+- **SQLite / SQL contracts (#221):** `SqliteContract.lean`, pure SQLite DDL
+  parser (`STRICT`, `WITHOUT ROWID`, FKs, partial indexes,
+  `ALTER TABLE ADD COLUMN`, `PRAGMA`), anti-spoofed SQL/PRAGMA anchors with
+  value verification, read-only `rusqlite` cross-runtime prober,
+  `nasca register-sqlite`, `nasca port compare-sqlite`,
+  `nasca port brief --profile sqlite`, and
+  `nasca changes --profile sqlite-port`.
+- **Golden / structured file-format contracts (#223):** `FileContract.lean`,
+  normalizers and differs for JSON/YAML/TOML (RFC 6901 pointer redaction),
+  UTF-8/BOM/CRLF-aware `.srt`/`.vtt` captions, `WireText` regex redaction, and
+  `RawBytes` SHA-256 comparison, lightweight JSON Schema subset validator,
+  anti-spoofed citation anchors, `nasca register-file`,
+  `nasca port verify-files`, `nasca port compare-files`,
+  `nasca port brief --profile file`, and `nasca changes --profile file-port`.
+
+See [Porting with briefs](../porting.mdx) for the end-to-end multi-profile
+workflow.
+
+## Blood fixes and documentation
+
+<Badge text="Fixed" variant="note" /> <Badge text="Changed" variant="caution" />
+
+- **Typed `@derive(http.Api)` implicit `200` (#236):** handler signatures and
+  `@http.<verb>` annotations anchor `200` with span-wide anti-spoofing,
+  implicit-unit rejection, and fail-closed ambiguous-service handling.
+- **Inline `fails`/`needs` seed slicing (#237):** depth-aware return-type
+  slicing preserves multi-argument generic and tuple return types
+  (`Map<str, PieceView>`, `Result<PieceView, ApiError>`, `(PieceView, u64)`).
+- **Blood docs (#238 + v0.11.0 prep):** added the full `blood` column and row
+  notes to [Framework support matrix](../framework-support.mdx), expanded
+  [`## blood adapter`](../adapters.mdx#blood-adapter) and
+  [Evidence and citations](../evidence-and-citations.mdx), and added a Go →
+  Blood multi-profile porting example in [Porting](../porting.mdx).
+
+## Cookie auth, dual-auth, and Go stdlib anchors
+
+<Badge text="Added" variant="success" />
+
+- **Cookies and dual-auth OR security (#232):** Go and Blood cookie readers
+  with cross-file constant bindings, Go `http.SetCookie`, `in: cookie`
+  `api_key` schemes (`cookie_name`), and OR `security_alternatives`.
+- **Go stdlib anchors (#231, #233):** `http.ServeContent` / `http.ServeFile`
+  (`200`, `206`, `304`, `416`, `Range`, `If-None-Match`, `Accept-Ranges`,
+  `Content-Range`) and `http.Redirect` (`Location`).
+
+## Adapter cleanup & faster CI
+
+<Badge text="Changed" variant="caution" />
+
+- Generalized `src/adapters/python_ha.rs` into generic `aiohttp` submodules
+  under `src/adapters/aiohttp/` (#216).
+- Slimmed PR/push CI to a single `Lightweight CI` job (6s–14s) and moved full
+  Rust, MSRV, package, Action, and Lean verification to `release.yml` on `v*`
+  tag pushes, paired with tracked `.githooks/pre-commit` and
+  `.githooks/pre-push` hooks (#240).
+
+## Known limits
+
+- `@http.mount` prefixes and `@derive(std.Json)` enums are not yet discovered
+  by the `blood` adapter.
+- MCP/JSON-RPC 2.0 contracts (#220) and optional `vimanam` crate integration
+  (#225) remain open for future releases.

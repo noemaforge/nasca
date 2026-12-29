@@ -266,7 +266,7 @@ Set `port-gate: true` on the existing Action. It runs `changes --profile port`
 and overrides `command`:
 
 ```yaml
-- uses: noemaforge/nasca@v0.10.0
+- uses: noemaforge/nasca@v0.11.0
   id: port
   with:
     port-gate: true
@@ -323,7 +323,40 @@ out-of-scope records are notes, and unrelaxed failures are errors. See
 for a complete upload workflow.
 
 
-## 7. Let an agent use the port
+## 7. Multi-profile ports and porting to Blood (v0.11.0)
+
+Beyond HTTP OpenAPI specs, Nasca v0.11.0 applies the same citation-backed
+brief + conformance gate + differential probe loop to four additional surfaces
+commonly needed when porting services such as Go → Blood or Go → Rust:
+
+| Surface | Register / discover | Brief | Gate | Differential probe |
+| --- | --- | --- | --- | --- |
+| **HTTP + SSE** | `nasca discover` (including `blood`), `register-route` | `nasca port brief` | `nasca changes --profile port` | `nasca probe`, `nasca port compare-sse` |
+| **CLI + config** | `nasca discover --profile cli`, `nasca register-command` | `nasca port brief --profile cli` | `nasca changes --profile cli-port` | `nasca port compare-cli` |
+| **SQLite / SQL** | `nasca register-sqlite` | `nasca port brief --profile sqlite` | `nasca changes --profile sqlite-port` | `nasca port compare-sqlite` |
+| **File formats** | `nasca register-file` | `nasca port brief --profile file` | `nasca changes --profile file-port` | `nasca port verify-files`, `nasca port compare-files` |
+
+For **Blood targets**, start with `nasca discover` in the Blood repo (which
+auto-detects `http.RouterBuilder`, `@derive(http.Api)`, and `@derive(std.Json)`
+structs via the built-in `blood` adapter; see
+[Blood adapter](./adapters.mdx#blood-adapter)). Typed `@derive(http.Api)`
+handler signatures and `@http.<verb>` annotations anchor implicit `200`, inline
+`fails`/`needs` clauses preserve multi-argument generic and tuple return types
+as schema seeds, and cookie auth / `in: cookie` `api_key` / cross-file const
+bindings / dual-auth OR `security_alternatives` work end to end against Go
+originals.
+
+```bash
+# Example: gate a Go -> Blood port across HTTP, SQLite, and golden files
+nasca changes --profile port --spec-a go/openapi.yaml --spec-b blood/openapi.yaml --port-source blood/
+nasca port compare-sse --plan sse.probe.toml --original http://127.0.0.1:8080 --ported http://127.0.0.1:8081
+nasca changes --profile sqlite-port --contract-a go/sqlite.json --contract-b blood/sqlite.json --port-source blood/ --ledger-mode prefix
+nasca port compare-sqlite --plan sqlite.probe.toml
+nasca port verify-files --contract files.json --dir blood/out --port-source blood/
+nasca port compare-files --contract files.json --original go/out --ported blood/out
+```
+
+## 8. Let an agent use the port
 
 An agent that needs the API can call it by its contract instead of writing HTTP code by
 hand. By default it can only send `GET`, and only to this machine. See

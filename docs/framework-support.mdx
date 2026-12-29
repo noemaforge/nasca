@@ -3,10 +3,12 @@ title: "Framework support matrix"
 description: "What each Nasca adapter discovers, normalizes and excludes - every cell linked to the test that proves it or to a documented limit or open issue."
 ---
 
-Nasca ships five built-in discovery adapters - `rust-axum`, `python-ha`,
-`express`, `fastapi` and `go` (Go `net/http` and `chi`) - plus the
-citation-gated `register-route` fallback for every other framework. This page is the at-a-glance matrix. Every cell is either ✅ backed
-by a test in this repository, or ⚠️/❌ with a documented limit or open issue.
+Nasca ships six built-in discovery adapters — `rust-axum`, `python-ha`
+(delegating to the generic `aiohttp` modules under `src/adapters/aiohttp/`),
+`express`, `fastapi`, `go` (Go `net/http` and `chi`), and `blood` — plus the
+citation-gated `register-route` fallback for every other framework. This page is
+the at-a-glance matrix. Every cell is either ✅ backed by a test in this
+repository, or ⚠️/❌ with a documented limit or open issue.
 
 - ✅ - a test exercises it (or a recorded benchmark run exists); the link points at that test or benchmark on `main`.
 - ⚠️ - supported with a limit, or only partly covered; the link points at the
@@ -20,40 +22,44 @@ not prove see [Trust model and guarantees](./trust-model.mdx).
 
 ## Support matrix
 
-| Capability | Rust `axum` | Home Assistant (`aiohttp`) | Express | FastAPI | Go (`net/http`, `chi`) |
-| --- | --- | --- | --- | --- | --- |
-| Route discovery | ✅ [router scanner](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs#L6169) | ✅ [view discovery](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L3954) | ✅ [routes and handlers](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs#L6100) | ✅ [decorators, routers and prefixes](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L4562) | ✅ [ServeMux and chi registrations](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L3938), [receiver validation](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4098) |
-| Schema discovery | ✅ [`serde` structs](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs#L6746) and [enums](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs#L7012) | ✅ [`TypedDict`, dataclass, `vol.Schema`](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L5187) | ✅ [TypeScript interfaces](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs#L6301) | ✅ [Pydantic/SQLModel models and `Enum` classes](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L4865) | ✅ [JSON-tagged Go structs](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4395) |
-| Nested / cross-file mounts | ⚠️ [`.merge` scanned, no cross-file expansion](./trust-model.mdx#unresolved-mounts); [`.nest` prefix not applied](./adapters.mdx#route-and-transport-discovery) | ⚠️ [cross-file base classes resolve](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L4659); [split path/handler excluded](./trust-model.mdx#unresolved-mounts) | ✅ [nested cross-file mounts](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs#L6991); [unresolved mounts fail closed](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs#L6255) | ✅ [nested cross-file `include_router`](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L4640); [unresolved prefixes fail closed](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L4766) | ✅ [chi `Route`/`Group`/`Mount` across files](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4001); [unresolved mounts fail closed](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4060) |
-| Path template normalization (#99) | ✅ [axum forms](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L167); [wildcards reported](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L193) | ✅ [aiohttp regex](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L274) | ✅ [Express forms](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L221) | ✅ [FastAPI `{id}` / `{path:path}` / `{value:\d+}` forms](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L5238); wildcards reported | ✅ [`{id}` normalized; `{path...}` and `{$}` reported](https://github.com/noemaforge/nasca/blob/main/src/core/path_template.rs#L796) |
-| Source type checks (#89) | ✅ [Rust type mapping](https://github.com/noemaforge/nasca/blob/main/tests/issue89.rs#L459) | ✅ [Python annotations](https://github.com/noemaforge/nasca/blob/main/tests/issue89.rs#L523) | ✅ [Express interface types](https://github.com/noemaforge/nasca/blob/main/tests/issue101.rs#L930) | ✅ [Pydantic property metadata](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L4865) | ✅ [Go struct property metadata](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4395) |
-| Test-code exclusion (#86) | ✅ [axum](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs#L7780) | ✅ [Home Assistant](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L5807) | ✅ [Express](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs#L6450) | ✅ [FastAPI](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L5352) | ✅ [Go `_test.go` and `testdata/`](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs#L4466) |
-| Live probing | ✅ [end-to-end probe](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L4228) (framework-independent) | ✅ [end-to-end probe](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L4228) (framework-independent) | ✅ [end-to-end probe](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L4228) (framework-independent; not run in the Express benchmark) | ✅ [end-to-end probe](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L4228) (framework-independent; not run in the FastAPI benchmark) | ✅ [end-to-end probe](https://github.com/noemaforge/nasca/blob/main/src/io/probe_runner.rs#L4228) (framework-independent; not run in the Go benchmark) |
-| Published benchmark | ✅ [Kindread](./benchmarks/kindread.mdx) | ✅ [Home Assistant](./benchmarks/home-assistant.mdx) | ✅ [Express](./benchmarks/express.mdx) | ✅ [FastAPI](./benchmarks/fastapi.mdx) | ✅ [Go](./benchmarks/go.mdx) |
+| Capability | Rust `axum` | Home Assistant (`aiohttp`) | Express | FastAPI | Go (`net/http`, `chi`) | Blood (`blood`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Route discovery | ✅ [router scanner](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs) | ✅ [view and `aiohttp` discovery](https://github.com/noemaforge/nasca/tree/main/src/adapters/aiohttp) | ✅ [routes and handlers](https://github.com/noemaforge/nasca/blob/main/src/adapters/express.rs) | ✅ [decorators, routers and prefixes](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs) | ✅ [ServeMux and chi registrations](https://github.com/noemaforge/nasca/blob/main/src/adapters/go.rs) | ✅ [`http.RouterBuilder` and `@derive(http.Api)`](https://github.com/noemaforge/nasca/blob/main/src/adapters/blood/routes.rs) |
+| Schema discovery | ✅ `serde` structs and enums | ✅ `TypedDict`, dataclass, `vol.Schema` | ✅ TypeScript interfaces | ✅ Pydantic/SQLModel models and `Enum` classes | ✅ JSON-tagged Go structs | ✅ [`@derive(std.Json)` structs](https://github.com/noemaforge/nasca/blob/main/src/adapters/blood/schemas.rs) (`@std.Json` field attrs; enums not yet discovered) |
+| Nested / cross-file mounts | ⚠️ [`.merge` scanned, no cross-file expansion](./trust-model.mdx#unresolved-mounts); [`.nest` prefix not applied](./adapters.mdx#route-and-transport-discovery) | ⚠️ cross-file base classes resolve; [split path/handler excluded](./trust-model.mdx#unresolved-mounts) | ✅ nested cross-file mounts; unresolved mounts fail closed | ✅ nested cross-file `include_router`; unresolved prefixes fail closed | ✅ chi `Route`/`Group`/`Mount` across files; unresolved mounts fail closed | ⚠️ [`layer` and `const` path folding resolve across files](https://github.com/noemaforge/nasca/blob/main/src/adapters/blood/handlers.rs); [`@http.mount` prefixes not expanded](./adapters.mdx#blood-adapter) |
+| Path template normalization (#99) | ✅ [axum forms](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L167); [wildcards reported](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L193) | ✅ [aiohttp regex](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L274) | ✅ [Express forms](https://github.com/noemaforge/nasca/blob/main/tests/issue99.rs#L221) | ✅ FastAPI `{id}` / `{path:path}` / `{value:\d+}` forms; wildcards reported | ✅ `{id}` normalized; `{path...}` and `{$}` reported | ✅ `{id}` normalized and constraints recorded; wildcards excluded |
+| Source type checks (#89) | ✅ [Rust type mapping](https://github.com/noemaforge/nasca/blob/main/tests/issue89.rs#L459) | ✅ [Python annotations](https://github.com/noemaforge/nasca/blob/main/tests/issue89.rs#L523) | ✅ Express interface types | ✅ Pydantic property metadata | ✅ Go struct property metadata | ✅ [Blood type mapping and depth-aware `fails`/`needs` return seeds (#237)](https://github.com/noemaforge/nasca/blob/main/src/adapters/blood/tests.rs) |
+| Test-code exclusion (#86) | ✅ axum | ✅ Home Assistant / `aiohttp` | ✅ Express | ✅ FastAPI | ✅ Go `_test.go` and `testdata/` | ✅ [`*_tests.blood`, `*_test.blood`, `tests/`, `testdata/`](https://github.com/noemaforge/nasca/blob/main/src/adapters/blood/files.rs) |
+| Implicit `200` / status & header anchors | ✅ `StatusCode::*` and markers | ✅ `aiohttp` status codes | ✅ Express status calls | ✅ FastAPI status params | ✅ Go status codes, [`http.ServeContent`/`ServeFile` (#231), `http.Redirect` (#233), `http.SetCookie` (#232)](https://github.com/noemaforge/nasca/blob/main/src/io/citation_reader/go_stdlib.rs) | ✅ [`pkg/http` constructors, `Header { name, value }`, typed `@derive(http.Api)` implicit `200` (#236)](https://github.com/noemaforge/nasca/blob/main/tests/anchors/blood_api_implicit_ok.rs) |
+| Live probing | ✅ framework-independent HTTP, SSE, CLI, SQLite, and file-format probers | ✅ framework-independent | ✅ framework-independent | ✅ framework-independent | ✅ framework-independent | ✅ framework-independent |
+| Published benchmark | ✅ [Kindread](./benchmarks/kindread.mdx) | ✅ [Home Assistant](./benchmarks/home-assistant.mdx) | ✅ [Express](./benchmarks/express.mdx) | ✅ [FastAPI](./benchmarks/fastapi.mdx) | ✅ [Go](./benchmarks/go.mdx) | ⚠️ none yet ([adapter docs](./adapters.mdx#blood-adapter)) |
 
 ## Row notes
 
 ### Route discovery
 
-All five adapters emit deterministic `AdapterStatic` claims and turn
+All six adapters emit deterministic `AdapterStatic` claims and turn
 unparseable or unanchorable forms into exclusions instead of guessing a route.
 FastAPI decorators (`@app.get`, `@router.post`, ...) are discovered together
 with `APIRouter(prefix=...)` and nested `include_router` mounts; computed paths
-and unresolved prefixes stay exclusions. `nasca register-route` remains
-available for anything an adapter misses, registering one route at a time
-after the citation gate
+and unresolved prefixes stay exclusions. `blood` discovers both
+`http.RouterBuilder` (`add` / `add_with_plan`, including `Route.of` dispatch)
+and `@derive(http.Api)` service annotations (`@http.<verb>`).
+`nasca register-route` remains available for anything an adapter misses,
+registering one route at a time after the citation gate
 ([test](https://github.com/noemaforge/nasca/blob/main/tests/cli.rs#L1126)).
 
 ### Schema discovery
 
-`rust-axum` reads serde structs and enums; `python-ha` reads `TypedDict`,
-`@dataclass` and `vol.Schema`; `express` reads TypeScript `interface` and
-`type` objects; `fastapi` reads Pydantic `BaseModel`/`SQLModel` classes; `go`
-reads struct declarations with `json` tags
-(including inherited fields, `Optional`, defaults, `Field(alias=...)` and
-nested model references) and `Enum` classes. JSDoc `@typedef`, runtime
-validators such as zod, and Pydantic `alias_generator` configuration are not
-interpreted.
+`rust-axum` reads serde structs and enums; `python-ha` / `aiohttp` reads
+`TypedDict`, `@dataclass` and `vol.Schema`; `express` reads TypeScript
+`interface` and `type` objects; `fastapi` reads Pydantic `BaseModel`/`SQLModel`
+classes (including inherited fields, `Optional`, defaults, `Field(alias=...)`
+and nested model references) and `Enum` classes; `go` reads struct
+declarations with `json` tags; and `blood` reads `@derive(std.Json)` structs
+with `@std.Json(rename/name/omit_empty/skip/raw)` field attributes (enums are
+not yet discovered). JSDoc `@typedef`, runtime validators such as zod, and
+Pydantic `alias_generator` configuration are not interpreted.
 
 ### Nested / cross-file mounts
 
@@ -83,6 +89,10 @@ interpreted.
   computed or ambiguous prefixes fail closed as `router_prefix_unresolved`
   exclusions at the known prefix, and an unrouted import is
   `router_unresolved`.
+- **Blood:** `@derive(http.Api)` `layer` implementations and `const` path
+  expressions fold across files and same-namespace packages, and `Route.of`
+  dispatch arms resolve to local handler functions. `@http.mount` prefixes are
+  not currently expanded; routes keep their declared local path.
 
 ### Path template normalization (#99)
 
@@ -132,21 +142,17 @@ localhost lock and reconciliation rules.
 ## Other adapter differences
 
 - **Transport classification:** `rust-axum` classifies `http`, `sse`,
-  `websocket` and `static_fallback`
-  ([test](https://github.com/noemaforge/nasca/blob/main/src/adapters/rust_axum.rs#L6392));
-  `python-ha` classifies websocket versus HTTP but never SSE
-  ([test](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L4123));
-  `express` emits `http` for every route
-  ([docs](./adapters.mdx#lexical-scanner-and-route-discovery)); `fastapi`
-  emits `http` for HTTP decorators and excludes websocket decorators
-  ([docs](./adapters.mdx#fastapi-adapter)); `go` emits `http` for every
-  discovered registration ([docs](./adapters.mdx#go-adapter)).
+  `websocket` and `static_fallback`; `python-ha` / `aiohttp` classifies
+  websocket versus HTTP but never SSE; `express` emits `http` for every route;
+  `fastapi` emits `http` for HTTP decorators and excludes websocket decorators;
+  `go` and `blood` emit `http` for every discovered registration (SSE streams
+  are anchored through `ResponseDraft.sse` / `x-nasca-sse` and probed via
+  `nasca port compare-sse`).
 - **Security hints:** `python-ha` and `fastapi` surface a source-derived
-  `requires_auth` hint
-  ([python-ha test](https://github.com/noemaforge/nasca/blob/main/src/adapters/python_ha.rs#L4030),
-  [FastAPI test](https://github.com/noemaforge/nasca/blob/main/src/adapters/fastapi.rs#L5083)).
-  For `axum`, Express and Go, security requirements are drafted and cited by
-  the agent, not discovered.
+  `requires_auth` hint. For `axum`, Express, Go, and Blood, security
+  requirements are drafted and cited by the agent (including `in: cookie`
+  `api_key` schemes, cross-file constant bindings, and dual-auth OR
+  `security_alternatives`), not discovered.
 
 ## Related pages
 

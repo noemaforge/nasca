@@ -19,7 +19,7 @@ a new adapter. For evidence grades and the citation gate, see
 ```rust
 pub trait FrameworkAdapter: Send + Sync {
     /// Stable adapter identifier (e.g. "rust-axum", "python-ha", "express",
-    /// "fastapi", "go").
+    /// "fastapi", "go", "blood").
     fn id(&self) -> &'static str;
 
     /// Cheap auto-detection on a target repository.
@@ -563,9 +563,11 @@ Markers are matched outside string literals and consulted only for status
 
 ## `python-ha` adapter
 
-`PythonHaAdapter` (`src/adapters/python_ha.rs`) scans Home Assistant
-`HomeAssistantView` and `aiohttp` route declarations in `--include`-scoped
-`.py` files.
+`PythonHaAdapter` (`src/adapters/python_ha.rs`) delegates to the generic
+`aiohttp` adapter modules under `src/adapters/aiohttp/` (#216) to scan Home
+Assistant `HomeAssistantView` and generic `aiohttp` route declarations
+(`web.RouteTableDef`, `router.add_*`, `add_routes`, `web.View` subclasses) in
+`--include`-scoped `.py` files.
 
 ### Detection
 
@@ -1369,10 +1371,23 @@ gate rules:
   return an explicit response wrapper). Plain Blood helpers, `http.Response`,
   `http.With<T>`, `http.ResponseHead`, `()`, and non-200 codes fail closed.
 - **Parameters, headers, cookies, and `api_key`:** Blood request/attribute
-  lookups (`req.header(...)`, `http.query_str(...)`, `@http.headers(...)`,
-  `@http.cookies(...)`, `@http.query_params(...)`, etc.) and constant
-  resolution are documented in
-  [Evidence and Citations](./evidence-and-citations.mdx).
+  lookups (`req.header(...)`, `http.query_str(...)`, `http.cookie_str(...)`,
+  `@http.headers(...)`, `@http.cookies(...)`, `@http.query_params(...)`, etc.),
+  `in: cookie` `api_key` security schemes, cross-file constant/default header
+  and cookie bindings, and dual-auth OR `security_alternatives` (#232) are
+  documented in [Evidence and Citations](./evidence-and-citations.mdx).
+- **Multi-profile anchors (v0.11.0):** Blood source files also participate in
+  the newer non-HTTP / streaming contract profiles:
+  - **SSE (`#222`):** event names, heartbeat comments, and `Last-Event-ID`
+    reconnect semantics anchored via `src/io/citation_reader/sse_anchors.rs`
+    and verified differentially with `nasca port compare-sse`.
+  - **SQLite (`#221`):** table, column, index, migration ledger, and `PRAGMA`
+    source constants anchored via `src/io/citation_reader/sqlite_anchors.rs`
+    with `nasca register-sqlite` and `nasca port compare-sqlite`.
+  - **File formats (`#223`):** Blood struct field declarations anchored for
+    JSON/YAML/TOML/caption/wire contracts via
+    `src/io/citation_reader/file_anchors.rs` with `nasca register-file`,
+    `nasca port verify-files`, and `nasca port compare-files`.
 
 ### What the agent still drafts
 

@@ -50,7 +50,7 @@ option, prebuilt binaries per release, and where to put completion scripts.
 ## Quickstart
 
 ```bash
-nasca --version                 # nasca 0.10.0
+nasca --version                 # nasca 0.11.0
 nasca demo                      # bundled axum fixture, offline, no model calls
 ```
 
@@ -92,16 +92,19 @@ of the recorded demo run.
    views; `register-route` handles 14+ more frameworks (including Spring,
    Rails, Phoenix, Laravel, ASP.NET, Ktor, Zig, Erlang, Flask, Gleam, Next.js
    App Router, and Django). Every structural element carries a canonical JSON
-   Pointer and `file:line` citation in `evidence.json`.
+   Pointer and `file:line` citation in `evidence.json`. (The Python adapter
+   also covers generic `aiohttp` apps under `src/adapters/aiohttp/`.)
 2. **Standalone git citation verification (no OpenAPI or workspace needed).**
    `nasca verify-citations` and `nasca citations --claims --changed A..B` check
    arbitrary JSON snippet or symbol claims against git commits with cross-file
    rename relocation and changed-line impact reporting.
-3. **Cross-language port briefs & conformance gate.** `nasca port brief` emits
-   scoped, cycle-marked per-operation briefs; `nasca changes --profile port`
+3. **Cross-language port briefs & conformance gates (HTTP, SSE, CLI, SQLite, files).**
+   `nasca port brief` emits scoped, cycle-marked briefs; `nasca changes --profile port|cli-port|sqlite-port|file-port`
    gates structural fingerprints and evidence across languages (exits `3`/`4`/`5`
-   on drift, missing evidence, or fingerprint skew); `port check-plan` and
-   `port compare-probes` replay live probes across original and port.
+   on drift, missing evidence, or fingerprint skew); `port check-plan`,
+   `port compare-probes`, `port compare-sse`, `port compare-cli`,
+   `port compare-sqlite`, and `port verify-files`/`compare-files` verify live
+   behavior and emitted artifacts across original and port.
 4. **Live probing & agent-callable APIs.** `nasca probe` runs explicit TOML
    plans (plus `--negative` contract-breaking checks and `--capture-examples`)
    under a localhost lock, upgrading confirmed elements to `observed:N`.
@@ -114,15 +117,17 @@ of the recorded demo run.
 
 ## Trust boundary: Lean 4 proofs
 
-The deterministic core is mirrored by **23 Lean 4.37.0 models** (no Mathlib,
-**764 audited theorems**) under [`formal/`](formal/README.md) covering
+The deterministic core is mirrored by **29 Lean 4.37.0 models** (no Mathlib,
+**920 audited theorems**) under [`formal/`](formal/README.md) covering
 evidence, citations, discovery, merge, probing, probe replay, briefs,
 structural fingerprints, port gating, repository scope, claim scans, lexical
 rules, route anchors, bundles, bundle trust, locking, context budgets,
 parameter keys, inline schemas, constraints, gap summaries, security review,
-and `nasca serve`. All committed differential oracle vectors (136 function
-entries / 80,837 cases) replay under `cargo test --lib formal_oracle`, tying
-the Rust binary directly to the proved models. See
+`nasca serve`, CLI contracts/fingerprints/port gating, SSE streams,
+SQLite schemas/migrations/pragmas, and golden/structured file formats. All
+committed differential oracle vectors (29 files, 169 function entries /
+81,265 cases) replay under `cargo test --lib formal_oracle`, tying the Rust
+binary directly to the proved models. See
 [Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/) for the theorem
 table and the [trust model](https://vimanam.dev/nasca/trust-model/) for what
 each layer guarantees.
@@ -157,7 +162,7 @@ Start with:
 - **[Installation](https://vimanam.dev/nasca/installation/)** · **[Quickstart](https://vimanam.dev/nasca/quickstart/)** · **[Five-minute walkthrough](https://vimanam.dev/nasca/walkthrough/)**
 - **[CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)** · **[Evidence and citations](https://vimanam.dev/nasca/evidence-and-citations/)** · **[Trust model](https://vimanam.dev/nasca/trust-model/)**
 - **[Framework adapters](https://vimanam.dev/nasca/adapters/)** · **[Support matrix](https://vimanam.dev/nasca/framework-support/)** · **[Live probing](https://vimanam.dev/nasca/probing/)**
-- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-10-0/)**
+- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-11-0/)**
 
 ## GitHub Action
 
@@ -184,9 +189,11 @@ rules are in the [CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)
   Assistant views, Express, FastAPI, Go `net/http`/`chi`, and Blood; other
   frameworks use the citation-gated `register-route` fallback (including Gleam,
   Next.js App Router, and Django).
-- **HTTP-focused today.** CLI, MCP/JSON-RPC, SQLite/storage, and SSE contract
-  profiles are tracked on the issue tracker for upcoming releases; non-HTTP
-  repositories can already use `verify-citations` and
+- **Multi-profile coverage.** HTTP OpenAPI, SSE streams, CLI + config,
+  SQLite/SQL schemas & migrations, and golden/structured file formats are
+  supported on `main`. MCP/JSON-RPC 2.0 contracts (#220) and optional
+  `vimanam` crate integration (#225) remain tracked on the issue tracker;
+  non-HTTP repositories can also use `verify-citations` and
   `citations --claims --changed`.
 - **The binary never drafts text itself.** You need an MCP-capable agent (or
   hand-written fragments) to fill tasks; Nasca verifies and emits.
@@ -213,6 +220,13 @@ openapi.yaml --output-mode skill`, `vimanam diff`, `vimanam history`).
 evidence attached to each change. The
 [Nasca + Vimanam workflow](https://vimanam.dev/nasca/nasca-and-vimanam/) page
 walks the combined loop end to end.
+
+## Contributing
+
+PR/push CI runs lightweight checks only; run `./scripts/install-hooks.sh` once
+after cloning to enable the tracked `.githooks/pre-commit` and
+`.githooks/pre-push` hooks (Rust fmt/clippy/tests and Lean build/audit/oracle
+checks). Full verification also runs automatically on `v*` tag releases.
 
 ## Status and license
 
