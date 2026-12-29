@@ -414,6 +414,8 @@ fn go_stdlib_anti_spoofing_rejects_comments_strings_wrappers_and_other_languages
         r#"myhttp.ServeContent(w, r, name, mod, rs)"#,
         r#"http.ServeContentWrapper(w, r, name, mod, rs)"#,
         r#"var f = http.ServeContent"#,
+        "var f = http.ServeContent\n(other())",
+        r#"fmt.Println('http.ServeContent(')"#,
         r#"// http.ServeFile(w, r, path)"#,
         r#"msg := `http.ServeFile(w, r, path)`"#,
         r#"myServeFile(w, r, path)"#,
@@ -465,6 +467,9 @@ fn go_stdlib_anti_spoofing_rejects_comments_strings_wrappers_and_other_languages
         r#"myhttp.Redirect(w, r, url, 303)"#,
         r#"http.RedirectHandler(url, 303)"#,
         r#"var f = http.Redirect"#,
+        "var f = http.Redirect\n(other())",
+        r#"fmt.Println('http.Redirect(')"#,
+        r#"a().http.Redirect(w, r, url, 303)"#,
     ];
     for text in redirect_spoofs {
         assert!(
@@ -827,13 +832,22 @@ pub service MediaApi {
         "port gate failed:\nstdout: {port_stdout}\nstderr: {port_stderr}"
     );
     let port_json: serde_json::Value = serde_json::from_str(&port_stdout).expect("parse port json");
-    let port_stale = port_json["evidence"]["stale"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        port_stale.is_empty(),
-        "port gate flagged stale citations: {port_stale:?}\n{port_stdout}"
+    assert_eq!(
+        port_json["port_gate"]["passed"],
+        serde_json::Value::Bool(true),
+        "expected port_gate.passed == true:\n{port_stdout}"
+    );
+    assert_eq!(
+        port_json["port_gate"]["evidence_stale"], 0,
+        "expected port_gate.evidence_stale == 0:\n{port_stdout}"
+    );
+    assert_eq!(
+        port_json["port_gate"]["evidence_uncovered"], 0,
+        "expected port_gate.evidence_uncovered == 0:\n{port_stdout}"
+    );
+    assert_eq!(
+        port_json["sides"]["to"]["evidence_elements"], 13,
+        "expected all 13 Go evidence elements checked:\n{port_stdout}"
     );
 
     // Negative CLI check: wrong headers, wrong statuses, and ApiKey claims must fail anchorMismatch.

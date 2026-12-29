@@ -113,6 +113,12 @@ pub(super) fn header_anchor_matches_with(
     if other || name.is_empty() {
         return other;
     }
+    if language == AnchorLanguage::Go
+        && header_use == HeaderUse::Set
+        && go_stdlib_response_header_anchor(text, name)
+    {
+        return true;
+    }
     lookup_syntax(language).is_some_and(|syntax| {
         let literals = literal_spans(text, language);
         let mut merged = param_source::ExtractedBindings::extract(syntax, text, &literals);

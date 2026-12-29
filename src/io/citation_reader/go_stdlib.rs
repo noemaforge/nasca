@@ -36,7 +36,10 @@ fn has_go_http_call(text: &str, callee: &str) -> bool {
         let Some(after_callee) = after_dot.trim_start().strip_prefix(callee) else {
             continue;
         };
-        if after_callee.trim_start().starts_with('(') {
+        if after_callee
+            .trim_start_matches([' ', '\t'])
+            .starts_with('(')
+        {
             return true;
         }
     }
