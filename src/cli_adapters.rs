@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::core::cli_contract::{CliCommandDoc, CliContractDoc, CliFlagDoc};
 use crate::core::fragment::Citation;
 use crate::io::citation_reader::MAX_SPAN_LINE_DIFF;
+use serde::{Deserialize, Serialize};
 
 pub mod go_cli;
 pub mod rust_clap;
@@ -101,7 +102,7 @@ impl CliDiscoverOptions {
 }
 
 /// Source path or construct deliberately excluded during CLI discovery.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CliDiscoveryExclusion {
     /// Repo-relative forward-slash path of the excluded file or construct.
     pub path: String,
@@ -127,7 +128,8 @@ impl CliDiscoveryExclusion {
 }
 
 /// Category of a provenance entry emitted by CLI discovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CliEvidenceKind {
     Command,
     Flag,
@@ -137,7 +139,7 @@ pub enum CliEvidenceKind {
 }
 
 /// Evidence record linking one discovered CLI element to a source [`Citation`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliEvidenceRecord {
     /// Element category.
     pub kind: CliEvidenceKind,

@@ -1,8 +1,8 @@
 use super::args_tools::{
     AssembleArgs, CheckArgs, CitationsArgs, CompletionsArgs, DEFAULT_PROBE_CONFIG, DemoArgs,
     DoctorArgs, ExplainArgs, FindSchemaArgs, KeygenArgs, LockArgs, McpArgs, NextArgs, PolicyArgs,
-    ProbeArgs, RegisterRouteArgs, RenewArgs, ReportArgs, ServeArgs, SubmitArgs, UsagesArgs,
-    VerifyArgs, VerifyCitationsArgs,
+    ProbeArgs, RegisterCommandArgs, RegisterRouteArgs, RenewArgs, ReportArgs, ServeArgs,
+    SubmitArgs, UsagesArgs, VerifyArgs, VerifyCitationsArgs,
 };
 use crate::adapters::SchemaSelection;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -73,6 +73,8 @@ pub enum Command {
     Check(CheckArgs),
     /// Register a citation-gated fallback route missed by deterministic adapters.
     RegisterRoute(RegisterRouteArgs),
+    /// Register a citation-gated fallback CLI command missed by deterministic adapters.
+    RegisterCommand(RegisterCommandArgs),
     /// Print route coverage, drop rate, evidence mix, hygiene, completeness, and probe stats.
     Report(ReportArgs),
     /// Evaluate policy thresholds and baselines, or record a baseline.
@@ -139,14 +141,35 @@ impl From<SchemasArg> for SchemaSelection {
     }
 }
 
-/// Arguments for `nasca discover [REPO] [--include GLOB]... [--include-tests] [--schemas MODE]`.
+/// Discovery profile accepted by `nasca discover --profile`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum DiscoverProfileArg {
+    /// Discover HTTP routes and schemas into `.nasca/state.db` (default).
+    #[default]
+    Http,
+    /// Discover CLI commands, flags, positionals, env vars, and exit codes
+    /// into `cli-contract.json` and `cli-evidence.json`.
+    Cli,
+}
+
+/// Arguments for `nasca discover [REPO] [--profile http|cli] [--include GLOB]... [--include-tests] [--schemas MODE] [--out DIR]`.
 #[derive(Debug, Args)]
 pub struct DiscoverArgs {
     /// Repository root (overrides global `--repo`; default: current directory).
     #[arg(value_name = "REPO", id = "discover_repo")]
     pub repo: Option<PathBuf>,
 
-    /// Restrict discovery to files matching GLOB (repeatable).
+    /// Discovery profile: `http` (default) populates `.nasca/state.db`; `cli`
+    /// writes `cli-contract.json` and `cli-evidence.json`.
+    #[arg(
+        long = "profile",
+        value_enum,
+        default_value = "http",
+        value_name = "PROFILE"
+    )]
+    pub profile: DiscoverProfileArg,
+
+    /// Restrict discovery to files matching GLOB (repeatable; HTTP profile).
     #[arg(long = "include", value_name = "GLOB")]
     pub include: Vec<String>,
 
@@ -155,9 +178,9 @@ pub struct DiscoverArgs {
     #[arg(long = "include-tests")]
     pub include_tests: bool,
 
-    /// Schema selection: `reachable` keeps schemas reachable from route
-    /// handlers and parks unreachable ones as excluded; `all` keeps every
-    /// discovered schema. Defaults to `reachable`.
+    /// Schema selection (HTTP profile): `reachable` keeps schemas reachable
+    /// from route handlers and parks unreachable ones as excluded; `all` keeps
+    /// every discovered schema. Defaults to `reachable`.
     #[arg(
         long = "schemas",
         value_enum,
@@ -165,6 +188,12 @@ pub struct DiscoverArgs {
         value_name = "MODE"
     )]
     pub schemas: SchemasArg,
+
+    /// Output directory for `--profile cli` (`cli-contract.json` and
+    /// `cli-evidence.json`; relative paths resolve against the repository root;
+    /// defaults to `.nasca`).
+    #[arg(long = "out", alias = "out-dir", value_name = "DIR")]
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments for `nasca refresh [--since REF] [--include GLOB]...

@@ -21,36 +21,40 @@ use crate::core::fragment::Citation;
 use crate::io::citation_reader::{
     CitationError, CitationFailure, CitationReader, verify_cli_citation_with_reader,
 };
+use serde::{Deserialize, Serialize};
 
 /// Explicit citation proving one environment variable binding.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvCitation {
     pub env_var: String,
     pub citation: Citation,
 }
 
 /// Explicit citation proving one configuration key path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigCitation {
     pub key_path: Vec<String>,
     pub citation: Citation,
 }
 
 /// Input to [`register_command`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterCommandInput {
     /// Concrete command specification to register.
     pub command: CliCommandDoc,
     /// Optional explicit command citation. If `None`, `command.citation` is
     /// used; if both are `None`, registration fails closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_citation: Option<Citation>,
     /// Additional environment-variable citations (used when a flag's `env_var`
     /// is bound in a separate span from the flag declaration, or for standalone
     /// env bindings).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_citations: Vec<EnvCitation>,
     /// Additional config-key citations (used when a flag's `config_key` is
     /// bound in a separate span from the flag declaration, or for standalone
     /// config keys).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_citations: Vec<ConfigCitation>,
 }
 

@@ -1,5 +1,8 @@
-use super::args::{Cli, Command, ExportFormat, PortCommand};
+use super::args::{Cli, Command, DiscoverProfileArg, ExportFormat, PortCommand};
 use super::args_tools::PolicyCommand;
+use super::cli_discovery::{
+    print_discover_cli_human, print_register_command_human, run_discover_cli, run_register_command,
+};
 use super::error::{CliError, resolve_repo};
 use super::handlers::{
     evaluate_policy, export_source, html_writes_stdout, policy_cli_error, print_json,
@@ -50,11 +53,38 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Discover(args) => {
             let repo = resolve_repo(global_repo.as_deref(), args.repo.as_deref());
-            let summary = run_discover(&repo, &args.include, args.include_tests, args.schemas)?;
-            if json {
-                print_json(&summary)?;
-            } else {
-                print_discover_human(&summary)?;
+            match args.profile {
+                DiscoverProfileArg::Http => {
+                    if args.out.is_some() {
+                        return Err(CliError::with_exit_code(
+                            "usage_error",
+                            "--out requires --profile cli",
+                            2,
+                        ));
+                    }
+                    let summary =
+                        run_discover(&repo, &args.include, args.include_tests, args.schemas)?;
+                    if json {
+                        print_json(&summary)?;
+                    } else {
+                        print_discover_human(&summary)?;
+                    }
+                }
+                DiscoverProfileArg::Cli => {
+                    if !args.include.is_empty() {
+                        return Err(CliError::with_exit_code(
+                            "usage_error",
+                            "--include is only supported with --profile http",
+                            2,
+                        ));
+                    }
+                    let output = run_discover_cli(&repo, args.out.as_deref(), args.include_tests)?;
+                    if json {
+                        print_json(&output)?;
+                    } else {
+                        print_discover_cli_human(&output)?;
+                    }
+                }
             }
         }
         Command::Refresh(args) => {
@@ -415,6 +445,15 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 print_json(&result)?;
             } else {
                 print_register_route_human(&result)?;
+            }
+        }
+        Command::RegisterCommand(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let result = run_register_command(&repo, &args)?;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_register_command_human(&result)?;
             }
         }
         Command::Report(args) => {
