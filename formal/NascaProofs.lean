@@ -26,4 +26,5 @@ import NascaProofs.CliFingerprint
 import NascaProofs.CliPortGate
 import NascaProofs.SseContract
 import NascaProofs.FileContract
+import NascaProofs.SqliteContract
 import NascaProofs.Audit

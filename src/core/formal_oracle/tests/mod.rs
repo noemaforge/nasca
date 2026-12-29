@@ -85,6 +85,7 @@ mod port_gate;
 mod probe;
 mod repo_claim;
 mod schema_security;
+mod sqlite_contract;
 mod sse_contract;
 
 use brief_fingerprint::{parse_delta_class, parse_model_delta_list, parse_model_fingerprint};
@@ -125,6 +126,7 @@ const CLI_FINGERPRINT_JSON: &str = include_str!("../../../../formal/oracle/CliFi
 const CLI_PORT_GATE_JSON: &str = include_str!("../../../../formal/oracle/CliPortGate.json");
 const SSE_CONTRACT_JSON: &str = include_str!("../../../../formal/oracle/SseContract.json");
 const FILE_CONTRACT_JSON: &str = include_str!("../../../../formal/oracle/FileContract.json");
+const SQLITE_CONTRACT_JSON: &str = include_str!("../../../../formal/oracle/SqliteContract.json");
 
 fn replay_model(model: &str, json_text: &str) -> (usize, usize) {
     let root: Value = serde_json::from_str(json_text)
@@ -162,6 +164,7 @@ fn replay_model(model: &str, json_text: &str) -> (usize, usize) {
             .or_else(|| cli_contract::replay_arm(model, rust_name, cases))
             .or_else(|| sse_contract::replay_arm(model, rust_name, cases))
             .or_else(|| file_contract::replay_arm(model, rust_name, cases))
+            .or_else(|| sqlite_contract::replay_arm(model, rust_name, cases))
             .unwrap_or_else(|| {
                 panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
@@ -392,7 +395,12 @@ fn replays_file_contract_oracle_vectors() {
     assert_eq!((functions, cases), (6, 93));
 }
 #[test]
-fn oracle_files_contain_all_164_function_entries_and_81188_cases() {
+fn replays_sqlite_contract_oracle_vectors() {
+    let (functions, cases) = replay_model("SqliteContract", SQLITE_CONTRACT_JSON);
+    assert_eq!((functions, cases), (5, 77));
+}
+#[test]
+fn oracle_files_contain_all_169_function_entries_and_81265_cases() {
     let models = [
         ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
         ("Citation", CITATION_JSON, 4, 136),
@@ -422,6 +430,7 @@ fn oracle_files_contain_all_164_function_entries_and_81188_cases() {
         ("CliPortGate", CLI_PORT_GATE_JSON, 4, 59),
         ("SseContract", SSE_CONTRACT_JSON, 5, 62),
         ("FileContract", FILE_CONTRACT_JSON, 6, 93),
+        ("SqliteContract", SQLITE_CONTRACT_JSON, 5, 77),
     ];
     let mut total_functions = 0usize;
     let mut total_cases = 0usize;
@@ -435,6 +444,6 @@ fn oracle_files_contain_all_164_function_entries_and_81188_cases() {
         total_functions += functions;
         total_cases += cases;
     }
-    assert_eq!(total_functions, 164);
-    assert_eq!(total_cases, 81188);
+    assert_eq!(total_functions, 169);
+    assert_eq!(total_cases, 81265);
 }

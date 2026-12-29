@@ -36,6 +36,7 @@ import OracleExport.CliFingerprintVectors
 import OracleExport.CliPortGateVectors
 import OracleExport.SseContractVectors
 import OracleExport.FileContractVectors
+import OracleExport.SqliteContractVectors
 
 open Nasca.Oracle
 
@@ -67,7 +68,8 @@ def allVectors : List Vectors := [
   CliFingerprintVectors.vectors,
   CliPortGateVectors.vectors,
   SseContractVectors.vectors,
-  FileContractVectors.vectors
+  FileContractVectors.vectors,
+  SqliteContractVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do

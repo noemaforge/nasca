@@ -34,6 +34,7 @@ import NascaProofs.CliFingerprint
 import NascaProofs.CliPortGate
 import NascaProofs.SseContract
 import NascaProofs.FileContract
+import NascaProofs.SqliteContract
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -939,3 +940,39 @@ import NascaProofs.FileContract
 #print axioms Nasca.FileContract.file_port_gate_missing_evidence_fails
 #print axioms Nasca.FileContract.file_content_or_schema_violation_never_allowed
 #print axioms Nasca.FileContract.file_delta_count_conservation
+
+#print axioms Nasca.SqliteContract.fkLt_strictLinearOrder
+#print axioms Nasca.SqliteContract.sqlite_fingerprint_tables_sorted
+#print axioms Nasca.SqliteContract.sqlite_fingerprint_tables_unique
+#print axioms Nasca.SqliteContract.sqlite_fingerprint_deterministic
+#print axioms Nasca.SqliteContract.sqlite_fingerprint_idempotent
+#print axioms Nasca.SqliteContract.tables_perm_invariant
+#print axioms Nasca.SqliteContract.columns_perm_invariant
+#print axioms Nasca.SqliteContract.foreign_keys_perm_invariant
+#print axioms Nasca.SqliteContract.indexes_perm_invariant
+#print axioms Nasca.SqliteContract.sqlite_diff_refl
+#print axioms Nasca.SqliteContract.sqlite_diff_nil_iff_structural_eq
+#print axioms Nasca.SqliteContract.sqlite_diff_nil_iff_eq
+#print axioms Nasca.SqliteContract.sqlite_dropped_table_detected
+#print axioms Nasca.SqliteContract.sqlite_added_table_detected
+#print axioms Nasca.SqliteContract.sqlite_column_change_detected
+#print axioms Nasca.SqliteContract.sqlite_index_change_detected
+#print axioms Nasca.SqliteContract.sqlite_ledger_change_detected
+#print axioms Nasca.SqliteContract.sqlite_pragma_change_detected
+#print axioms Nasca.SqliteContract.sqlite_validate_pragmas_self_ok
+#print axioms Nasca.SqliteContract.sqlite_validate_pragmas_wal_exact
+#print axioms Nasca.SqliteContract.sqlite_pragma_observed_monotone
+#print axioms Nasca.SqliteContract.sqlite_pragma_required_antitone
+#print axioms Nasca.SqliteContract.sqlite_ledger_compare_refl
+#print axioms Nasca.SqliteContract.sqlite_ledger_exact_nil_iff_eq
+#print axioms Nasca.SqliteContract.sqlite_ledger_exact_implies_prefix
+#print axioms Nasca.SqliteContract.sqlite_ledger_prefix_extension_ok
+#print axioms Nasca.SqliteContract.ledger_table_mismatch_detected
+#print axioms Nasca.SqliteContract.sqlite_delta_count_conservation
+#print axioms Nasca.SqliteContract.sqlite_port_gate_skew_priority
+#print axioms Nasca.SqliteContract.sqlite_port_gate_evidence_priority
+#print axioms Nasca.SqliteContract.sqlite_port_gate_drift_exit_code
+#print axioms Nasca.SqliteContract.port_gate_integrity_exit_3
+#print axioms Nasca.SqliteContract.port_gate_pragma_exit_3
+#print axioms Nasca.SqliteContract.sqlite_port_gate_pass_exit_0
+#print axioms Nasca.SqliteContract.sqlite_zero_flag_static_pass_iff
