@@ -42,6 +42,7 @@ use crate::core::discovery::{
 use crate::core::fragment::{Citation, EnumValue, SchemaType, is_valid_route_path};
 use crate::io::citation_reader::AnchorRules;
 
+pub mod aiohttp;
 pub mod blood;
 pub mod express;
 pub mod fallback;
@@ -61,6 +62,7 @@ pub mod path_template {
     };
 }
 
+pub use aiohttp::AiohttpAdapter;
 pub use blood::BloodAdapter;
 pub use express::ExpressAdapter;
 pub use fallback::{
@@ -795,7 +797,8 @@ impl AdapterRegistry {
     }
 
     /// A registry with the built-in adapters (`rust-axum`, `python-ha`,
-    /// `express`, `fastapi`, `go`, `blood`) registered in that order.
+    /// `python-aiohttp`, `express`, `fastapi`, `go`, `blood`) registered in
+    /// that order.
     #[must_use]
     pub fn with_builtin_adapters() -> Self {
         let mut registry = Self::new();
@@ -805,6 +808,9 @@ impl AdapterRegistry {
         registry
             .register(Box::new(PythonHaAdapter))
             .expect("python-ha is not yet registered");
+        registry
+            .register(Box::new(AiohttpAdapter))
+            .expect("python-aiohttp is not yet registered");
         registry
             .register(Box::new(ExpressAdapter))
             .expect("express is not yet registered");
