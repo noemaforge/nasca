@@ -511,6 +511,23 @@ pub struct RegisterRouteArgs {
     pub transport: TransportArg,
 }
 
+/// Arguments for `nasca register-command --input <PATH|-> [--contract PATH] [--out PATH]`.
+#[derive(Debug, Args)]
+pub struct RegisterCommandArgs {
+    /// JSON file containing a `RegisterCommandInput` payload, or `-` for stdin.
+    #[arg(long = "input", value_name = "PATH")]
+    pub input: PathBuf,
+
+    /// Optional existing `cli-contract.json` whose deterministically discovered
+    /// commands cannot be overridden.
+    #[arg(long = "contract", value_name = "PATH")]
+    pub contract: Option<PathBuf>,
+
+    /// Optional output path for the merged `cli-contract.json`.
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
 /// Arguments for `nasca report [--write-baseline] [--policy PATH] [--baseline PATH] [--sarif [PATH]] [--html [PATH]]`.
 #[derive(Debug, Args)]
 pub struct ReportArgs {

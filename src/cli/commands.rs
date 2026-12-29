@@ -86,6 +86,7 @@
 
 mod args;
 mod args_tools;
+mod cli_discovery;
 mod dispatch;
 mod error;
 mod handlers;
@@ -93,16 +94,16 @@ mod render_reports;
 mod render_workflow;
 
 pub use args::{
-    ChangesArgs, Cli, Command, DiscoverArgs, ExportArgs, ExportFormat, InitArgs, PortArgs,
-    PortBriefArgs, PortCheckPlanArgs, PortCommand, PortCompareProbesArgs, ProfileArg, RefreshArgs,
-    ReviewSecurityArgs, SchemasArg,
+    ChangesArgs, Cli, Command, DiscoverArgs, DiscoverProfileArg, ExportArgs, ExportFormat,
+    InitArgs, PortArgs, PortBriefArgs, PortCheckPlanArgs, PortCommand, PortCompareProbesArgs,
+    ProfileArg, RefreshArgs, ReviewSecurityArgs, SchemasArg,
 };
 pub use args_tools::{
     AssembleArgs, CheckArgs, CitationsArgs, CompletionsArgs, DEFAULT_PROBE_CONFIG, DemoArgs,
     DoctorArgs, ExplainArgs, FindSchemaArgs, KeygenArgs, KindArg, LockArgs, McpArgs, NextArgs,
     PolicyArgs, PolicyBaselineArgs, PolicyCheckArgs, PolicyCommand, PolicyShowArgs, ProbeArgs,
-    RegisterRouteArgs, RenewArgs, ReportArgs, ServeArgs, SubmitArgs, TransportArg, UsagesArgs,
-    VerifyArgs, VerifyCitationsArgs, parse_element_kind,
+    RegisterCommandArgs, RegisterRouteArgs, RenewArgs, ReportArgs, ServeArgs, SubmitArgs,
+    TransportArg, UsagesArgs, VerifyArgs, VerifyCitationsArgs, parse_element_kind,
 };
 pub use dispatch::dispatch;
 pub use error::{CliError, InitResult};

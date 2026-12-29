@@ -19,6 +19,7 @@ mod assemble;
 mod assemble_io;
 mod assemble_plan;
 mod check;
+pub mod cli_register;
 mod dependencies;
 mod discover;
 mod error;

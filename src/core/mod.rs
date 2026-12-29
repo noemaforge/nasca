@@ -11,6 +11,7 @@ pub mod bundle;
 pub mod bundle_trust;
 pub mod citation;
 pub mod claim_scan;
+pub mod cli_anchor;
 pub mod cli_contract;
 pub mod constraint;
 pub mod context;
