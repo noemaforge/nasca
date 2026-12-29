@@ -302,3 +302,10 @@ read_digest = "v1:sha256:4802fa16ea513e9cdaf71a710100c165b6844f0edc510f98d0a4fc0
 rust = [
   "src/core/sse_contract/model.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/FileContract.lean"
+read_digest = "v1:sha256:396ccd6d984fee596bd6ae3b93e6cd80138040b4a829b15c306a53d68175c710"
+rust = [
+  "src/core/file_contract/model.rs",
+]

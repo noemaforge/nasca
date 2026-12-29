@@ -33,6 +33,7 @@ import NascaProofs.CliContract
 import NascaProofs.CliFingerprint
 import NascaProofs.CliPortGate
 import NascaProofs.SseContract
+import NascaProofs.FileContract
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -901,3 +902,40 @@ import NascaProofs.SseContract
 #print axioms Nasca.SseContract.validate_monotonic_rejects_decrease
 #print axioms Nasca.SseContract.validate_terminal_rejects_trailing_event
 #print axioms Nasca.SseContract.validate_undeclared_event_detected
+
+#print axioms Nasca.FileContract.canonicalNatList_sorted
+#print axioms Nasca.FileContract.canonicalNatList_perm_invariant
+#print axioms Nasca.FileContract.canonicalNatList_idempotent
+#print axioms Nasca.FileContract.canonicalPolicy_idempotent
+#print axioms Nasca.FileContract.canonicalArtifact_idempotent
+#print axioms Nasca.FileContract.file_fingerprint_artifacts_sorted
+#print axioms Nasca.FileContract.file_fingerprint_artifacts_unique
+#print axioms Nasca.FileContract.file_fingerprint_deterministic
+#print axioms Nasca.FileContract.file_fingerprint_idempotent
+#print axioms Nasca.FileContract.file_fingerprint_perm_invariant
+#print axioms Nasca.FileContract.file_diff_refl
+#print axioms Nasca.FileContract.file_diff_nil_iff_artifacts_eq
+#print axioms Nasca.FileContract.file_diff_nil_iff_eq
+#print axioms Nasca.FileContract.file_missing_artifact_detected
+#print axioms Nasca.FileContract.file_added_artifact_detected
+#print axioms Nasca.FileContract.file_format_change_detected
+#print axioms Nasca.FileContract.file_policy_change_detected
+#print axioms Nasca.FileContract.file_schema_change_detected
+#print axioms Nasca.FileContract.file_golden_change_detected
+#print axioms Nasca.FileContract.file_required_field_missing_detected
+#print axioms Nasca.FileContract.file_required_field_added_detected
+#print axioms Nasca.FileContract.compare_cue_lists_refl
+#print axioms Nasca.FileContract.compare_cue_lists_symm
+#print axioms Nasca.FileContract.compare_cue_lists_tolerance_monotone
+#print axioms Nasca.FileContract.compare_artifact_status_refl
+#print axioms Nasca.FileContract.compare_artifact_status_violations_symm
+#print axioms Nasca.FileContract.compare_artifact_status_match_symm
+#print axioms Nasca.FileContract.compare_artifact_status_nil_iff_symm
+#print axioms Nasca.FileContract.file_port_gate_skew_priority
+#print axioms Nasca.FileContract.file_port_gate_evidence_priority
+#print axioms Nasca.FileContract.file_port_gate_drift_priority
+#print axioms Nasca.FileContract.file_port_gate_pass_exit_zero
+#print axioms Nasca.FileContract.file_port_gate_zero_flag_pass_iff
+#print axioms Nasca.FileContract.file_port_gate_missing_evidence_fails
+#print axioms Nasca.FileContract.file_content_or_schema_violation_never_allowed
+#print axioms Nasca.FileContract.file_delta_count_conservation
