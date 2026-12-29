@@ -75,6 +75,7 @@ pub(super) use std::collections::{BTreeMap, BTreeSet};
 
 mod brief_fingerprint;
 mod bundle_lock;
+mod cli_contract;
 mod discovery_merge;
 mod evidence_citation;
 mod json;
@@ -117,6 +118,9 @@ const LOCK_JSON: &str = include_str!("../../../../formal/oracle/Lock.json");
 const BUNDLE_TRUST_JSON: &str = include_str!("../../../../formal/oracle/BundleTrust.json");
 const SERVE_JSON: &str = include_str!("../../../../formal/oracle/Serve.json");
 const CONTEXT_JSON: &str = include_str!("../../../../formal/oracle/Context.json");
+const CLI_CONTRACT_JSON: &str = include_str!("../../../../formal/oracle/CliContract.json");
+const CLI_FINGERPRINT_JSON: &str = include_str!("../../../../formal/oracle/CliFingerprint.json");
+const CLI_PORT_GATE_JSON: &str = include_str!("../../../../formal/oracle/CliPortGate.json");
 
 fn replay_model(model: &str, json_text: &str) -> (usize, usize) {
     let root: Value = serde_json::from_str(json_text)
@@ -151,6 +155,7 @@ fn replay_model(model: &str, json_text: &str) -> (usize, usize) {
             .or_else(|| lexical_routes::replay_arm(model, rust_name, cases))
             .or_else(|| bundle_lock::replay_arm(model, rust_name, cases))
             .or_else(|| schema_security::replay_arm(model, rust_name, cases))
+            .or_else(|| cli_contract::replay_arm(model, rust_name, cases))
             .unwrap_or_else(|| {
                 panic!(
                     "{model} function {function_index} ({lean_name} -> {rust_name}) has no replay arm"
@@ -356,7 +361,22 @@ fn replays_probe_replay_oracle_vectors() {
     assert_eq!((functions, cases), (3, 614));
 }
 #[test]
-fn oracle_files_contain_all_136_function_entries_and_80837_cases() {
+fn replays_cli_contract_oracle_vectors() {
+    let (functions, cases) = replay_model("CliContract", CLI_CONTRACT_JSON);
+    assert_eq!((functions, cases), (9, 107));
+}
+#[test]
+fn replays_cli_fingerprint_oracle_vectors() {
+    let (functions, cases) = replay_model("CliFingerprint", CLI_FINGERPRINT_JSON);
+    assert_eq!((functions, cases), (4, 30));
+}
+#[test]
+fn replays_cli_port_gate_oracle_vectors() {
+    let (functions, cases) = replay_model("CliPortGate", CLI_PORT_GATE_JSON);
+    assert_eq!((functions, cases), (4, 59));
+}
+#[test]
+fn oracle_files_contain_all_153_function_entries_and_81033_cases() {
     let models = [
         ("Evidence", EVIDENCE_JSON, 8usize, 954usize),
         ("Citation", CITATION_JSON, 4, 136),
@@ -381,6 +401,9 @@ fn oracle_files_contain_all_136_function_entries_and_80837_cases() {
         ("GapSummary", GAP_SUMMARY_JSON, 2, 2626),
         ("Security", SECURITY_JSON, 7, 8128),
         ("Serve", SERVE_JSON, 4, 5712),
+        ("CliContract", CLI_CONTRACT_JSON, 9, 107),
+        ("CliFingerprint", CLI_FINGERPRINT_JSON, 4, 30),
+        ("CliPortGate", CLI_PORT_GATE_JSON, 4, 59),
     ];
     let mut total_functions = 0usize;
     let mut total_cases = 0usize;
@@ -394,6 +417,6 @@ fn oracle_files_contain_all_136_function_entries_and_80837_cases() {
         total_functions += functions;
         total_cases += cases;
     }
-    assert_eq!(total_functions, 136);
-    assert_eq!(total_cases, 80837);
+    assert_eq!(total_functions, 153);
+    assert_eq!(total_cases, 81033);
 }

@@ -266,3 +266,31 @@ rust = [
   "src/core/serve.rs",
   "src/core/fence.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/CliContract.lean"
+read_against = "099169c6e4a5"
+read_digest = "v1:sha256:7a4c8c600b2e2c5bfd8853cbfbd0991eecd71ccc9cf2444715a273208792367b"
+rust = [
+  "src/core/cli_contract/model.rs",
+]
+
+[[model]]
+lean = "formal/NascaProofs/CliFingerprint.lean"
+read_against = "099169c6e4a5"
+read_digest = "v1:sha256:fe73bdc0133421ad80b3e2c0aed316d2770045e05f8325b7eff096ba46d18e94"
+rust = [
+  "src/core/cli_contract/fingerprint.rs",
+  "src/core/cli_contract/model.rs",
+]
+
+[[model]]
+lean = "formal/NascaProofs/CliPortGate.lean"
+read_against = "099169c6e4a5"
+read_digest = "v1:sha256:9802bc8e6df446e9e35b7d094e0a7a8549f3c96b963c463ee11d9b2b1906051f"
+rust = [
+  "src/core/cli_contract/port_gate.rs",
+  "src/core/cli_contract/fingerprint.rs",
+  "src/core/cli_contract/model.rs",
+  "src/core/port_gate.rs",
+]

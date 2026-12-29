@@ -1,16 +1,17 @@
 //! Pure core models, rule-for-rule mirrors of `formal/NascaProofs/`.
 //!
 //! Everything in this module is pure decision logic: zero I/O, zero HTTP, zero
-//! filesystem access. One documented dependency exception: `fingerprint`
-//! imports pure, dependency-free JSON-pointer spelling/escaping and in-memory
-//! SHA-256 helpers from `crate::io::{pointer, sha256}`; those helpers perform
-//! no I/O and are not part of the I/O layer's runtime behavior.
+//! filesystem access. One documented dependency exception: `fingerprint` and
+//! `cli_contract` import pure, dependency-free JSON-pointer spelling/escaping
+//! and in-memory SHA-256 helpers from `crate::io::{pointer, sha256}`; those
+//! helpers perform no I/O and are not part of the I/O layer's runtime behavior.
 
 pub mod brief;
 pub mod bundle;
 pub mod bundle_trust;
 pub mod citation;
 pub mod claim_scan;
+pub mod cli_contract;
 pub mod constraint;
 pub mod context;
 pub mod dependency;

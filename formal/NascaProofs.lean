@@ -21,4 +21,7 @@ import NascaProofs.Constraint
 import NascaProofs.GapSummary
 import NascaProofs.Security
 import NascaProofs.Serve
+import NascaProofs.CliContract
+import NascaProofs.CliFingerprint
+import NascaProofs.CliPortGate
 import NascaProofs.Audit
