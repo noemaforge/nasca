@@ -396,3 +396,46 @@ fn concrete_port_gate_exit_codes_and_scope() {
     assert_eq!(skew.failure_class, Some(PortFailureClass::FingerprintSkew));
     assert_eq!(skew.exit_code, PORT_EXIT_SKEW);
 }
+
+#[test]
+fn alias_only_flag_canonical_id_is_permutation_invariant() {
+    let make_doc = |aliases: Vec<&str>| CliContractDoc {
+        cli_contract_version: CLI_CONTRACT_VERSION.to_owned(),
+        name: "alias-demo".to_owned(),
+        about: None,
+        commands: vec![CliCommandDoc {
+            path: vec!["run".to_owned()],
+            aliases: Vec::new(),
+            flags: vec![CliFlagDoc {
+                short: None,
+                long: None,
+                aliases: aliases.into_iter().map(str::to_owned).collect(),
+                value_type: CliValueType::Bool,
+                default: None,
+                repeatable: false,
+                required: false,
+                conflicts: Vec::new(),
+                env_var: None,
+                config_key: None,
+                help: None,
+                citation: None,
+            }],
+            positionals: Vec::new(),
+            exit_codes: Vec::new(),
+            outputs: Vec::new(),
+            help: None,
+            citation: None,
+        }],
+        config: CliConfigSchemaDoc::default(),
+    };
+
+    let doc_a = make_doc(vec!["z", "a", "m"]);
+    let doc_b = make_doc(vec!["a", "m", "z"]);
+    let fp_a = cli_contract_fingerprint(&doc_a);
+    let fp_b = cli_contract_fingerprint(&doc_b);
+
+    assert_eq!(fp_a.commands[0].flags[0].id, "a");
+    assert_eq!(fp_a, fp_b);
+    assert_eq!(cli_fingerprint_sha256(&fp_a), cli_fingerprint_sha256(&fp_b));
+    assert!(diff_cli_contract_fingerprints(&fp_a, &fp_b).is_empty());
+}

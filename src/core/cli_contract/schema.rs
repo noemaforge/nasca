@@ -124,7 +124,7 @@ impl CliFlagDoc {
             format!("--{long}")
         } else if let Some(short) = &self.short {
             format!("-{short}")
-        } else if let Some(alias) = self.aliases.first() {
+        } else if let Some(alias) = self.aliases.iter().min() {
             alias.clone()
         } else {
             String::new()
