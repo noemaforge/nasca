@@ -617,3 +617,130 @@ components:
         "{port_stdout}"
     );
 }
+
+#[test]
+fn attr_anti_spoofing_regressions_2a_2b_2c() {
+    let dir = ScratchDir::new("attr-regressions");
+    dir.write(
+        "api.blood",
+        r#"@derive(http.Api)
+pub service Api {
+    @http.get(path: "/healthz")
+    fn healthz() -> Health
+    @http.get(path: "/raw")
+    fn raw() -> http.Response
+
+    @http.get(path: "/multiline-raw")
+    fn multiline_raw(
+        req: http.Request,
+    ) -> http.Response
+
+    @http.delete(path: "/items/{id}")
+    fn delete_item(id: u64)
+
+    @http.get(path: "/map")
+    fn map_view() -> Map<str, PieceView> fails { NotFound }
+}
+"#,
+    );
+
+    // 2a: Earlier `fn healthz() -> Health` in span must NOT bypass file check for
+    // `@http.get(path: "/raw")` paired with `fn raw() -> http.Response`.
+    assert!(!verify_status(dir.path(), "api.blood", 4, 5, 200));
+
+    // 2b: Multiline `fn` signature starting inside the cited span must NOT
+    // bypass the explicit-response rejection.
+    assert!(!verify_status(dir.path(), "api.blood", 8, 9, 200));
+    assert!(!verify_status(dir.path(), "api.blood", 8, 11, 200));
+
+    // 2c: Implicit-unit `fn` with no `-> RetType` must be rejected like `-> ()`
+    // both via CitationReader and via direct `status_code_anchor_matches_in`.
+    assert!(!verify_status(dir.path(), "api.blood", 13, 13, 200));
+    assert!(!verify_status(dir.path(), "api.blood", 13, 14, 200));
+    assert!(!status_code_anchor_matches_in(
+        "@http.delete(path: \"/items/{id}\")\nfn delete_item(id: u64)",
+        200,
+        &AnchorRules::empty(),
+        AnchorLanguage::Other(Family::Blood),
+    ));
+
+    // Multi-arg generic return type with inline `fails` still anchors 200.
+    assert!(verify_status(dir.path(), "api.blood", 16, 17, 200));
+    assert!(verify_status(dir.path(), "api.blood", 17, 17, 200));
+}
+
+#[test]
+fn ambiguous_same_named_api_services_and_test_dirs_fail_closed() {
+    // Ambiguous same-named `@derive(http.Api)` services across sibling files.
+    let amb = ScratchDir::new("ambiguous-svc");
+    amb.write(
+        "src/a.blood",
+        r#"@derive(http.Api)
+pub service Api {
+    @http.get(path: "/x")
+    fn x() -> Health
+}
+"#,
+    );
+    amb.write(
+        "src/b.blood",
+        r#"@derive(http.Api)
+pub service Api {
+    @http.post(path: "/x", status: 201)
+    fn x() -> Health
+}
+"#,
+    );
+    amb.write(
+        "src/live.blood",
+        r#"layer Live: Api {
+    fn x() -> Health {
+        Health { ok: true }
+    }
+}
+"#,
+    );
+    assert!(!verify_status(amb.path(), "src/live.blood", 2, 2, 200));
+
+    // Test directory (`tests/` / `testdata/`) must NOT satisfy a production `layer`.
+    let test_dir = ScratchDir::new("test-dir-svc");
+    test_dir.write(
+        "tests/fake_api.blood",
+        r#"namespace raga.api
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/healthz")
+    fn healthz() -> Health
+}
+"#,
+    );
+    test_dir.write(
+        "testdata/fake_api.blood",
+        r#"namespace raga.data
+
+@derive(http.Api)
+pub service DataApi {
+    @http.get(path: "/data")
+    fn data() -> Health
+}
+"#,
+    );
+    test_dir.write(
+        "src/live.blood",
+        r#"layer Live: raga.api.Api {
+    fn healthz() -> Health {
+        Health { ok: true }
+    }
+}
+
+layer DataLive: raga.data.DataApi {
+    fn data() -> Health {
+        Health { ok: true }
+    }
+}
+"#,
+    );
+    assert!(!verify_status(test_dir.path(), "src/live.blood", 2, 2, 200));
+    assert!(!verify_status(test_dir.path(), "src/live.blood", 8, 8, 200));
+}

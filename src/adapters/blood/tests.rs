@@ -291,4 +291,50 @@ fn slice_return_type_preserves_substr_names_and_handles_effects() {
     assert_eq!(slice_return_type("NeedsReview"), "NeedsReview");
     assert_eq!(slice_return_type("my_fails_type"), "my_fails_type");
     assert_eq!(slice_return_type("Vec<Piece> fails { E }"), "Vec<Piece>");
+    assert_eq!(
+        slice_return_type("Map<str, PieceView> fails { NotFound } {"),
+        "Map<str, PieceView>"
+    );
+    assert_eq!(
+        slice_return_type("Result<PieceView, ApiError> needs { Db } {"),
+        "Result<PieceView, ApiError>"
+    );
+    assert_eq!(
+        slice_return_type("(PieceView, u64) fails { E } {"),
+        "(PieceView, u64)"
+    );
+}
+
+#[test]
+fn multi_arg_generic_return_type_with_inline_fails_keeps_schema_seeds() {
+    let source = r#"
+@derive(std.Json)
+pub struct PieceView { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/map")
+    fn map_view() -> Map<str, PieceView> fails { NotFound }
+
+    @http.get(path: "/fallback")
+    fn fallback_map() -> Map<str, PieceView> needs { Db } fails { NotFound }
+}
+
+layer ApiLive: Api {
+    fn map_view() -> Map<str, PieceView> fails { NotFound } {
+        fail NotFound
+    }
+}
+"#;
+    let discovery = discover_single_blood_file(source);
+    assert_eq!(discovery.routes.len(), 2);
+    for route in &discovery.routes {
+        assert_eq!(
+            route.schema_seeds,
+            vec!["PieceView"],
+            "route {} lost PieceView seed",
+            route.path
+        );
+        assert!(!route.schema_seed_unknown, "route {}", route.path);
+    }
 }

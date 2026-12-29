@@ -347,13 +347,12 @@ pub(super) fn extract_seeds_from_slice(
 }
 
 /// Slice a Blood return type starting right after `->`, stopping before
-/// delimiters (`{`, `\n`, `,`, `)`, `;`) or an inline `fails` / `needs`
-/// effect clause at a word boundary without truncating type names such as
-/// `FailsReport` or `NeedsReview`.
+/// top-level delimiters (`{`, `\n`, `,`, `)`, `;`) or an inline `fails` /
+/// `needs` effect clause at a word boundary without truncating multi-argument
+/// generics/tuples (`Map<str, PieceView>`, `(PieceView, u64)`) or type names
+/// such as `FailsReport` or `NeedsReview`.
 pub(super) fn slice_return_type(code: &str) -> &str {
-    let limit = code.find(['{', '\n', ',', ')', ';']).unwrap_or(code.len());
-    let slice = &code[..limit];
-    let bytes = slice.as_bytes();
+    let bytes = code.as_bytes();
     let mut angle = 0usize;
     let mut bracket = 0usize;
     let mut paren = 0usize;
@@ -365,7 +364,15 @@ pub(super) fn slice_return_type(code: &str) -> &str {
             b'[' => bracket += 1,
             b']' => bracket = bracket.saturating_sub(1),
             b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
+            b')' => {
+                if paren == 0 && angle == 0 && bracket == 0 {
+                    return code[..pos].trim();
+                }
+                paren = paren.saturating_sub(1);
+            }
+            b'{' | b'\n' | b',' | b';' if angle == 0 && bracket == 0 && paren == 0 => {
+                return code[..pos].trim();
+            }
             _ if angle == 0
                 && bracket == 0
                 && paren == 0
@@ -374,12 +381,12 @@ pub(super) fn slice_return_type(code: &str) -> &str {
             {
                 for kw in ["fails", "needs"] {
                     let end = pos + kw.len();
-                    if slice[pos..].starts_with(kw)
-                        && (end == slice.len()
+                    if code[pos..].starts_with(kw)
+                        && (end == code.len()
                             || bytes[end].is_ascii_whitespace()
                             || bytes[end] == b'{')
                     {
-                        return slice[..pos].trim();
+                        return code[..pos].trim();
                     }
                 }
             }
@@ -387,5 +394,5 @@ pub(super) fn slice_return_type(code: &str) -> &str {
         }
         pos += 1;
     }
-    slice.trim()
+    code.trim()
 }

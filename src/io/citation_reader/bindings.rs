@@ -312,10 +312,12 @@ impl CitationReader {
         rules.matches_in(kind, target, text, language)
     }
 
-    /// When a Blood `200` anchor matched via `blood_http_attr_anchors_200`
-    /// alone (with no paired `fn` inside the cited span), verify the
-    /// immediately following `fn` in the cited file (if any) does not return
-    /// `http.Response`, `http.With<...>`, `http.ResponseHead`, or `()`.
+    /// When a Blood `200` anchor matched via `blood_http_attr_anchors_200`,
+    /// verify that at least one qualifying `@http.<verb>(...)` inside the
+    /// cited span is not paired in the full file with an explicit response
+    /// wrapper (`http.Response`, `http.With<...>`, `http.ResponseHead`, `()`)
+    /// or an implicit-unit `fn` with no `-> RetType` (including multiline
+    /// signatures that start inside the span).
     pub(super) fn blood_attr_not_followed_by_explicit_response(
         &self,
         citation: &Citation,
@@ -328,31 +330,44 @@ impl CitationReader {
         {
             return true;
         }
-        // Otherwise the match came from `@http.<verb>(...)` without a `fn` in
-        // the span. Check the cited file for the paired `fn` right below.
-        let span_masked = mask_blood_strings_preserve_offsets(span_text);
-        if !blood_extract_fn_sigs(&span_masked).is_empty() {
-            return true;
-        }
         let Ok(cached) = self.load_source(&citation.file) else {
             return true;
         };
         let full_text = cached.full_anchor_text();
         let full_masked = mask_blood_strings_preserve_offsets(&full_text);
-        let after_offset = blood_line_end_offset(&full_masked, citation.end_line as usize);
+        let span_start = blood_line_start_offset(&full_masked, citation.start_line as usize);
+        let span_end = blood_line_end_offset(&full_masked, citation.end_line as usize);
         let fns = blood_extract_fn_sigs(&full_masked);
-        if let Some(next_fn) = fns.iter().find(|sig| sig.kw_offset >= after_offset) {
-            let between = &full_masked[after_offset..next_fn.kw_offset];
-            if !between.contains('}')
-                && next_fn
-                    .return_type
-                    .as_deref()
-                    .is_some_and(blood_is_explicit_response_type)
-            {
-                return false;
+        let mut offset = span_start;
+        while offset < span_end {
+            let Some(rel) = full_masked[offset..span_end].find('@') else {
+                break;
+            };
+            let at = offset + rel;
+            if let Some((attr_end, status)) = blood_parse_http_attr_at(&full_masked, at) {
+                if status != BloodHttpStatusArg::Non200 {
+                    let next_fn = fns.iter().find(|sig| sig.kw_offset >= attr_end);
+                    let blocked = match next_fn {
+                        Some(sig) => {
+                            let between = &full_masked[attr_end..sig.kw_offset];
+                            !between.contains('}')
+                                && sig
+                                    .return_type
+                                    .as_deref()
+                                    .is_none_or(blood_is_explicit_response_type)
+                        }
+                        None => false,
+                    };
+                    if !blocked {
+                        return true;
+                    }
+                }
+                offset = attr_end;
+                continue;
             }
+            offset = at + 1;
         }
-        true
+        false
     }
 
     /// Anti-spoofing context check for Blood `@derive(http.Api)` typed handler
@@ -457,35 +472,29 @@ impl CitationReader {
             Some((q, s)) => (Some(q), s),
             None => (None, service_path),
         };
-        let check_services = |services: &[BloodApiService], ns: Option<&str>| -> Option<bool> {
-            let matching = services.iter().find(|svc| {
-                svc.name == simple_name
-                    && qualifier.is_none_or(|q| {
-                        ns == Some(q) || ns.is_some_and(|n| n.ends_with(&format!(".{q}")))
-                    })
-            })?;
-            Some(
-                matching
-                    .methods
-                    .get(method_name)
-                    .is_some_and(|st| *st != BloodHttpStatusArg::Non200),
-            )
-        };
+        let collect_matches =
+            |out: &mut Vec<bool>, services: &[BloodApiService], ns: Option<&str>| {
+                for svc in services {
+                    if svc.name == simple_name
+                        && qualifier.is_none_or(|q| {
+                            ns == Some(q) || ns.is_some_and(|n| n.ends_with(&format!(".{q}")))
+                        })
+                    {
+                        let ok = svc
+                            .methods
+                            .get(method_name)
+                            .is_some_and(|st| *st != BloodHttpStatusArg::Non200);
+                        out.push(ok);
+                    }
+                }
+            };
 
         let cited_ns = blood_declared_namespace(cited_masked);
-        if qualifier.is_none()
-            && let Some(svc) = cited_services.iter().find(|s| s.name == simple_name)
-        {
-            return svc
-                .methods
-                .get(method_name)
-                .is_some_and(|st| *st != BloodHttpStatusArg::Non200);
-        }
-        if let Some(ok) = check_services(cited_services, cited_ns) {
-            return ok;
-        }
+        let mut matches: Vec<bool> = Vec::new();
+        collect_matches(&mut matches, cited_services, cited_ns);
 
-        // Gather sibling and referenced Blood files (repo-confined, bounded).
+        // Gather sibling and referenced Blood files (repo-confined, bounded,
+        // excluding `tests/` and `testdata/` directories).
         let mut visited: BTreeSet<String> = BTreeSet::new();
         visited.insert(cited_file.replace('\\', "/"));
         let mut files_read = 1usize;
@@ -499,9 +508,11 @@ impl CitationReader {
         let cited_dir = Path::new(cited_file)
             .parent()
             .unwrap_or_else(|| Path::new(""));
-        for rel in list_same_ext_siblings(&self.repo_root, cited_dir, "blood") {
-            if visited.insert(rel.clone()) {
-                candidate_files.push(rel);
+        if !blood_is_test_dir(cited_dir) {
+            for rel in list_same_ext_siblings(&self.repo_root, cited_dir, "blood") {
+                if visited.insert(rel.clone()) {
+                    candidate_files.push(rel);
+                }
             }
         }
 
@@ -517,7 +528,7 @@ impl CitationReader {
                 break;
             }
             dir = parent.to_path_buf();
-            if visited_dirs.insert(dir.clone()) {
+            if !blood_is_test_dir(&dir) && visited_dirs.insert(dir.clone()) {
                 candidate_dirs.push(dir.clone());
             }
         }
@@ -535,7 +546,7 @@ impl CitationReader {
                     } else {
                         PathBuf::from(root).join(&tail)
                     };
-                    if visited_dirs.insert(cand.clone()) {
+                    if !blood_is_test_dir(&cand) && visited_dirs.insert(cand.clone()) {
                         candidate_dirs.push(cand);
                     }
                 }
@@ -553,7 +564,6 @@ impl CitationReader {
             }
         }
 
-        let mut fallback_match: Option<bool> = None;
         for rel in candidate_files {
             if files_read >= MAX_HEADER_BINDING_FILES {
                 break;
@@ -574,28 +584,13 @@ impl CitationReader {
                 continue;
             }
             let ns = blood_declared_namespace(&masked);
-            if let Some(ok) = check_services(&services, ns) {
-                return ok;
-            }
-            // If qualifier did not match exact namespace, keep a unique
-            // simple-name match only as a last resort when no qualified match
-            // exists in the searched files.
-            if let Some(svc) = services.iter().find(|s| s.name == simple_name) {
-                let ok = svc
-                    .methods
-                    .get(method_name)
-                    .is_some_and(|st| *st != BloodHttpStatusArg::Non200);
-                fallback_match = Some(match fallback_match {
-                    None => ok,
-                    Some(prev) if prev == ok => ok,
-                    Some(_) => false,
-                });
+            collect_matches(&mut matches, &services, ns);
+            if matches.len() > 1 {
+                // Ambiguous same-named `@derive(http.Api)` services fail closed.
+                return false;
             }
         }
-        if qualifier.is_some() {
-            return false;
-        }
-        fallback_match.unwrap_or(false)
+        matches.len() == 1 && matches[0]
     }
 
     /// Resolve (and cache) repo-confined constant/default header bindings for
@@ -925,6 +920,30 @@ pub(super) fn blood_brace_depth(masked_slice: &str) -> isize {
         }
     }
     depth
+}
+
+pub(super) fn blood_is_test_dir(dir: &Path) -> bool {
+    dir.components().any(|comp| {
+        comp.as_os_str()
+            .to_str()
+            .is_some_and(|seg| matches!(seg, "tests" | "testdata"))
+    })
+}
+
+pub(super) fn blood_line_start_offset(text: &str, line_1_based: usize) -> usize {
+    if line_1_based <= 1 {
+        return 0;
+    }
+    let mut line = 1usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            line += 1;
+            if line == line_1_based {
+                return idx + 1;
+            }
+        }
+    }
+    text.len()
 }
 
 pub(super) fn blood_line_end_offset(text: &str, line_1_based: usize) -> usize {

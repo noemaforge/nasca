@@ -757,13 +757,12 @@ pub(super) fn blood_skip_ws(text: &str, mut pos: usize) -> usize {
     pos
 }
 
-/// Trim a Blood return type slice before delimiters or an inline `fails` /
-/// `needs` effect clause at a word boundary, keeping unit `()` intact and
-/// never truncating type names such as `FailsReport` or `NeedsReview`.
+/// Trim a Blood return type slice before top-level delimiters or an inline
+/// `fails` / `needs` effect clause at a word boundary, keeping multi-argument
+/// generics/tuples and unit `()` intact and never truncating type names such as
+/// `FailsReport` or `NeedsReview`.
 pub(super) fn blood_trim_return_type_effects(ret: &str) -> &str {
-    let limit = ret.find(['{', '\n', ',', ';']).unwrap_or(ret.len());
-    let slice = &ret[..limit];
-    let bytes = slice.as_bytes();
+    let bytes = ret.as_bytes();
     let mut angle = 0usize;
     let mut paren = 0usize;
     let mut bracket = 0usize;
@@ -776,6 +775,9 @@ pub(super) fn blood_trim_return_type_effects(ret: &str) -> &str {
             b')' => paren = paren.saturating_sub(1),
             b'[' => bracket += 1,
             b']' => bracket = bracket.saturating_sub(1),
+            b'{' | b'\n' | b',' | b';' if angle == 0 && paren == 0 && bracket == 0 => {
+                return ret[..i].trim();
+            }
             _ if angle == 0
                 && paren == 0
                 && bracket == 0
@@ -784,12 +786,12 @@ pub(super) fn blood_trim_return_type_effects(ret: &str) -> &str {
             {
                 for kw in ["fails", "needs"] {
                     let end = i + kw.len();
-                    if slice[i..].starts_with(kw)
-                        && (end == slice.len()
+                    if ret[i..].starts_with(kw)
+                        && (end == ret.len()
                             || bytes[end].is_ascii_whitespace()
                             || bytes[end] == b'{')
                     {
-                        return slice[..i].trim();
+                        return ret[..i].trim();
                     }
                 }
             }
@@ -797,7 +799,7 @@ pub(super) fn blood_trim_return_type_effects(ret: &str) -> &str {
         }
         i += 1;
     }
-    slice.trim()
+    ret.trim()
 }
 
 /// Whether a Blood return type is empty, unit `()`, or an explicit HTTP
@@ -1028,7 +1030,7 @@ pub(super) fn blood_http_attr_anchors_200(text: &str) -> bool {
                         } else {
                             sig.return_type
                                 .as_deref()
-                                .is_some_and(blood_is_explicit_response_type)
+                                .is_none_or(blood_is_explicit_response_type)
                         }
                     }
                     None => false,
