@@ -269,6 +269,42 @@ fn parse_fingerprint_skew(value: &str) -> Result<crate::changes::FingerprintSkew
     crate::changes::FingerprintSkew::parse(value)
 }
 
+const FROM_REQUIRED_UNLESS: &[&str] = &[
+    "spec_a",
+    "spec_b",
+    "from_contract",
+    "to_contract",
+    "contract_a",
+    "contract_b",
+];
+
+const FROM_CONFLICTS: &[&str] = &[
+    "spec_a",
+    "spec_b",
+    "evidence_a",
+    "evidence_b",
+    "from_contract",
+    "to_contract",
+    "from_evidence",
+    "to_evidence",
+    "contract_a",
+    "contract_b",
+];
+
+const FILE_CONTRACT_CONFLICTS: &[&str] = &[
+    "from",
+    "to",
+    "spec",
+    "spec_a",
+    "spec_b",
+    "evidence_a",
+    "evidence_b",
+    "from_contract",
+    "to_contract",
+    "from_evidence",
+    "to_evidence",
+];
+
 /// Arguments for `nasca changes` (git revisions or plain-files comparison,
 /// standard report or port conformance gate).
 #[derive(Debug, Args)]
@@ -278,26 +314,8 @@ pub struct ChangesArgs {
     #[arg(
         long = "from",
         value_name = "REF",
-        required_unless_present_any = [
-            "spec_a",
-            "spec_b",
-            "from_contract",
-            "to_contract",
-            "contract_a",
-            "contract_b"
-        ],
-        conflicts_with_all = [
-            "spec_a",
-            "spec_b",
-            "evidence_a",
-            "evidence_b",
-            "from_contract",
-            "to_contract",
-            "from_evidence",
-            "to_evidence",
-            "contract_a",
-            "contract_b"
-        ]
+        required_unless_present_any = FROM_REQUIRED_UNLESS,
+        conflicts_with_all = FROM_CONFLICTS
     )]
     pub from: Option<String>,
 
@@ -414,19 +432,7 @@ pub struct ChangesArgs {
     #[arg(
         long = "contract-a",
         value_name = "PATH",
-        conflicts_with_all = [
-            "from",
-            "to",
-            "spec",
-            "spec_a",
-            "spec_b",
-            "evidence_a",
-            "evidence_b",
-            "from_contract",
-            "to_contract",
-            "from_evidence",
-            "to_evidence"
-        ]
+        conflicts_with_all = FILE_CONTRACT_CONFLICTS
     )]
     pub contract_a: Option<PathBuf>,
 
@@ -434,19 +440,7 @@ pub struct ChangesArgs {
     #[arg(
         long = "contract-b",
         value_name = "PATH",
-        conflicts_with_all = [
-            "from",
-            "to",
-            "spec",
-            "spec_a",
-            "spec_b",
-            "evidence_a",
-            "evidence_b",
-            "from_contract",
-            "to_contract",
-            "from_evidence",
-            "to_evidence"
-        ]
+        conflicts_with_all = FILE_CONTRACT_CONFLICTS
     )]
     pub contract_b: Option<PathBuf>,
 
