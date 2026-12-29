@@ -58,12 +58,90 @@ fn split_sse_literal_lines(content: &str, is_raw: bool) -> Vec<&str> {
 }
 
 fn is_raw_literal(text: &str, span: &StringSpan, language: AnchorLanguage) -> bool {
-    if span.quote == b'`' {
+    if language == AnchorLanguage::Go && span.quote == b'`' {
         return true;
     }
-    if language == AnchorLanguage::Rust && span.content_start >= 2 {
-        let prefix = &text[..span.content_start];
-        return prefix.ends_with("r\"") || prefix.ends_with("\"#") || prefix.contains("r#");
+    if language == AnchorLanguage::Rust && span.quote == b'"' {
+        let quote_start = span.content_start.saturating_sub(1);
+        let before = text[..quote_start].trim_end_matches('#');
+        if let Some(prefix) = before.strip_suffix('r') {
+            return prefix.is_empty()
+                || !prefix
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        }
+    }
+    false
+}
+
+/// Whether a bare SSE literal (`event: <name>` or `: ping`) has framing
+/// newlines or appears in an actual stream write/emit context (rejecting
+/// standalone prose/doc/log literals like `const doc = "event: progress"` or
+/// `log.Println(": ping")`).
+fn literal_has_sse_frame_context(
+    text: &str,
+    span: &StringSpan,
+    content: &str,
+    is_raw: bool,
+) -> bool {
+    let has_newline = if is_raw {
+        content.contains(['\n', '\r'])
+    } else {
+        content.contains(['\n', '\r']) || content.contains("\\n") || content.contains("\\r")
+    };
+    if has_newline {
+        return true;
+    }
+    let quote_start = span.content_start.saturating_sub(1);
+    let before = &text[..quote_start];
+    let line_start = before.rfind('\n').map_or(0, |pos| pos + 1);
+    let line_prefix = before[line_start..].trim_start();
+    if line_prefix.starts_with("yield ")
+        || line_prefix.starts_with("yield\t")
+        || line_prefix.contains("log.")
+        || line_prefix.contains("logger.")
+        || line_prefix.contains("console.")
+        || line_prefix.contains("Println(")
+        || line_prefix.contains("println!(")
+        || line_prefix.contains("eprintln!(")
+    {
+        return line_prefix.starts_with("yield");
+    }
+    let trimmed = before.trim_end();
+    if let Some(open_paren) = trimmed.rfind('(') {
+        let callee: String = trimmed[..open_paren]
+            .trim_end()
+            .chars()
+            .rev()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return matches!(
+            callee.as_str(),
+            "write"
+                | "Write"
+                | "WriteString"
+                | "write_all"
+                | "write_str"
+                | "Fprint"
+                | "Fprintf"
+                | "Fprintln"
+                | "Sprintf"
+                | "send"
+                | "Send"
+                | "emit"
+                | "Emit"
+                | "write_event"
+                | "writeEvent"
+                | "WriteEvent"
+                | "write_raw"
+                | "writeRaw"
+                | "WriteRaw"
+                | "push"
+        );
     }
     false
 }
@@ -247,7 +325,11 @@ fn literal_is_sse_event_field(
         // line/block names an SSE event type (`SseEvent` / `SSEEvent`).
         if field == "name" {
             let line_context = &text[..lhs.len()];
-            let recent = &line_context[line_context.len().saturating_sub(120)..];
+            let mut recent_start = line_context.len().saturating_sub(120);
+            while !line_context.is_char_boundary(recent_start) {
+                recent_start += 1;
+            }
+            let recent = &line_context[recent_start..];
             if recent.contains("SseEvent")
                 || recent.contains("SSEEvent")
                 || recent.contains("sse_event")
@@ -361,8 +443,10 @@ fn const_binding_in_sse_event_field(
             // Handle qualified access like `pkg.EventProgress`
             let before = if let Some(dot_lhs) = before.strip_suffix('.') {
                 let prefix_end = dot_lhs
-                    .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
-                    .map_or(0, |idx| idx + 1);
+                    .char_indices()
+                    .rev()
+                    .find(|&(_, c)| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+                    .map_or(0, |(idx, c)| idx + c.len_utf8());
                 dot_lhs[..prefix_end].trim_end()
             } else {
                 before
@@ -439,21 +523,24 @@ pub(super) fn sse_event_anchor_matches_with(
         let content = &text[span.content_start..span.content_end];
         let is_raw = is_raw_literal(text, span, language);
         let lines = split_sse_literal_lines(content, is_raw);
-        for line in &lines {
-            if line_matches_sse_event(line, event_name) {
-                return true;
-            }
-            if line_is_sse_event_format(line) {
-                let lit_end = (span.content_end + 1).min(text.len());
-                if format_arg_matches_event(
-                    &text[lit_end..],
-                    event_name,
-                    &bindings,
-                    &spans,
-                    text,
-                    lit_end,
-                ) {
+        let framed_ok = literal_has_sse_frame_context(text, span, content, is_raw);
+        if framed_ok {
+            for line in &lines {
+                if line_matches_sse_event(line, event_name) {
                     return true;
+                }
+                if line_is_sse_event_format(line) {
+                    let lit_end = (span.content_end + 1).min(text.len());
+                    if format_arg_matches_event(
+                        &text[lit_end..],
+                        event_name,
+                        &bindings,
+                        &spans,
+                        text,
+                        lit_end,
+                    ) {
+                        return true;
+                    }
                 }
             }
         }
@@ -484,6 +571,9 @@ pub(super) fn sse_heartbeat_anchor_matches_in(
     for span in &spans {
         let content = &text[span.content_start..span.content_end];
         let is_raw = is_raw_literal(text, span, language);
+        if !literal_has_sse_frame_context(text, span, content, is_raw) {
+            continue;
+        }
         for line in split_sse_literal_lines(content, is_raw) {
             if let Some(after_colon) = line.strip_prefix(':')
                 && after_colon.trim() == expected_body

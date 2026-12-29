@@ -4,7 +4,7 @@ use super::args::PortCompareSseArgs;
 use super::error::CliError;
 use super::handlers::write_stdout;
 use crate::core::evidence::Evidence;
-use crate::io::probe_runner::BaseUrlPolicy;
+use crate::io::probe_runner::{BaseUrlPolicy, validate_base_url};
 use crate::io::sse_probe::{
     SseClientOptions, SseCompareReport, SseProbeError, SseReconcileOutcome, compare_sse_reports,
     execute_sse_plan, load_sse_probe_plan, reconcile_sse_report,
@@ -80,15 +80,24 @@ pub(super) fn run_compare_sse(
         ..SseClientOptions::default()
     };
 
+    // Fail closed on both base URLs (and validate --evidence) before sending
+    // any live request to either server.
+    validate_base_url(&args.original, options.policy)
+        .map_err(|err| CliError::with_exit_code("fence_refused", err.to_string(), 1))?;
+    validate_base_url(&args.ported, options.policy)
+        .map_err(|err| CliError::with_exit_code("fence_refused", err.to_string(), 1))?;
+    let loaded_grades = match &args.evidence {
+        Some(ev_arg) => Some(load_sse_evidence_grades(&resolve(ev_arg))?),
+        None => None,
+    };
+
     let orig_streams = execute_sse_plan(&args.original, &plan, &options).map_err(sse_cli_error)?;
     let port_streams = execute_sse_plan(&args.ported, &plan, &options).map_err(sse_cli_error)?;
     let report = compare_sse_reports(&plan, &orig_streams, &port_streams);
 
     let mut reconciled = Vec::new();
     let mut updated_evidence: Option<SseEvidenceFile> = None;
-    if let Some(ev_arg) = &args.evidence {
-        let ev_path = resolve(ev_arg);
-        let grades = load_sse_evidence_grades(&ev_path)?;
+    if let Some(grades) = loaded_grades {
         let outcomes: Vec<SseReconcileOutcome> = reconcile_sse_report(&grades, &report);
         let mut next_entries = Vec::with_capacity(outcomes.len());
         for outcome in outcomes {

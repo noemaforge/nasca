@@ -253,6 +253,55 @@ fn sse_anchors_reject_comments_prose_and_mismatched_names() {
         &AnchorTarget::sse_heartbeat(": ping"),
         r#"fmt.Fprint(w, "hint: ping\n\n")"#,
     ));
+    // Bare non-SSE prose / log strings must fail.
+    assert!(!matches_span(
+        "go",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_event("progress"),
+        r#"const doc = "event: progress""#,
+    ));
+    assert!(!matches_span(
+        "go",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_heartbeat(": ping"),
+        r#"log.Println(": ping")"#,
+    ));
+}
+
+#[test]
+fn sse_anchors_handle_utf8_boundaries_js_templates_and_rust_raw_prefixes() {
+    // Multi-byte UTF-8 near the 120-byte window before `name:` must not panic.
+    let prefix = "é".repeat(70);
+    let blood_utf8 = format!("let note = \"{prefix}\"\nlet ev = SseEvent {{ name: \"progress\" }}");
+    assert!(matches_span(
+        "blood",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_event("progress"),
+        &blood_utf8,
+    ));
+    // Non-ASCII character immediately preceding qualified const access must not panic.
+    let go_utf8 =
+        "const ProgressEvent = \"progress\"\n// noop\nlet msg = \"é\" + pkg.ProgressEvent";
+    let _ = matches_span(
+        "go",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_event("progress"),
+        go_utf8,
+    );
+    // Single-line JS template literal with escaped `\n` splits properly.
+    assert!(matches_span(
+        "js",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_event("progress"),
+        "res.write(`event: progress\\ndata: ${x}\\n\\n`)",
+    ));
+    // Earlier `r#type` must not mark a later normal Rust string as raw.
+    assert!(matches_span(
+        "rs",
+        ElementKind::ResponseField,
+        &AnchorTarget::sse_event("progress"),
+        "let _ = r#type;\nlet frame = \"event: progress\\ndata: {}\\n\\n\";",
+    ));
 }
 
 // ---------------------------------------------------------------------------
