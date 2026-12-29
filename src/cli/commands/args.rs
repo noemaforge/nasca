@@ -242,15 +242,20 @@ pub struct RefreshArgs {
 pub enum ProfileArg {
     /// Existing breaking/review/non-breaking change report.
     Standard,
-    /// Strict port conformance gate over structural fingerprints.
+    /// Strict HTTP port conformance gate over structural fingerprints.
     Port,
+    /// Strict CLI port conformance gate over `CliContractDoc` documents.
+    CliPort,
 }
 
-impl From<ProfileArg> for crate::changes::ChangeProfile {
-    fn from(value: ProfileArg) -> Self {
-        match value {
-            ProfileArg::Standard => Self::Standard,
-            ProfileArg::Port => Self::Port,
+impl ProfileArg {
+    /// Convert HTTP-backed profiles into [`crate::changes::ChangeProfile`].
+    #[must_use]
+    pub const fn to_http_profile(self) -> Option<crate::changes::ChangeProfile> {
+        match self {
+            Self::Standard => Some(crate::changes::ChangeProfile::Standard),
+            Self::Port => Some(crate::changes::ChangeProfile::Port),
+            Self::CliPort => None,
         }
     }
 }
@@ -265,12 +270,21 @@ fn parse_fingerprint_skew(value: &str) -> Result<crate::changes::FingerprintSkew
 #[derive(Debug, Args)]
 pub struct ChangesArgs {
     /// Older git revision (commit, branch, tag, or remote ref). Required in
-    /// git mode; mutually exclusive with --spec-a/--spec-b.
+    /// git mode; mutually exclusive with --spec-a/--spec-b and --from-contract/--to-contract.
     #[arg(
         long = "from",
         value_name = "REF",
-        required_unless_present_any = ["spec_a", "spec_b"],
-        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+        required_unless_present_any = ["spec_a", "spec_b", "from_contract", "to_contract"],
+        conflicts_with_all = [
+            "spec_a",
+            "spec_b",
+            "evidence_a",
+            "evidence_b",
+            "from_contract",
+            "to_contract",
+            "from_evidence",
+            "to_evidence"
+        ]
     )]
     pub from: Option<String>,
 
@@ -279,7 +293,16 @@ pub struct ChangesArgs {
     #[arg(
         long = "to",
         value_name = "REF",
-        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+        conflicts_with_all = [
+            "spec_a",
+            "spec_b",
+            "evidence_a",
+            "evidence_b",
+            "from_contract",
+            "to_contract",
+            "from_evidence",
+            "to_evidence"
+        ]
     )]
     pub to: Option<String>,
 
@@ -289,7 +312,16 @@ pub struct ChangesArgs {
     #[arg(
         long = "spec",
         value_name = "PATH",
-        conflicts_with_all = ["spec_a", "spec_b", "evidence_a", "evidence_b"]
+        conflicts_with_all = [
+            "spec_a",
+            "spec_b",
+            "evidence_a",
+            "evidence_b",
+            "from_contract",
+            "to_contract",
+            "from_evidence",
+            "to_evidence"
+        ]
     )]
     pub spec: Option<PathBuf>,
 
@@ -298,7 +330,7 @@ pub struct ChangesArgs {
         long = "spec-a",
         value_name = "PATH",
         requires = "spec_b",
-        conflicts_with_all = ["from", "to", "spec"]
+        conflicts_with_all = ["from", "to", "spec", "from_contract", "to_contract", "from_evidence", "to_evidence"]
     )]
     pub spec_a: Option<PathBuf>,
 
@@ -307,7 +339,7 @@ pub struct ChangesArgs {
         long = "spec-b",
         value_name = "PATH",
         requires = "spec_a",
-        conflicts_with_all = ["from", "to", "spec"]
+        conflicts_with_all = ["from", "to", "spec", "from_contract", "to_contract", "from_evidence", "to_evidence"]
     )]
     pub spec_b: Option<PathBuf>,
 
@@ -317,7 +349,7 @@ pub struct ChangesArgs {
         long = "evidence-a",
         value_name = "PATH",
         requires = "spec_a",
-        conflicts_with_all = ["from", "to", "spec"]
+        conflicts_with_all = ["from", "to", "spec", "from_contract", "to_contract", "from_evidence", "to_evidence"]
     )]
     pub evidence_a: Option<PathBuf>,
 
@@ -327,9 +359,43 @@ pub struct ChangesArgs {
         long = "evidence-b",
         value_name = "PATH",
         requires = "spec_b",
-        conflicts_with_all = ["from", "to", "spec"]
+        conflicts_with_all = ["from", "to", "spec", "from_contract", "to_contract", "from_evidence", "to_evidence"]
     )]
     pub evidence_b: Option<PathBuf>,
+
+    /// CLI-port profile: older `cli-contract.json` path.
+    #[arg(
+        long = "from-contract",
+        value_name = "PATH",
+        conflicts_with_all = ["from", "to", "spec", "spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub from_contract: Option<PathBuf>,
+
+    /// CLI-port profile: newer `cli-contract.json` path.
+    #[arg(
+        long = "to-contract",
+        value_name = "PATH",
+        conflicts_with_all = ["from", "to", "spec", "spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub to_contract: Option<PathBuf>,
+
+    /// CLI-port profile: optional older evidence sidecar (`cli-evidence.json`
+    /// or `CliDocPortEvidence` JSON).
+    #[arg(
+        long = "from-evidence",
+        value_name = "PATH",
+        conflicts_with_all = ["from", "to", "spec", "spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub from_evidence: Option<PathBuf>,
+
+    /// CLI-port profile: optional newer evidence sidecar (`cli-evidence.json`
+    /// or `CliDocPortEvidence` JSON).
+    #[arg(
+        long = "to-evidence",
+        value_name = "PATH",
+        conflicts_with_all = ["from", "to", "spec", "spec_a", "spec_b", "evidence_a", "evidence_b"]
+    )]
+    pub to_evidence: Option<PathBuf>,
 
     /// Path or name of the `vimanam` CLI binary for the structural diff
     /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
@@ -505,23 +571,59 @@ pub struct PortCompareProbesArgs {
     pub port: PathBuf,
 }
 
+/// Brief profile accepted by `nasca port brief --profile`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum PortBriefProfileArg {
+    /// Per-operation OpenAPI port briefs from `.nasca/state.db` (default).
+    #[default]
+    Http,
+    /// Per-command CLI port briefs from a `cli-contract.json` document.
+    Cli,
+}
+
 /// Arguments for `nasca port brief`.
 #[derive(Debug, Args)]
 pub struct PortBriefArgs {
-    /// Select an operation by operationId, `METHOD /path`, canonical pointer,
-    /// or slug. Repeatable; the default selects every operation.
+    /// Brief profile: `http` (default) writes OpenAPI operation briefs; `cli`
+    /// writes per-command CLI port briefs from `--contract`.
+    #[arg(
+        long = "profile",
+        value_enum,
+        default_value = "http",
+        value_name = "PROFILE"
+    )]
+    pub profile: PortBriefProfileArg,
+
+    /// HTTP profile: select an operation by operationId, `METHOD /path`,
+    /// canonical pointer, or slug. Repeatable; the default selects every
+    /// operation.
     #[arg(long = "operation", value_name = "SELECTOR")]
     pub operations: Vec<String>,
 
-    /// Embed the generated probe step for each selected operation.
+    /// HTTP profile: embed the generated probe step for each selected operation.
     #[arg(long = "probe-steps")]
     pub probe_steps: bool,
 
-    /// New or empty output directory for the port brief bundle.
-    #[arg(long = "out", value_name = "DIR", required = true)]
-    pub out: PathBuf,
+    /// CLI profile: path to a concrete `cli-contract.json` document.
+    #[arg(long = "contract", value_name = "PATH")]
+    pub contract: Option<PathBuf>,
 
-    /// Sign the manifest with this secret key file (see `nasca keygen`).
+    /// CLI profile: optional source repository checkout for repo-confined
+    /// citation excerpts.
+    #[arg(long = "source", value_name = "REPO")]
+    pub source: Option<PathBuf>,
+
+    /// CLI profile: optional subset filter of command paths (comma-separated
+    /// or repeatable, e.g. `serve,db.migrate`).
+    #[arg(long = "commands", value_name = "COMMANDS", value_delimiter = ',')]
+    pub commands: Vec<String>,
+
+    /// New or empty output directory for the port brief bundle. Required for
+    /// `--profile http`; defaults to `cli-port-briefs` for `--profile cli`.
+    #[arg(long = "out", value_name = "DIR")]
+    pub out: Option<PathBuf>,
+
+    /// HTTP profile: sign the manifest with this secret key file (see `nasca keygen`).
     #[arg(long = "sign-key", value_name = "PATH")]
     pub sign_key: Option<PathBuf>,
 }
