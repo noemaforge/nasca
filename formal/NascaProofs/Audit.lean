@@ -32,6 +32,7 @@ import NascaProofs.Serve
 import NascaProofs.CliContract
 import NascaProofs.CliFingerprint
 import NascaProofs.CliPortGate
+import NascaProofs.SseContract
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -879,3 +880,24 @@ import NascaProofs.CliPortGate
 #print axioms Nasca.CliPortGate.cli_missing_evidence_fails
 #print axioms Nasca.CliPortGate.cli_stale_evidence_fails
 #print axioms Nasca.CliPortGate.cli_uncovered_evidence_fails
+
+#print axioms Nasca.SseContract.sse_fingerprint_events_sorted
+#print axioms Nasca.SseContract.sse_fingerprint_events_unique
+#print axioms Nasca.SseContract.sse_fingerprint_deterministic
+#print axioms Nasca.SseContract.sse_prose_edit_invariant
+#print axioms Nasca.SseContract.sse_fingerprint_perm_invariant
+#print axioms Nasca.SseContract.sse_diff_nil_iff_eq
+#print axioms Nasca.SseContract.sse_dropped_event_detected
+#print axioms Nasca.SseContract.sse_added_event_detected
+#print axioms Nasca.SseContract.sse_event_changed_detected
+#print axioms Nasca.SseContract.sse_payload_schema_change_detected
+#print axioms Nasca.SseContract.sse_reconnect_change_detected
+#print axioms Nasca.SseContract.sse_terminal_change_detected
+#print axioms Nasca.SseContract.sse_reset_change_detected
+#print axioms Nasca.SseContract.sse_id_ordering_change_detected
+#print axioms Nasca.SseContract.compare_self_nil
+#print axioms Nasca.SseContract.compare_nil_iff_norm_eq
+#print axioms Nasca.SseContract.validate_ignores_heartbeats
+#print axioms Nasca.SseContract.validate_monotonic_rejects_decrease
+#print axioms Nasca.SseContract.validate_terminal_rejects_trailing_event
+#print axioms Nasca.SseContract.validate_undeclared_event_detected
