@@ -31,6 +31,9 @@ import OracleExport.ConstraintVectors
 import OracleExport.GapSummaryVectors
 import OracleExport.SecurityVectors
 import OracleExport.ServeVectors
+import OracleExport.CliContractVectors
+import OracleExport.CliFingerprintVectors
+import OracleExport.CliPortGateVectors
 
 open Nasca.Oracle
 
@@ -57,7 +60,10 @@ def allVectors : List Vectors := [
   ConstraintVectors.vectors,
   GapSummaryVectors.vectors,
   SecurityVectors.vectors,
-  ServeVectors.vectors
+  ServeVectors.vectors,
+  CliContractVectors.vectors,
+  CliFingerprintVectors.vectors,
+  CliPortGateVectors.vectors
 ]
 
 def main (args : List String) : IO UInt32 := do

@@ -29,6 +29,9 @@ import NascaProofs.Constraint
 import NascaProofs.GapSummary
 import NascaProofs.Security
 import NascaProofs.Serve
+import NascaProofs.CliContract
+import NascaProofs.CliFingerprint
+import NascaProofs.CliPortGate
 
 #print axioms merge_comm
 #print axioms merge_assoc
@@ -808,3 +811,71 @@ import NascaProofs.Serve
 #print axioms Nasca.Serve.resolve_mem
 #print axioms Nasca.Serve.sent_passed_the_fence
 #print axioms Nasca.Serve.offered_is_reachable
+
+#print axioms Nasca.CliContract.natLt_strictLinearOrder
+#print axioms Nasca.CliContract.natListLt_strictLinearOrder
+#print axioms Nasca.CliContract.natPairLt_strictLinearOrder
+#print axioms Nasca.CliContract.configFormatRank_injective
+#print axioms Nasca.CliContract.outputChannelRank_injective
+#print axioms Nasca.CliContract.configFormatLt_strictLinearOrder
+#print axioms Nasca.CliContract.strictLinearOrder_asymm
+#print axioms Nasca.CliContract.strictLinearOrder_eq_of_not_lt
+#print axioms Nasca.CliContract.sortByOrder_sorted
+#print axioms Nasca.CliContract.perm_sortByOrder
+#print axioms Nasca.CliContract.sortByOrder_eq_of_perm
+#print axioms Nasca.CliContract.sortUniqueByOrder_strictlySorted
+#print axioms Nasca.CliContract.mem_sortUniqueByOrder_iff
+#print axioms Nasca.CliContract.sortUniqueByOrder_eq_of_mem_iff
+#print axioms Nasca.CliContract.sortUniqueByOrder_eq_of_perm
+#print axioms Nasca.CliContract.precedenceRank_strict
+#print axioms Nasca.CliContract.precedenceRank_injective
+#print axioms Nasca.CliContract.flag_wins
+#print axioms Nasca.CliContract.env_beats_config
+#print axioms Nasca.CliContract.config_beats_default
+#print axioms Nasca.CliContract.default_fallback
+#print axioms Nasca.CliContract.none_when_all_absent
+#print axioms Nasca.CliContract.resolveEffectiveValue_none_iff
+#print axioms Nasca.CliContract.hasConflict_symm
+#print axioms Nasca.CliContract.hasConflict_of_mem
+#print axioms Nasca.CliContract.activeFlagsConflict_of_pair
+#print axioms Nasca.CliContract.sortUniqueNat_perm_invariant
+#print axioms Nasca.CliContract.sortUniqueFormats_perm_invariant
+
+#print axioms Nasca.CliFingerprint.outputViewLt_strictLinearOrder
+#print axioms Nasca.CliFingerprint.diffCommands_eq_nil_iff
+#print axioms Nasca.CliFingerprint.diffConfigKeys_eq_nil_iff
+#print axioms Nasca.CliFingerprint.hasCommandPath_true_iff
+#print axioms Nasca.CliFingerprint.hasConfigKeyPath_true_iff
+#print axioms Nasca.CliFingerprint.cli_fingerprint_deterministic
+#print axioms Nasca.CliFingerprint.cli_prose_edit_invariant
+#print axioms Nasca.CliFingerprint.canonicalCommand_perm_invariant
+#print axioms Nasca.CliFingerprint.canonicalConfigSchema_perm_invariant
+#print axioms Nasca.CliFingerprint.cli_fingerprint_perm_invariant
+#print axioms Nasca.CliFingerprint.cli_fingerprint_commands_perm
+#print axioms Nasca.CliFingerprint.cli_diff_nil_iff_structural_eq
+#print axioms Nasca.CliFingerprint.cli_diff_nil_iff_eq
+#print axioms Nasca.CliFingerprint.command_added_detected
+#print axioms Nasca.CliFingerprint.command_missing_detected
+#print axioms Nasca.CliFingerprint.findCommandByPath_spec
+#print axioms Nasca.CliFingerprint.findConfigKeyByPath_spec
+#print axioms Nasca.CliFingerprint.command_changed_detected
+#print axioms Nasca.CliFingerprint.config_key_added_detected
+#print axioms Nasca.CliFingerprint.config_key_missing_detected
+#print axioms Nasca.CliFingerprint.config_key_changed_detected
+#print axioms Nasca.CliFingerprint.config_formats_changed_detected
+#print axioms Nasca.CliFingerprint.contract_name_changed_detected
+
+#print axioms Nasca.CliPortGate.scopeCliFingerprint_version
+#print axioms Nasca.CliPortGate.cliDeltasAllowed_zeroFlags
+#print axioms Nasca.CliPortGate.cliEvidenceGap_eq_false_iff
+#print axioms Nasca.CliPortGate.scopeCliFingerprint_mem_iff
+#print axioms Nasca.CliPortGate.cli_delta_count_conservation
+#print axioms Nasca.CliPortGate.cli_zero_flag_pass_iff
+#print axioms Nasca.CliPortGate.cli_skew_priority
+#print axioms Nasca.CliPortGate.cli_evidence_priority
+#print axioms Nasca.CliPortGate.cli_drift_exit_code
+#print axioms Nasca.CliPortGate.cli_scoped_subset_sound
+#print axioms Nasca.CliPortGate.cli_scoped_commands_only
+#print axioms Nasca.CliPortGate.cli_missing_evidence_fails
+#print axioms Nasca.CliPortGate.cli_stale_evidence_fails
+#print axioms Nasca.CliPortGate.cli_uncovered_evidence_fails
