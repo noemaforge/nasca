@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
 ### Added
 
 - Top-level array request bodies: `RequestBodyDraft` now accepts `items` (instead
@@ -33,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*_test.blood`, `tests/`, and `testdata/` by default unless
   `--include-tests` is passed.
 
+### Changed
+
+- Refactored oversized source modules and consolidated the integration test suite
+  (#215), and refreshed README, crate metadata, CLI help, and documentation
+  positioning around citation verification, OpenAPI 3.1 generation, and
+  cross-language API port gating.
+
 ### Fixed
 
 - Blood `Header { name: "<literal>", value: ... }` struct literals now anchor
@@ -46,7 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request header and `api_key` anchoring now resolves unambiguous constant and
   config-default header-name bindings (including Go `const` / `var` / empty-check
   defaults and Blood `const` / field defaults / simple `str` getters) across the
-  cited span, file, non-test siblings, and referenced same-repo packages (#211).
+  cited span, file, non-test siblings, and referenced same-repo packages (#211),
+  including Go conditional `New()` self-alias defaults and standalone
+  `matches_target_in` header binding checks (#214).
   Binding resolution is repo-confined, symlink-safe, and bounded, and fails
   closed on ambiguity, cycles, runtime expressions, foreign requests, and
   setters. Modelled with `BindingRhs`, `resolve`, and `keyAnchorsWith` in
@@ -1088,7 +1099,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CLI and MCP reference, evidence and citations, adapters, probing, benchmarks,
   and the Lean proofs.
 
-[Unreleased]: https://github.com/noemaforge/nasca/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/noemaforge/nasca/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/noemaforge/nasca/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/noemaforge/nasca/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/noemaforge/nasca/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/noemaforge/nasca/compare/v0.6.0...v0.7.0

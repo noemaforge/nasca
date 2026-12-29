@@ -50,7 +50,7 @@ option, prebuilt binaries per release, and where to put completion scripts.
 ## Quickstart
 
 ```bash
-nasca --version                 # nasca 0.9.0
+nasca --version                 # nasca 0.10.0
 nasca demo                      # bundled axum fixture, offline, no model calls
 ```
 
@@ -157,7 +157,7 @@ Start with:
 - **[Installation](https://vimanam.dev/nasca/installation/)** · **[Quickstart](https://vimanam.dev/nasca/quickstart/)** · **[Five-minute walkthrough](https://vimanam.dev/nasca/walkthrough/)**
 - **[CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)** · **[Evidence and citations](https://vimanam.dev/nasca/evidence-and-citations/)** · **[Trust model](https://vimanam.dev/nasca/trust-model/)**
 - **[Framework adapters](https://vimanam.dev/nasca/adapters/)** · **[Support matrix](https://vimanam.dev/nasca/framework-support/)** · **[Live probing](https://vimanam.dev/nasca/probing/)**
-- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-9-0/)**
+- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-10-0/)**
 
 ## GitHub Action
 
@@ -181,10 +181,9 @@ rules are in the [CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)
 ## Honest limits
 
 - **Early development.** Built-in discovery covers Rust `axum`, Python Home
-  Assistant views, Express, FastAPI, Go `net/http`/`chi`, and (on `main`,
-  upcoming `0.10.0`) Blood; other frameworks use the citation-gated
-  `register-route` fallback (including Gleam, Next.js App Router, and Django on
-  `main`).
+  Assistant views, Express, FastAPI, Go `net/http`/`chi`, and Blood; other
+  frameworks use the citation-gated `register-route` fallback (including Gleam,
+  Next.js App Router, and Django).
 - **HTTP-focused today.** CLI, MCP/JSON-RPC, SQLite/storage, and SSE contract
   profiles are tracked on the issue tracker for upcoming releases; non-HTTP
   repositories can already use `verify-citations` and

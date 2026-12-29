@@ -1,0 +1,85 @@
+---
+title: "Nasca 0.10.0"
+description: "Built-in Blood discovery adapter, Blood response headers and cross-file const header resolution, Gleam/Next.js App Router/Django register-route anchors, top-level array request bodies, and 764 audited Lean theorems."
+sidebar:
+  label: "0.10.0"
+  order: 0
+---
+
+import { Badge } from '@astrojs/starlight/components';
+
+Nasca 0.10.0 adds a built-in Blood discovery adapter, fixes Blood response
+header and cross-file constant header anchoring, extends `register-route` and
+standalone `verify` to Gleam, Next.js App Router, and Django, and adds
+top-level array request bodies. The Lean audit now covers 764 theorems. As
+before, the binary makes no model calls.
+
+For the full list, see the [0.10.0 changelog entry](https://github.com/noemaforge/nasca/blob/main/CHANGELOG.md#0100---2026-12-29).
+
+Install or upgrade with `brew install noemaforge/tap/nasca` /
+`brew upgrade nasca`, or `cargo install nasca --locked`. See
+[Installation](../installation.mdx) for other options.
+
+## Before you upgrade
+
+<Badge text="Changed" variant="caution" />
+
+- **Workflows that pin the Action** (`noemaforge/nasca@v0.9.0`) need the new
+  tag.
+
+The workspace format and the format of `evidence.json` do not change.
+
+## Blood discovery and header anchoring
+
+<Badge text="Added" variant="success" /> <Badge text="Fixed" variant="note" />
+
+- **Built-in `blood` adapter (#212):** `nasca discover` discovers HTTP routes
+  from `http.RouterBuilder` (`add` / `add_with_plan`, including `Route.of`
+  dispatch resolution and handler `schema_seeds`) and `@derive(http.Api)`
+  services (`@http.get` .. `@http.options`), plus `@derive(std.Json)` shared
+  schemas with `@std.Json(...)` field attributes. Test files and directories
+  are excluded by default unless `--include-tests` is passed.
+- **Blood response headers (#210):** `Header { name: "<literal>", value: ... }`
+  struct literals (including qualified `wire.Header { ... }` forms and
+  multiline literals without a trailing comma) anchor `HeaderUse::Set` in
+  either field order without leaking into `HeaderUse::Read` or `ApiKey`.
+- **Constant and field header-name resolution (#211, #214):** request header
+  and `api_key` anchoring resolves unambiguous constant and config-default
+  header-name bindings (including Go `const` / `var` / conditional `New()`
+  defaults, standalone `matches_target_in` checks, and Blood `const` / field
+  defaults / simple `str` getters) across the cited span, file, non-test
+  siblings, and referenced same-repo packages.
+
+## More frameworks in `register-route`
+
+<Badge text="Added" variant="success" />
+
+`register-route` and standalone `verify` now accept:
+
+- **Gleam** segment-list pattern arms (`Get, ["nodes"] -> ...`,
+  `http.Get, ["nodes", id] -> ...`, `["nodes"], Post -> ...`).
+- **Next.js App Router** file-path plus top-level export handlers
+  (`app/.../route.ts`).
+- **Django** inline wrappers plus repo-confined `urls.py` -> `views.py`
+  resolution for decorated function views and CBV `.as_view()` classes.
+
+All three are modeled and proved in `formal/NascaProofs/RouteAnchor.lean`,
+bringing the Lean audit to 764 public theorems. See
+[Adapters](../adapters.mdx) and
+[Evidence and citations](../evidence-and-citations.mdx).
+
+## Request bodies that are lists
+
+<Badge text="Added" variant="success" />
+
+`RequestBodyDraft` now accepts `items` (instead of `schema_ref` or
+`properties`), mirroring list responses from #209 across citation anchoring,
+pruning, OpenAPI emission, standalone strict verification, completeness,
+explorer references, semantic checks, probe-plan example generation, and the
+port gate.
+
+## Known limits
+
+- A generated probe plan gives no `save` hint for a list response.
+- Allowed values, bounds and patterns cannot be set directly on the entries of a
+  list. Put them on a shared schema.
