@@ -542,3 +542,153 @@ fn dogfood_discover_brief_template_and_cli_port_gate_exit_codes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn round_trip_discover_evidence_compare_cli_and_changes_gate_with_relative_bins() {
+    let dir = scratch_dir("round-trip-218-219");
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let disc_dir = dir.join("disc");
+    let briefs_dir = dir.join("briefs");
+    let updated_ev = dir.join("updated-evidence.json");
+    let work = dir.join("work");
+
+    // 1. Discover Nasca CLI contract + cli-evidence.json (#218).
+    let disc = run_nasca(&[
+        "--repo",
+        repo_root.to_str().unwrap(),
+        "--json",
+        "discover",
+        "--profile",
+        "cli",
+        "--out",
+        disc_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(disc.status.code(), Some(0), "{disc:?}");
+    let contract_path = disc_dir.join("cli-contract.json");
+    let sidecar_ev = disc_dir.join("cli-evidence.json");
+
+    // 2. Scope briefs to `init`.
+    let brief = run_nasca(&[
+        "--json",
+        "port",
+        "brief",
+        "--profile",
+        "cli",
+        "--contract",
+        contract_path.to_str().unwrap(),
+        "--commands",
+        "init",
+        "--out",
+        briefs_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(brief.status.code(), Some(0), "{brief:?}");
+
+    // 3. Create executable scripts invoked via RELATIVE `./orig.sh` / `./port.sh`.
+    write_exec(&dir.join("orig.sh"), "#!/bin/sh\necho ok\nexit 0\n");
+    write_exec(&dir.join("port.sh"), "#!/bin/sh\necho ok\nexit 0\n");
+    fs::write(
+        dir.join("plan.toml"),
+        r#"
+[[step]]
+id = "init-ok"
+command_path = ["init"]
+args = ["init"]
+expect_exit = 0
+"#,
+    )
+    .expect("write plan");
+
+    // Run from `dir` with relative `./orig.sh` and `./port.sh` AND #218 `cli-evidence.json`.
+    let cmp = Command::new(nasca_bin())
+        .current_dir(&dir)
+        .args([
+            "--json",
+            "port",
+            "compare-cli",
+            "--plan",
+            "plan.toml",
+            "--original",
+            "./orig.sh",
+            "--ported",
+            "./port.sh",
+            "--work-dir",
+            work.to_str().unwrap(),
+            "--evidence",
+            sidecar_ev.to_str().unwrap(),
+            "--out",
+            updated_ev.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run compare-cli with relative binaries");
+    assert_eq!(cmp.status.code(), Some(0), "{cmp:?}");
+    let cmp_json = parse_json_stdout(&cmp);
+    assert_eq!(cmp_json["report"]["all_passed"], true);
+    assert_eq!(
+        cmp_json["reconciliation"]["updates"][0]["command_path"],
+        json!(["init"])
+    );
+    assert_eq!(
+        cmp_json["reconciliation"]["updates"][0]["previous"],
+        "cited"
+    );
+    assert_eq!(
+        cmp_json["reconciliation"]["updates"][0]["next"],
+        "observed:1"
+    );
+
+    // Unprobed commands from cli-evidence.json must be preserved in `--out`.
+    let persisted: Value = serde_json::from_str(&fs::read_to_string(&updated_ev).unwrap()).unwrap();
+    let entries = persisted["evidence"].as_array().unwrap();
+    assert!(entries.len() > 1, "unprobed commands must be preserved");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["command_path"] == json!(["doctor"]) && e["grade"] == "cited")
+    );
+
+    // 4. Pass compare-cli's `--out` evidence JSON into `changes --profile cli-port`.
+    let gate_pass = run_nasca(&[
+        "--json",
+        "changes",
+        "--profile",
+        "cli-port",
+        "--from-contract",
+        contract_path.to_str().unwrap(),
+        "--to-contract",
+        contract_path.to_str().unwrap(),
+        "--to-evidence",
+        updated_ev.to_str().unwrap(),
+        "--briefs",
+        briefs_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(gate_pass.status.code(), Some(0), "{gate_pass:?}");
+
+    // 5. Bare array with `inferred` grade fails gate with exit 4 (uncovered).
+    let inferred_ev = dir.join("inferred.json");
+    fs::write(
+        &inferred_ev,
+        serde_json::to_string(&json!([
+            { "command_path": ["init"], "grade": "inferred" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let gate_inf = run_nasca(&[
+        "--json",
+        "changes",
+        "--profile",
+        "cli-port",
+        "--from-contract",
+        contract_path.to_str().unwrap(),
+        "--to-contract",
+        contract_path.to_str().unwrap(),
+        "--to-evidence",
+        inferred_ev.to_str().unwrap(),
+        "--briefs",
+        briefs_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(gate_inf.status.code(), Some(4), "{gate_inf:?}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

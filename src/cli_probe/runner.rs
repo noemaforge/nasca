@@ -1,6 +1,6 @@
 //! Isolated child-process execution for differential CLI probing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -128,10 +128,18 @@ pub fn run_cli_probe_step(
             path: fixture_dir.clone(),
             source,
         })?;
-        copy_dir_confined(&canon_fixture, &canon_fixture, &canon_workdir)?;
+        let mut ancestors = BTreeSet::new();
+        ancestors.insert(canon_fixture.clone());
+        copy_dir_confined(
+            &canon_fixture,
+            &canon_fixture,
+            &canon_workdir,
+            &mut ancestors,
+        )?;
     }
 
-    let mut cmd = Command::new(binary);
+    let resolved_binary = resolve_executable_path(binary);
+    let mut cmd = Command::new(&resolved_binary);
     cmd.args(&step.args)
         .current_dir(&canon_workdir)
         .envs(&step.env)
@@ -251,7 +259,28 @@ fn wait_with_timeout(
     }
 }
 
-fn copy_dir_confined(root: &Path, src: &Path, dst: &Path) -> Result<(), CliProbeError> {
+fn resolve_executable_path(binary: &Path) -> PathBuf {
+    if binary.is_absolute() {
+        return binary.to_path_buf();
+    }
+    let has_separator = binary.components().count() > 1;
+    if has_separator || binary.exists() {
+        if let Ok(canon) = fs::canonicalize(binary) {
+            return canon;
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            return cwd.join(binary);
+        }
+    }
+    binary.to_path_buf()
+}
+
+fn copy_dir_confined(
+    root: &Path,
+    src: &Path,
+    dst: &Path,
+    ancestors: &mut BTreeSet<PathBuf>,
+) -> Result<(), CliProbeError> {
     let entries = fs::read_dir(src).map_err(|source| CliProbeError::Io {
         path: src.to_path_buf(),
         source,
@@ -275,11 +304,19 @@ fn copy_dir_confined(root: &Path, src: &Path, dst: &Path) -> Result<(), CliProbe
                 source,
             })?;
             if target_meta.is_dir() {
+                if !ancestors.insert(target.clone()) {
+                    return Err(CliProbeError::UnsafePath {
+                        path: src_path,
+                        reason: "fixture directory symlink cycle detected".to_owned(),
+                    });
+                }
                 fs::create_dir_all(&dst_path).map_err(|source| CliProbeError::Io {
                     path: dst_path.clone(),
                     source,
                 })?;
-                copy_dir_confined(root, &target, &dst_path)?;
+                let res = copy_dir_confined(root, &target, &dst_path, ancestors);
+                ancestors.remove(&target);
+                res?;
             } else if target_meta.is_file() {
                 fs::copy(&target, &dst_path).map_err(|source| CliProbeError::Io {
                     path: dst_path,
@@ -287,11 +324,23 @@ fn copy_dir_confined(root: &Path, src: &Path, dst: &Path) -> Result<(), CliProbe
                 })?;
             }
         } else if file_type.is_dir() {
+            let canon_dir = fs::canonicalize(&src_path).map_err(|source| CliProbeError::Io {
+                path: src_path.clone(),
+                source,
+            })?;
+            if !ancestors.insert(canon_dir.clone()) {
+                return Err(CliProbeError::UnsafePath {
+                    path: src_path,
+                    reason: "fixture directory cycle detected".to_owned(),
+                });
+            }
             fs::create_dir_all(&dst_path).map_err(|source| CliProbeError::Io {
                 path: dst_path.clone(),
                 source,
             })?;
-            copy_dir_confined(root, &src_path, &dst_path)?;
+            let res = copy_dir_confined(root, &src_path, &dst_path, ancestors);
+            ancestors.remove(&canon_dir);
+            res?;
         } else if file_type.is_file() {
             fs::copy(&src_path, &dst_path).map_err(|source| CliProbeError::Io {
                 path: dst_path,

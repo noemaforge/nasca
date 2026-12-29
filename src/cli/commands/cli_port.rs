@@ -337,20 +337,47 @@ fn load_evidence_status(
         )
     })?;
 
-    if value
-        .get("evidence")
-        .is_some_and(serde_json::Value::is_array)
-    {
-        let sidecar: DiscoverCliEvidenceSidecar = serde_json::from_value(value).map_err(|err| {
+    if value.is_array() {
+        let entries: Vec<CliEvidenceFileEntry> = serde_json::from_value(value).map_err(|err| {
             CliError::with_exit_code(
                 "invalid_evidence",
-                format!("invalid CLI evidence sidecar {}: {err}", path.display()),
+                format!("invalid CLI evidence array {}: {err}", path.display()),
                 2,
             )
         })?;
-        Ok(EvidenceLoad::Present(sidecar_to_port_evidence(
-            &sidecar, doc, scope,
-        )))
+        return Ok(EvidenceLoad::Present(grade_entries_to_port_evidence(
+            &entries, doc, scope, path,
+        )?));
+    }
+
+    if let Some(items) = value.get("evidence").and_then(serde_json::Value::as_array) {
+        if is_grade_evidence_object(&value, items) {
+            let file: CliEvidenceFile = serde_json::from_value(value).map_err(|err| {
+                CliError::with_exit_code(
+                    "invalid_evidence",
+                    format!("invalid CLI evidence file {}: {err}", path.display()),
+                    2,
+                )
+            })?;
+            Ok(EvidenceLoad::Present(grade_entries_to_port_evidence(
+                &file.evidence,
+                doc,
+                scope,
+                path,
+            )?))
+        } else {
+            let sidecar: DiscoverCliEvidenceSidecar =
+                serde_json::from_value(value).map_err(|err| {
+                    CliError::with_exit_code(
+                        "invalid_evidence",
+                        format!("invalid CLI evidence sidecar {}: {err}", path.display()),
+                        2,
+                    )
+                })?;
+            Ok(EvidenceLoad::Present(sidecar_to_port_evidence(
+                &sidecar, doc, scope,
+            )))
+        }
     } else {
         let ev: CliDocPortEvidence = serde_json::from_value(value).map_err(|err| {
             CliError::with_exit_code(
@@ -361,6 +388,60 @@ fn load_evidence_status(
         })?;
         Ok(EvidenceLoad::Present(ev))
     }
+}
+
+fn is_grade_evidence_object(value: &serde_json::Value, items: &[serde_json::Value]) -> bool {
+    match items.first() {
+        Some(first) => first.get("grade").is_some() && first.get("kind").is_none(),
+        None => value.get("cli_fingerprint_sha256").is_none(),
+    }
+}
+
+fn grade_entries_to_port_evidence(
+    entries: &[CliEvidenceFileEntry],
+    doc: &CliContractDoc,
+    scope: Option<&[Vec<String>]>,
+    path: &Path,
+) -> Result<CliDocPortEvidence, CliError> {
+    let mut required = BTreeSet::new();
+    for cmd in &doc.commands {
+        if let Some(paths) = scope
+            && !paths.contains(&cmd.path)
+        {
+            continue;
+        }
+        required.insert(format!("command:{}", cmd.path.join(" ")));
+    }
+
+    let mut covered = BTreeSet::new();
+    for entry in entries {
+        let grade = parse_evidence_label(&entry.grade).ok_or_else(|| {
+            CliError::with_exit_code(
+                "invalid_evidence",
+                format!(
+                    "invalid evidence grade {:?} for command {:?} in {}",
+                    entry.grade,
+                    entry.command_path,
+                    path.display()
+                ),
+                2,
+            )
+        })?;
+        if let Some(paths) = scope
+            && !paths.contains(&entry.command_path)
+        {
+            continue;
+        }
+        if !matches!(grade, Evidence::Inferred) {
+            covered.insert(format!("command:{}", entry.command_path.join(" ")));
+        }
+    }
+
+    Ok(CliDocPortEvidence {
+        required: required.into_iter().collect(),
+        covered: covered.into_iter().collect(),
+        stale: Vec::new(),
+    })
 }
 
 fn sidecar_to_port_evidence(
@@ -490,8 +571,8 @@ pub(super) fn run_compare_cli(
     args: &PortCompareCliArgs,
 ) -> Result<CliCompareCliOutput, CliError> {
     let plan_path = resolve_path(repo, &args.plan);
-    let orig_bin = resolve_path(repo, &args.original);
-    let port_bin = resolve_path(repo, &args.ported);
+    let orig_bin = resolve_executable_arg(repo, &args.original);
+    let port_bin = resolve_executable_arg(repo, &args.ported);
     let work_dir = args.work_dir.as_deref().map(|p| resolve_path(repo, p));
 
     let plan = load_cli_probe_plan(&plan_path)
@@ -618,6 +699,18 @@ pub(super) fn print_compare_cli_human(output: &CliCompareCliOutput) -> Result<()
     write_stdout(&text)
 }
 
+fn resolve_executable_arg(repo: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    let candidate = repo.join(path);
+    if path.components().count() > 1 || candidate.exists() {
+        candidate
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn load_evidence_grades(path: &Path) -> Result<BTreeMap<Vec<String>, Evidence>, CliError> {
     let raw = fs::read_to_string(path).map_err(|err| {
         CliError::with_exit_code(
@@ -633,6 +726,21 @@ fn load_evidence_grades(path: &Path) -> Result<BTreeMap<Vec<String>, Evidence>, 
             2,
         )
     })?;
+
+    if !value.is_array()
+        && let Some(items) = value.get("evidence").and_then(serde_json::Value::as_array)
+        && !is_grade_evidence_object(&value, items)
+    {
+        let sidecar: DiscoverCliEvidenceSidecar = serde_json::from_value(value).map_err(|err| {
+            CliError::with_exit_code(
+                "invalid_evidence",
+                format!("invalid CLI evidence sidecar {}: {err}", path.display()),
+                2,
+            )
+        })?;
+        return Ok(sidecar_to_evidence_grades(&sidecar));
+    }
+
     let entries: Vec<CliEvidenceFileEntry> = if value.is_array() {
         serde_json::from_value(value).map_err(|err| {
             CliError::with_exit_code(
@@ -669,6 +777,32 @@ fn load_evidence_grades(path: &Path) -> Result<BTreeMap<Vec<String>, Evidence>, 
         map.insert(entry.command_path, grade);
     }
     Ok(map)
+}
+
+fn sidecar_to_evidence_grades(
+    sidecar: &DiscoverCliEvidenceSidecar,
+) -> BTreeMap<Vec<String>, Evidence> {
+    let mut has_valid: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut has_invalid: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut all_commands: BTreeSet<Vec<String>> = BTreeSet::new();
+    for record in &sidecar.evidence {
+        all_commands.insert(record.command_path.clone());
+        if record.citation.snippet.trim().is_empty() || record.citation.start_line == 0 {
+            has_invalid.insert(record.command_path.clone());
+        } else {
+            has_valid.insert(record.command_path.clone());
+        }
+    }
+    let mut grades = BTreeMap::new();
+    for cmd_path in all_commands {
+        let grade = if has_invalid.contains(&cmd_path) || !has_valid.contains(&cmd_path) {
+            Evidence::Inferred
+        } else {
+            Evidence::Cited
+        };
+        grades.insert(cmd_path, grade);
+    }
+    grades
 }
 
 fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), CliError> {

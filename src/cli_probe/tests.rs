@@ -752,3 +752,33 @@ fn evidence_label_round_trip() {
     assert_eq!(parse_evidence_label("observed:0"), None);
     assert_eq!(parse_evidence_label("unknown"), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn fixture_symlink_cycle_fails_with_unsafe_path() {
+    let dir = ScratchDir::new("symlink-cycle");
+    let fixture = dir.path().join("fixtures");
+    fs::create_dir_all(&fixture).expect("create fixture dir");
+    std::os::unix::fs::symlink(".", fixture.join("self")).expect("create self symlink");
+    let script = dir.write_script("ok.sh", "#!/bin/sh\nexit 0\n");
+
+    let step = CliProbeStep {
+        id: "cycle".to_owned(),
+        command_path: vec!["cycle".to_owned()],
+        args: Vec::new(),
+        stdin: None,
+        env: BTreeMap::new(),
+        fixture_dir: Some(fixture),
+        stdout_mode: OutputCompareMode::Exact,
+        stderr_mode: OutputCompareMode::Exact,
+        compare_files: Some(true),
+        output_files: Vec::new(),
+        expect_exit: Some(0),
+    };
+    let err = run_cli_probe_step(&script, &step, 2_000, Some(&dir.work_root()))
+        .expect_err("self-referencing symlink cycle must fail");
+    assert!(
+        matches!(err, CliProbeError::UnsafePath { .. }),
+        "expected UnsafePath, got {err:?}"
+    );
+}
