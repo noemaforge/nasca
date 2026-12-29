@@ -446,6 +446,80 @@ fn walk_operation(
                 "responseField",
                 ElementKind::ResponseField,
             );
+            if let Some(sse) = response
+                .get("x-nasca-sse")
+                .and_then(serde_yaml_ng::Value::as_mapping)
+            {
+                let sse_pointer = append_token(&pointer, "x-nasca-sse");
+                if sse.get("description").is_some() {
+                    walk.require(
+                        description_pointer(&sse_pointer, "description"),
+                        description_element(),
+                    );
+                }
+                if let Some(heartbeat) = sse
+                    .get("heartbeat")
+                    .and_then(serde_yaml_ng::Value::as_mapping)
+                    && let Some(comment) = heartbeat
+                        .get("comment")
+                        .and_then(serde_yaml_ng::Value::as_str)
+                {
+                    walk.require(
+                        append_token(&sse_pointer, "heartbeat"),
+                        SpecElement {
+                            label: "sseHeartbeat",
+                            gate_kind: ElementKind::ResponseField,
+                            target: Some(AnchorTarget::sse_heartbeat(comment)),
+                        },
+                    );
+                }
+                if sse
+                    .get("lastEventIdReconnect")
+                    .and_then(serde_yaml_ng::Value::as_bool)
+                    == Some(true)
+                {
+                    walk.require(
+                        append_token(&sse_pointer, "reconnect"),
+                        SpecElement {
+                            label: "sseReconnect",
+                            gate_kind: ElementKind::Header,
+                            target: Some(AnchorTarget::sse_reconnect()),
+                        },
+                    );
+                }
+                if let Some(events) = sse.get("events").and_then(serde_yaml_ng::Value::as_mapping) {
+                    let events_pointer = append_token(&sse_pointer, "events");
+                    for (ev_key, ev_val) in events {
+                        let Some(ev_name) = ev_key.as_str() else {
+                            continue;
+                        };
+                        let ev_pointer = append_token(&events_pointer, ev_name);
+                        walk.require(
+                            ev_pointer.clone(),
+                            SpecElement {
+                                label: "sseEvent",
+                                gate_kind: ElementKind::ResponseField,
+                                target: Some(AnchorTarget::sse_event(ev_name)),
+                            },
+                        );
+                        if ev_val.get("description").is_some() {
+                            walk.require(
+                                description_pointer(&ev_pointer, "description"),
+                                description_element(),
+                            );
+                        }
+                        if let Some(schema) = ev_val.get("schema") {
+                            walk_schema_children(
+                                walk,
+                                &ev_pointer,
+                                schema,
+                                "responseField",
+                                ElementKind::ResponseField,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

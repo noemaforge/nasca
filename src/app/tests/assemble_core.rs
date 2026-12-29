@@ -21,6 +21,7 @@ fn assemble_rejects_dangling_ref_without_writing_files() {
             headers: BTreeMap::new(),
             citation: cite_t43("src/server.rs", "Json(summary)"),
             description: None,
+            sse: None,
         },
     )]);
     let result = app
@@ -539,6 +540,7 @@ fn require_write_gate() -> bool {
                 headers: BTreeMap::new(),
                 citation: cite_in_source(CONFLICT_SOURCE, "src/server.rs", response_needle),
                 description: None,
+                sse: None,
             },
         );
         let route = RouteFragment {
@@ -675,6 +677,7 @@ fn assemble_end_to_end_inline_route_emits_nested_fields_and_evidence() {
         headers: BTreeMap::new(),
         citation: cite_t43("src/server.rs", "Json(summary)"),
         description: None,
+        sse: None,
     };
     let route = RouteFragment {
         task_id: "route:GET /api/runs".to_owned(),
@@ -787,6 +790,7 @@ fn dual_auth_pruning_collapses_surviving_alternative_and_unmaps_pointer() {
                 headers: BTreeMap::new(),
                 citation: cite,
                 description: None,
+                sse: None,
             },
         )]),
     };

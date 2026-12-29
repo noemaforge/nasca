@@ -66,6 +66,7 @@ fn seed_route(repo: &Path) {
                 headers: std::collections::BTreeMap::new(),
                 citation: response_cite.clone(),
                 description: None,
+                sse: None,
             },
         )]),
     };

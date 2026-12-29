@@ -96,6 +96,7 @@ fn seed_bare_route(repo: &Path) -> App {
                 headers: BTreeMap::new(),
                 citation: response_cite.clone(),
                 description: None,
+                sse: None,
             },
         )]),
     };

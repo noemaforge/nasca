@@ -98,6 +98,7 @@ fn route_draft() -> DraftFragment {
             headers: BTreeMap::new(),
             citation: citation("src/server.rs"),
             description: None,
+            sse: None,
         },
     );
     DraftFragment::Route(Box::new(RouteFragment {

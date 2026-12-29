@@ -39,4 +39,5 @@ pub mod schema_inline;
 pub mod schema_places;
 pub mod security;
 pub mod serve;
+pub mod sse_contract;
 pub mod value_source;

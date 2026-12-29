@@ -8,7 +8,8 @@ use super::diff::canonical_value;
 use super::types::{
     AdditionalProperties, FINGERPRINT_VERSION, FingerprintDocument, HTTP_METHODS,
     MAX_FINGERPRINT_DEPTH, OperationFingerprint, ParameterFingerprint, RequestBodyFingerprint,
-    ResponseFingerprint, SchemaShape, SecuritySchemeFingerprint,
+    ResponseFingerprint, SchemaShape, SecuritySchemeFingerprint, SseEventFingerprint,
+    SseStreamFingerprint,
 };
 
 /// Build the structural fingerprint of an assembled OpenAPI 3.1 contract.
@@ -199,11 +200,64 @@ pub(super) fn extract_response(
         }
     }
     let content = extract_content(contract, response.get("content"));
+    let sse = extract_sse_stream(response.get("x-nasca-sse"));
     ResponseFingerprint {
         status: status.to_owned(),
         headers,
         content,
+        sse,
     }
+}
+
+pub(super) fn extract_sse_stream(value: Option<&Value>) -> Option<SseStreamFingerprint> {
+    let map = value?.as_object()?;
+    let id_ordering = map
+        .get("idOrdering")
+        .and_then(Value::as_str)
+        .unwrap_or("none")
+        .to_owned();
+    let last_event_id_reconnect = map
+        .get("lastEventIdReconnect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let heartbeat_comment = map
+        .get("heartbeat")
+        .and_then(Value::as_object)
+        .and_then(|hb| hb.get("comment"))
+        .and_then(Value::as_str)
+        .or_else(|| map.get("heartbeatComment").and_then(Value::as_str))
+        .map(str::to_owned);
+    let mut events = BTreeMap::new();
+    if let Some(ev_map) = map.get("events").and_then(Value::as_object) {
+        for (name, ev_val) in ev_map {
+            let ev_obj = ev_val.as_object();
+            let schema = ev_obj
+                .and_then(|o| o.get("schema"))
+                .map(|s| extract_schema(s, 0));
+            let terminal = ev_obj
+                .and_then(|o| o.get("terminal"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reset = ev_obj
+                .and_then(|o| o.get("reset"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            events.insert(
+                name.clone(),
+                SseEventFingerprint {
+                    schema,
+                    terminal,
+                    reset,
+                },
+            );
+        }
+    }
+    Some(SseStreamFingerprint {
+        id_ordering,
+        last_event_id_reconnect,
+        heartbeat_comment,
+        events,
+    })
 }
 
 pub(super) fn extract_content(
@@ -359,6 +413,18 @@ impl<'a> SeenParts<'a> {
             }
             self.schemas.extend(headers.into_values().flatten());
             self.content(contract, response.get("content"));
+            if let Some(events) = response
+                .get("x-nasca-sse")
+                .and_then(Value::as_object)
+                .and_then(|sse| sse.get("events"))
+                .and_then(Value::as_object)
+            {
+                for ev in events.values() {
+                    if let Some(schema) = ev.get("schema") {
+                        self.schemas.push(schema);
+                    }
+                }
+            }
         }
     }
 }

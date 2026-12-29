@@ -654,6 +654,7 @@ fn path_parameter_enforcement_regression() {
                     snippet: "Json(ok)".to_owned(),
                 },
                 description: None,
+                sse: None,
             },
         )]),
     };

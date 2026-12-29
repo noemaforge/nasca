@@ -219,6 +219,7 @@ pub(super) fn submit_route_fragment(
                 headers: BTreeMap::new(),
                 citation: status,
                 description: None,
+                sse: None,
             },
         )]),
     };

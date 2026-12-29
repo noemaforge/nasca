@@ -163,6 +163,7 @@ fn seed_probe_route(repo: &Path) {
                 headers: BTreeMap::new(),
                 citation: cite.clone(),
                 description: None,
+                sse: None,
             },
         )]),
     };

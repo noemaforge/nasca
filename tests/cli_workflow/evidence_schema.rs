@@ -149,6 +149,7 @@ fn post_route() -> RouteFragment {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 505, 505),
             description: Some("Run created.".to_owned()),
+            sse: None,
         },
     );
     responses.insert(
@@ -161,6 +162,7 @@ fn post_route() -> RouteFragment {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 486, 486),
             description: None,
+            sse: None,
         },
     );
     RouteFragment {
@@ -216,6 +218,7 @@ fn get_route() -> RouteFragment {
             headers,
             citation: citation("sim/src/server.rs", 482, 482),
             description: None,
+            sse: None,
         },
     );
     RouteFragment {

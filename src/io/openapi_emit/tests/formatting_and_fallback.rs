@@ -58,6 +58,7 @@ fn special_characters_are_quoted_and_pointers_escaped() {
             headers,
             citation: citation("weird file.rs", 4, 4, "200"),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -178,6 +179,7 @@ fn methods_are_emitted_in_contract_order() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let methods = [
@@ -309,6 +311,7 @@ fn del_and_c1_control_characters_are_escaped_in_yaml_strings() {
             headers,
             citation: citation("src/weird.rs", 4, 4, "200"),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -376,6 +379,7 @@ fn static_fallback_route_emits_top_level_x_static_fallback() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -440,6 +444,7 @@ fn static_fallback_route_emits_summary_and_security_under_x_static_fallback() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -506,6 +511,7 @@ fn api_key_header_name_overrides_scheme_name_with_documented_fallback() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let make_route = |path: &str, name: &str, header_name: Option<&str>| RouteFragment {

@@ -614,6 +614,7 @@ fn submit_python_ha_route_uses_python_language_and_anchor_rules() {
                     "        return self.json(",
                 ),
                 description: None,
+                sse: None,
             },
         )]),
     };

@@ -169,6 +169,7 @@ fn submit_route_inline_pointer_coverage_keeps_nested_fields_and_items() {
                 headers,
                 citation: cite_t43("src/server.rs", "Json(summary)"),
                 description: None,
+                sse: None,
             },
         )]),
     };

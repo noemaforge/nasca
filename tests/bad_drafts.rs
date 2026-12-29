@@ -1153,6 +1153,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
                 headers: BTreeMap::new(),
                 citation: fixture.citation("src/main.rs", "Json(RunSummary {"),
                 description: None,
+                sse: None,
             },
         )]),
     };
@@ -1213,6 +1214,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
                 headers: BTreeMap::new(),
                 citation: fixture.citation("src/main.rs", "Json(body): Json<CreateRun>"),
                 description: None,
+                sse: None,
             },
         )]),
     };
@@ -1314,6 +1316,7 @@ fn case_path_parameter_missing(fixture: &Fixture) -> Actual {
                 headers: BTreeMap::new(),
                 citation: fixture.citation("src/main.rs", "Json(RunSummary {"),
                 description: None,
+                sse: None,
             },
         )]),
     };
@@ -1482,6 +1485,7 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
                 headers: BTreeMap::new(),
                 citation: fixture.citation("src/main.rs", "Json(RunSummary {"),
                 description: None,
+                sse: None,
             },
         )]),
     };

@@ -74,6 +74,7 @@ pub(super) fn t53_route(
             headers: BTreeMap::new(),
             citation: t53_citation("sim/src/server.rs", "Json(summary)"),
             description: None,
+            sse: None,
         },
     );
     RouteFragment {

@@ -137,6 +137,13 @@ pub enum FragmentError {
         /// The rejected status key.
         status: String,
     },
+    /// An SSE stream contract (`ResponseDraft.sse`) failed validation.
+    InvalidSseContract {
+        /// Location of the offending SSE contract element.
+        pointer: String,
+        /// Human-readable reason.
+        reason: String,
+    },
 }
 
 impl fmt::Display for FragmentError {
@@ -207,6 +214,9 @@ impl fmt::Display for FragmentError {
             }
             Self::EmptyResponses => f.write_str("route fragment has no responses"),
             Self::InvalidStatus { status } => write!(f, "invalid response status {status:?}"),
+            Self::InvalidSseContract { pointer, reason } => {
+                write!(f, "invalid SSE contract at {pointer}: {reason}")
+            }
         }
     }
 }

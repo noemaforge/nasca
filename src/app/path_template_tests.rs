@@ -48,6 +48,7 @@ fn route(path: &str, parameters: Vec<ParameterDraft>) -> RouteFragment {
                 headers: BTreeMap::new(),
                 citation: citation(),
                 description: None,
+                sse: None,
             },
         )]),
         security_alternatives: Vec::new(),

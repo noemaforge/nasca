@@ -85,6 +85,7 @@ fn response(schema_ref: Option<&str>) -> ResponseDraft {
         headers: BTreeMap::new(),
         citation: citation("src/server.rs", 20, "Json(summary)"),
         description: None,
+        sse: None,
     }
 }
 

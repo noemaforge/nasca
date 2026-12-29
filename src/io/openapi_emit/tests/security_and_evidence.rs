@@ -31,6 +31,7 @@ fn security_schemes_are_lifted_and_referenced() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -116,6 +117,7 @@ fn conflicting_security_schemes_are_rejected() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 10, 10, "StatusCode::OK"),
             description: None,
+            sse: None,
         },
     );
     let mut route = typed_route();

@@ -568,6 +568,10 @@ pub struct ResponseDraft {
     /// Optional inferred description, permitted only under a verified parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional Server-Sent Events (SSE) stream contract when `content_type`
+    /// is `text/event-stream` (issue #222).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse: Option<crate::core::sse_contract::SseStreamDraft>,
 }
 
 impl ResponseDraft {
@@ -620,6 +624,21 @@ impl ResponseDraft {
             validate_unnamed_items(items, &pointer)?;
         }
         validate_property_map(&self.headers, &format!("{pointer}.headers"))?;
-        validate_property_map(&self.properties, pointer)
+        validate_property_map(&self.properties, pointer)?;
+        if let Some(sse) = &self.sse {
+            let is_sse = self
+                .content_type
+                .as_deref()
+                .is_some_and(crate::core::sse_contract::is_event_stream_media_type);
+            if !is_sse {
+                return Err(FragmentError::InvalidSseContract {
+                    pointer: format!("{pointer}.sse"),
+                    reason: "requires response content_type media type text/event-stream"
+                        .to_owned(),
+                });
+            }
+            sse.validate_at(&format!("{pointer}.sse"))?;
+        }
+        Ok(())
     }
 }

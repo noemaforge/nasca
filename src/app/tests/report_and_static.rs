@@ -142,6 +142,7 @@ fn report_after_full_workflow_matches_expected_counts() {
             headers: BTreeMap::new(),
             citation: cite_in_source(REPORT_SOURCE, "src/server.rs", "Json(summary)"),
             description: None,
+            sse: None,
         },
     );
     responses.insert(
@@ -159,6 +160,7 @@ fn report_after_full_workflow_matches_expected_counts() {
                 snippet: "missing".to_owned(),
             },
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -437,6 +439,7 @@ async fn static_fallback() -> Response { Response::default() }
                 headers: BTreeMap::new(),
                 citation: operation_citation,
                 description: None,
+                sse: None,
             },
         )]),
     }));

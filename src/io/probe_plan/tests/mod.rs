@@ -45,6 +45,7 @@ fn response_inline(
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )
 }
@@ -59,6 +60,7 @@ fn response_ref(schema: &str, status: &str) -> (String, ResponseDraft) {
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )
 }

@@ -9,6 +9,7 @@ use super::cli_port::{
     print_compare_cli_human, print_port_brief_cli_human, run_changes_cli_port, run_compare_cli,
     run_port_brief_cli,
 };
+use super::cli_sse::{print_compare_sse_human, run_compare_sse};
 use super::error::{CliError, resolve_repo};
 use super::handlers::{
     evaluate_policy, export_source, html_writes_stdout, policy_cli_error, print_json,
@@ -771,6 +772,16 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         print_json(&output)?;
                     } else {
                         print_compare_cli_human(&output)?;
+                    }
+                    return Ok(exit_code);
+                }
+                PortCommand::CompareSse(args) => {
+                    let output = run_compare_sse(&repo, &args)?;
+                    let exit_code = i32::from(!output.report.all_passed);
+                    if json {
+                        print_json(&output)?;
+                    } else {
+                        print_compare_sse_human(&output)?;
                     }
                     return Ok(exit_code);
                 }

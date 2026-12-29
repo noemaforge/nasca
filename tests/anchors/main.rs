@@ -13,3 +13,4 @@ mod issue185;
 mod issue191;
 mod issue192;
 mod issue210_211;
+mod sse_contracts;

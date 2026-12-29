@@ -416,6 +416,50 @@ pub struct RequestBodyFingerprint {
     pub content: BTreeMap<String, SchemaShape>,
 }
 
+/// Structural shape of one SSE event inside `x-nasca-sse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SseEventFingerprint {
+    /// Optional payload schema shape (`$ref` or inline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<SchemaShape>,
+    /// Whether observing this event ends the logical stream.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal: bool,
+    /// Whether observing this event resets monotonic ID tracking.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reset: bool,
+}
+
+/// Canonical prose-free structural fingerprint of `x-nasca-sse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SseStreamFingerprint {
+    /// Event ID ordering guarantee (`"none"` or `"monotonic"`).
+    #[serde(rename = "idOrdering", default)]
+    pub id_ordering: String,
+    /// Whether `Last-Event-ID` reconnect is supported.
+    #[serde(
+        rename = "lastEventIdReconnect",
+        default,
+        skip_serializing_if = "is_false"
+    )]
+    pub last_event_id_reconnect: bool,
+    /// Optional heartbeat comment template.
+    #[serde(
+        rename = "heartbeatComment",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub heartbeat_comment: Option<String>,
+    /// Declared events keyed by name (sorted canonically).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, SseEventFingerprint>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One response of an operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseFingerprint {
@@ -425,6 +469,9 @@ pub struct ResponseFingerprint {
     pub headers: BTreeMap<String, SchemaShape>,
     /// Content types (lowercase) mapped to schema shapes.
     pub content: BTreeMap<String, SchemaShape>,
+    /// Canonical prose-free SSE stream contract (`x-nasca-sse`), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse: Option<SseStreamFingerprint>,
 }
 
 /// One operation view of the contract fingerprint.

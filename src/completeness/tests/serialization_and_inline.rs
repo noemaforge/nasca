@@ -254,6 +254,7 @@ fn dropped_inline_children_make_request_body_and_response_unknown() {
             headers: BTreeMap::new(),
             citation: citation(10),
             description: None,
+            sse: None,
         },
     )]);
     let payload = route_payload(&fragment, None);
@@ -396,6 +397,7 @@ fn dropped_items_and_headers_make_their_parents_unknown() {
             )]),
             citation: citation(10),
             description: None,
+            sse: None,
         },
     )]);
     let payload = route_payload(&fragment, None);

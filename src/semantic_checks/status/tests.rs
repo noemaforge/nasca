@@ -25,6 +25,7 @@ fn response(content_type: Option<&str>, schema_ref: Option<&str>) -> ResponseDra
         headers: BTreeMap::new(),
         citation: citation("src/server.rs", 2, 2, "Ok(Json(x))"),
         description: None,
+        sse: None,
     }
 }
 
