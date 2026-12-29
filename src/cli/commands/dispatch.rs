@@ -5,7 +5,10 @@ use super::args_tools::PolicyCommand;
 use super::cli_discovery::{
     print_discover_cli_human, print_register_command_human, run_discover_cli, run_register_command,
 };
-use super::cli_port::{print_port_brief_cli_human, run_changes_cli_port, run_port_brief_cli};
+use super::cli_port::{
+    print_compare_cli_human, print_port_brief_cli_human, run_changes_cli_port, run_compare_cli,
+    run_port_brief_cli,
+};
 use super::error::{CliError, resolve_repo};
 use super::handlers::{
     evaluate_policy, export_source, html_writes_stdout, policy_cli_error, print_json,
@@ -760,6 +763,16 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     } else {
                         write_stdout(&comparison.render())?;
                     }
+                }
+                PortCommand::CompareCli(args) => {
+                    let output = run_compare_cli(&repo, &args)?;
+                    let exit_code = i32::from(!output.report.all_passed);
+                    if json {
+                        print_json(&output)?;
+                    } else {
+                        print_compare_cli_human(&output)?;
+                    }
+                    return Ok(exit_code);
                 }
                 PortCommand::Brief(args) => match args.profile {
                     PortBriefProfileArg::Http => {

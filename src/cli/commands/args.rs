@@ -545,6 +545,8 @@ pub enum PortCommand {
     CheckPlan(PortCheckPlanArgs),
     /// Compare the latest probe runs of two workspaces (advisory).
     CompareProbes(PortCompareProbesArgs),
+    /// Differentially run a TOML probe plan against original and ported CLI binaries.
+    CompareCli(PortCompareCliArgs),
 }
 
 /// Arguments for `nasca port check-plan`.
@@ -569,6 +571,36 @@ pub struct PortCompareProbesArgs {
     /// Repository root of the port, with its Nasca workspace.
     #[arg(long = "port", value_name = "DIR", required = true)]
     pub port: PathBuf,
+}
+
+/// Arguments for `nasca port compare-cli`.
+#[derive(Debug, Args)]
+pub struct PortCompareCliArgs {
+    /// TOML differential CLI probe plan.
+    #[arg(long = "plan", value_name = "PATH", required = true)]
+    pub plan: PathBuf,
+
+    /// Original CLI binary or script to execute.
+    #[arg(long = "original", alias = "orig", value_name = "BIN", required = true)]
+    pub original: PathBuf,
+
+    /// Ported CLI binary or script to execute.
+    #[arg(long = "ported", alias = "port", value_name = "BIN", required = true)]
+    pub ported: PathBuf,
+
+    /// Optional parent directory for isolated per-step working directories.
+    #[arg(long = "work-dir", value_name = "DIR")]
+    pub work_dir: Option<PathBuf>,
+
+    /// Optional JSON file containing existing per-command evidence grades
+    /// (`{"schema_version":"1.0","evidence":[{"command_path":[...],"grade":"cited"}]}`).
+    #[arg(long = "evidence", value_name = "PATH")]
+    pub evidence: Option<PathBuf>,
+
+    /// Optional output path for atomic JSON write (updated evidence file when
+    /// `--evidence` is supplied, or the comparison report otherwise).
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
 }
 
 /// Brief profile accepted by `nasca port brief --profile`.

@@ -97,7 +97,8 @@ mod render_workflow;
 pub use args::{
     ChangesArgs, Cli, Command, DiscoverArgs, DiscoverProfileArg, ExportArgs, ExportFormat,
     InitArgs, PortArgs, PortBriefArgs, PortBriefProfileArg, PortCheckPlanArgs, PortCommand,
-    PortCompareProbesArgs, ProfileArg, RefreshArgs, ReviewSecurityArgs, SchemasArg,
+    PortCompareCliArgs, PortCompareProbesArgs, ProfileArg, RefreshArgs, ReviewSecurityArgs,
+    SchemasArg,
 };
 pub use args_tools::{
     AssembleArgs, CheckArgs, CitationsArgs, CompletionsArgs, DEFAULT_PROBE_CONFIG, DemoArgs,
