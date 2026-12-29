@@ -546,6 +546,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
             description: Some("Page size.".to_owned()),
         }],
         request_body: Some(RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: false,
             schema_ref: None,
@@ -659,6 +660,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
     minimal.security = None;
     minimal.parameters.clear();
     minimal.request_body = Some(RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: Some("CreateRunRequest".to_owned()),

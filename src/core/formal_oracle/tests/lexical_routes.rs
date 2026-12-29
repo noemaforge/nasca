@@ -256,6 +256,81 @@ pub(super) fn replay_arm(model: &str, rust_name: &str, cases: &[Value]) -> Optio
             |value| expect_bool(value, "anchorMatches output"),
             |value| json!(value),
         ),
+        ("RouteAnchor", "segment_anchor_matches") => replay(
+            model,
+            rust_name,
+            cases,
+            |value| {
+                let object = expect_object(value, "segmentAnchorMatches input");
+                (
+                    expect_u64(
+                        get(object, "method", "segmentAnchorMatches input"),
+                        "segmentAnchorMatches.method",
+                    ),
+                    parse_vec(
+                        get(object, "segments", "segmentAnchorMatches input"),
+                        "segmentAnchorMatches.segments",
+                        |s| parse_opt_nat(s, "segmentAnchorMatches.segment"),
+                    ),
+                    parse_vec(
+                        get(object, "tokens", "segmentAnchorMatches input"),
+                        "segmentAnchorMatches.tokens",
+                        parse_token,
+                    ),
+                )
+            },
+            |(method, segments, tokens)| segment_anchor_matches(method, &segments, &tokens),
+            |value| expect_bool(value, "segmentAnchorMatches output"),
+            |value| json!(value),
+        ),
+        ("RouteAnchor", "nextjs_export_matches") => replay(
+            model,
+            rust_name,
+            cases,
+            |value| {
+                let object = expect_object(value, "nextjsExportMatches input");
+                (
+                    expect_u64(
+                        get(object, "method", "nextjsExportMatches input"),
+                        "nextjsExportMatches.method",
+                    ),
+                    parse_vec(
+                        get(object, "tokens", "nextjsExportMatches input"),
+                        "nextjsExportMatches.tokens",
+                        super::port_gate::parse_export_token,
+                    ),
+                )
+            },
+            |(method, tokens)| nextjs_export_matches(method, &tokens),
+            |value| expect_bool(value, "nextjsExportMatches output"),
+            |value| json!(value),
+        ),
+        ("RouteAnchor", "django_inline_matches") => replay(
+            model,
+            rust_name,
+            cases,
+            |value| {
+                let object = expect_object(value, "djangoInlineMatches input");
+                (
+                    expect_u64(
+                        get(object, "method", "djangoInlineMatches input"),
+                        "djangoInlineMatches.method",
+                    ),
+                    expect_u64(
+                        get(object, "path", "djangoInlineMatches input"),
+                        "djangoInlineMatches.path",
+                    ),
+                    parse_vec(
+                        get(object, "tokens", "djangoInlineMatches input"),
+                        "djangoInlineMatches.tokens",
+                        parse_token,
+                    ),
+                )
+            },
+            |(method, path, tokens)| django_inline_matches(method, path, &tokens),
+            |value| expect_bool(value, "djangoInlineMatches output"),
+            |value| json!(value),
+        ),
         ("ParamKey", "read_key") => replay(
             model,
             rust_name,

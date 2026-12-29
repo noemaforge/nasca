@@ -35,6 +35,8 @@ def tokenJson : Token → Json
   | .scope => toJson "scope"
   | .decorator => toJson "decorator"
   | .block => toJson "block"
+  | .arrow => toJson "arrow"
+  | .httpMethods => toJson "httpMethods"
   | .keyword => toJson "keyword"
   | .symbol => toJson "symbol"
 
@@ -182,10 +184,85 @@ def wrapped : List (List Token) :=
       [name, .scope, get, opener, path] ++ body,
       [name, opener, .scope, get, .comma, path] ++ body ++ [.closer]]
 
+def exportTokenJson : ExportToken → Json
+  | .exportKw => toJson "exportKw"
+  | .asyncKw => toJson "asyncKw"
+  | .functionKw => toJson "functionKw"
+  | .varDecl => toJson "varDecl"
+  | .asKw => toJson "asKw"
+  | .word method => Json.mkObj [("word", optionJson method)]
+  | .opener => toJson "opener"
+  | .closer => toJson "closer"
+  | .braceOpen => toJson "braceOpen"
+  | .braceClose => toJson "braceClose"
+  | .assign => toJson "assign"
+  | .comma => toJson "comma"
+  | .colon => toJson "colon"
+  | .semi => toJson "semi"
+  | .dot => toJson "dot"
+  | .other => toJson "other"
+
+def segmentJson : Option Nat → Json
+  | none => Json.null
+  | some s => toJson s
+
+def gleamCases : List (Nat × List (Option Nat) × List Token) := [
+  (1, [some 1], [get, .comma, opener, path, .closer, .arrow, name]),
+  (2, [some 1], [opener, path, .closer, .comma, post, .arrow, name]),
+  (1, [some 1, none], [name, .scope, get, .comma, opener, path, .comma, name, .closer, .arrow, name]),
+  (1, [some 1], [name, .scope, get, .comma, opener, path, .closer, .arrow]),
+  (1, [some 1], [name, .scope, get, .comma, opener, path, .comma, .closer, .arrow]),
+  (1, [], [get, .comma, opener, .closer, .arrow, name]),
+  (1, [none], [opener, name, .closer, .comma, get, .arrow]),
+  (1, [none], [opener, name, .comma, .closer, .comma, get, .arrow]),
+  (2, [some 1], [get, .comma, opener, path, .closer, .arrow]),
+  (1, [some 2], [get, .comma, opener, path, .closer, .arrow]),
+  (1, [some 1], [get, .comma, opener, path, .closer, name]),
+  (1, [some 1], [get, .comma, opener, path, .comma, name, .closer, .arrow]),
+  (1, [some 1, none], [get, .comma, opener, path, .comma, .literal 2 none, .closer, .arrow]),
+  (1, [some 1], [get, .comma, opener, path, .join, name, .closer, .arrow]),
+  (1, [some 1, none], [get, .comma, opener, path, .comma, .scope, .scope, name, .closer, .arrow]),
+  (1, [some 1], [.label .other, get, .comma, opener, path, .closer, .arrow]),
+  (1, [some 1], [name, .scope, name, .scope, get, .comma, opener, path, .closer, .arrow])
+]
+
+def nextjsCases : List (Nat × List ExportToken) := [
+  (1, [.exportKw, .asyncKw, .functionKw, .word (some 1), .opener, .closer, .braceOpen, .braceClose]),
+  (1, [.exportKw, .functionKw, .word (some 1), .opener, .closer]),
+  (2, [.exportKw, .varDecl, .word (some 2), .assign, .other]),
+  (2, [.exportKw, .varDecl, .word (some 2), .colon, .word none, .assign, .other]),
+  (2, [.exportKw, .varDecl, .word (some 2), .colon, .opener, .word none, .closer, .other, .assign, .other]),
+  (2, [.exportKw, .varDecl, .word (some 2), .colon, .word none]),
+  (1, [.exportKw, .braceOpen, .word none, .asKw, .word (some 1), .braceClose]),
+  (1, [.exportKw, .braceOpen, .word none, .asKw, .word (some 1), .comma, .braceClose]),
+  (1, [.exportKw, .braceOpen, .word (some 2), .comma, .word (some 1), .braceClose]),
+  (1, [.exportKw, .braceOpen, .word (some 1), .asKw, .word none, .braceClose]),
+  (1, [.word none, .dot, .exportKw, .functionKw, .word (some 1), .opener, .closer]),
+  (1, [.exportKw, .varDecl, .word (some 1), .colon, .word none, .semi, .word none, .assign, .other]),
+  (1, [.functionKw, .word (some 1), .opener, .closer]),
+  (2, [.varDecl, .word (some 2), .assign, .other]),
+  (1, [.braceOpen, .exportKw, .asyncKw, .functionKw, .word (some 1), .opener, .closer, .braceClose]),
+  (1, [.exportKw, .asyncKw, .functionKw, .word (some 2), .opener, .closer])
+]
+
+def djangoCases : List (Nat × Nat × List Token) := [
+  (1, 1, [name, opener, path, .comma, get, opener, name, .closer, .closer]),
+  (2, 1, [name, opener, path, .comma, post, opener, name, .closer, .closer]),
+  (2, 1, [name, opener, path, .comma, .httpMethods, opener, opener, .literal 3 (some 1), .comma, .literal 4 (some 2), .closer, .closer, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, name, opener, opener, .literal 3 (some 1), .closer, .closer, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, .httpMethods, opener, opener, .literal 3 (some 1), .closer, .closer, .closer]),
+  (1, 1, [name, opener, .literal 2 none, .comma, name, opener, name, opener, path, .comma, get, opener, name, .closer, .closer, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, name, .scope, name, .closer]),
+  (2, 1, [name, opener, path, .comma, get, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, path, .comma, name, .comma, .label .other, .literal 3 (some 1), .closer]),
+  (1, 1, [name, opener, .literal 2 none, .comma, get, opener, name, .closer, .closer]),
+  (1, 1, [name, opener, .label .path, path, .comma, get, opener, name, .closer, .closer])
+]
+
 def vectors : Vectors := {
   model := "RouteAnchor"
   leanFile := "RouteAnchor"
-  notes := ["Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."]
+  notes := ["Tokens are {\"word\": method or null}, {\"literal\": text, \"method\": method or null}, or one of the strings labelPath, labelMethod, labelOther, opener, openerBrace, closer, comma, join, scope, decorator, block, arrow, keyword, symbol. Methods and literal texts are opaque natural numbers; method 1 and path 1 are the operation sought."]
   fns := [
     { lean := "anchorMatches", rust := "anchor_matches",
       cases := [false, true].flatMap fun labelledOnly =>
@@ -195,7 +272,27 @@ def vectors : Vectors := {
               ("method", toJson 1),
               ("path", toJson 1),
               ("tokens", arr (tokens.map tokenJson))
-            ]) (toJson (anchorMatches labelledOnly 1 1 tokens)) }
+            ]) (toJson (anchorMatches labelledOnly 1 1 tokens)) },
+    { lean := "segmentAnchorMatches", rust := "segment_anchor_matches",
+      cases := gleamCases.map fun (method, segs, tokens) =>
+        case (Json.mkObj [
+            ("method", toJson method),
+            ("segments", arr (segs.map segmentJson)),
+            ("tokens", arr (tokens.map tokenJson))
+          ]) (toJson (segmentAnchorMatches method segs tokens)) },
+    { lean := "nextjsExportMatches", rust := "nextjs_export_matches",
+      cases := nextjsCases.map fun (method, tokens) =>
+        case (Json.mkObj [
+            ("method", toJson method),
+            ("tokens", arr (tokens.map exportTokenJson))
+          ]) (toJson (nextjsExportMatches method tokens)) },
+    { lean := "djangoInlineMatches", rust := "django_inline_matches",
+      cases := djangoCases.map fun (method, pathId, tokens) =>
+        case (Json.mkObj [
+            ("method", toJson method),
+            ("path", toJson pathId),
+            ("tokens", arr (tokens.map tokenJson))
+          ]) (toJson (djangoInlineMatches method pathId tokens)) }
   ]
 }
 

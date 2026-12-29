@@ -120,7 +120,7 @@ pub(super) fn build_pending_op<'a>(
         }
     }
     if let Some(body) = &route.request_body
-        && let Some(schema_ref) = &body.schema_ref
+        && let Some(schema_ref) = body.schema_name()
         && !schemas.contains_key(schema_ref)
     {
         return Err(invalid_plan(format!(
@@ -380,6 +380,10 @@ pub(super) fn request_body_example(
     body: &RequestBodyDraft,
     schemas: &BTreeMap<String, SchemaFragment>,
 ) -> Result<JsonValue, ProbeError> {
+    if let Some(items) = &body.items {
+        let entry = property_example_with_schemas(items, schemas, 0)?;
+        return Ok(JsonValue::Array(vec![entry]));
+    }
     let properties = if let Some(schema_ref) = &body.schema_ref {
         let schema = schemas.get(schema_ref).ok_or_else(|| {
             invalid_plan(format!(
@@ -395,6 +399,59 @@ pub(super) fn request_body_example(
         object.insert(name.clone(), property_example(property));
     }
     Ok(JsonValue::Object(object))
+}
+
+fn property_example_with_schemas(
+    property: &PropertyDraft,
+    schemas: &BTreeMap<String, SchemaFragment>,
+    depth: usize,
+) -> Result<JsonValue, ProbeError> {
+    if depth > 8 {
+        return Ok(property_example(property));
+    }
+    if let Some(schema_ref) = &property.schema_ref {
+        let schema = schemas.get(schema_ref).ok_or_else(|| {
+            invalid_plan(format!(
+                "request body references unknown schema `{schema_ref}`"
+            ))
+        })?;
+        return match schema.schema_type {
+            SchemaType::Object => {
+                let mut object = JsonMap::new();
+                for (name, prop) in &schema.properties {
+                    object.insert(
+                        name.clone(),
+                        property_example_with_schemas(prop, schemas, depth + 1)?,
+                    );
+                }
+                Ok(JsonValue::Object(object))
+            }
+            SchemaType::String | SchemaType::Null => Ok(JsonValue::String(String::new())),
+            SchemaType::Integer | SchemaType::Number => Ok(JsonValue::from(0)),
+            SchemaType::Boolean => Ok(JsonValue::Bool(false)),
+            SchemaType::Array => Ok(JsonValue::Array(Vec::new())),
+        };
+    }
+    if property.schema_type == SchemaType::Array
+        && let Some(items) = &property.items
+    {
+        return Ok(JsonValue::Array(vec![property_example_with_schemas(
+            items,
+            schemas,
+            depth + 1,
+        )?]));
+    }
+    if property.schema_type == SchemaType::Object && !property.properties.is_empty() {
+        let mut object = JsonMap::new();
+        for (name, nested) in &property.properties {
+            object.insert(
+                name.clone(),
+                property_example_with_schemas(nested, schemas, depth + 1)?,
+            );
+        }
+        return Ok(JsonValue::Object(object));
+    }
+    Ok(property_example(property))
 }
 
 pub(super) fn property_example(property: &PropertyDraft) -> JsonValue {

@@ -150,6 +150,7 @@ fn submit_route_inline_pointer_coverage_keeps_nested_fields_and_items() {
         security: None,
         parameters: Vec::new(),
         request_body: Some(RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: false,
             schema_ref: None,

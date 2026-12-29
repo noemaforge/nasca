@@ -1,6 +1,6 @@
 ---
 title: "Framework Adapters"
-description: "The FrameworkAdapter trait, registry and detection, glob includes, discovery merge semantics, the built-in rust-axum, python-ha, express, fastapi, and go adapters, fallback register-route, and how to write a new adapter."
+description: "The FrameworkAdapter trait, registry and detection, glob includes, discovery merge semantics, the built-in rust-axum, python-ha, express, fastapi, go, and blood adapters, fallback register-route, and how to write a new adapter."
 ---
 
 Nasca separates framework-specific static scanning (`src/adapters/`) from the
@@ -10,7 +10,7 @@ They never verify evidence and never emit `observed` evidence; trust isolation
 is enforced by construction and proved in `formal/NascaProofs/Discovery.lean`.
 
 This page covers the adapter contract, glob scoping, registry merge semantics,
-the five built-in adapters, the citation-gated fallback route, and how to add
+the six built-in adapters, the citation-gated fallback route, and how to add
 a new adapter. For evidence grades and the citation gate, see
 [Evidence and Citations](./evidence-and-citations.mdx).
 
@@ -125,6 +125,7 @@ in deterministic order:
 3. `express` (`ExpressAdapter`)
 4. `fastapi` (`FastApiAdapter`)
 5. `go` (`GoAdapter`)
+6. `blood` (`BloodAdapter`)
 
 `register` rejects a duplicate adapter id. `adapter_ids` and `detect_all(repo)`
 return ids in registration order; `detect_all` is what `nasca init` records as
@@ -1298,10 +1299,32 @@ It also refuses these declarations, because they look like client calls:
   (`Dream.get "/nodes" (fun _ -> ...)` is accepted);
 - a qualified C# attribute, `[Mvc.HttpGet("/nodes")]`.
 
+These declarations are also accepted:
+
+- **Gleam segment-list pattern arms:** `Get, ["nodes"] -> ...`,
+  `http.Get, ["nodes", id] -> ...`, or `["nodes"], Post -> ...` (path-first or
+  method-first, matching exact literal/parameter segments followed by `->`).
+- **Next.js App Router exports:** citations into
+  `(src/)?app/.../route.{ts,tsx,js,jsx,mjs,mts}` whose derived route path
+  matches the operation (stripping `(group)` segments, mapping `[id]`,
+  `[...slug]`, and `[[...slug]]` to `{id}`/`{slug}`; `@slot` and intercepting
+  routes fail closed) and whose span exports a top-level uppercase handler
+  (`export async function GET`, `export const POST = ...`,
+  `export { handler as DELETE }`). `export { GET as helper }` and non-exported
+  functions are refused.
+- **Django `urls.py` routes:** inline method wrappers
+  (`path("nodes/", require_GET(views.list_nodes))`,
+  `require_http_methods(["POST"])(...)`) and repo-confined `urls.py` ->
+  `views.py` resolution (function views decorated with `@require_GET`,
+  `@require_POST`, `@require_safe`, `@require_http_methods([...])`, or
+  `@api_view([...])`, and `<Class>.as_view()` class-based views defining
+  `def <method>` / `async def <method>`). Undecorated views, unresolved imports,
+  and mismatched methods fail closed.
+
 These declarations are refused, because the method or the path is not in the
-declaration: Django `path("nodes", view)`, Next.js `export async function GET()`
-in `app/nodes/route.ts`, Gleam `Get, ["nodes"] -> ...`, a Flask `@app.route`
-without `methods`, and a Rails `match` without parentheses.
+declaration: a bare Django `path("nodes", view)` without a method-annotated
+view, a Flask `@app.route` without `methods`, and a Rails `match` without
+parentheses.
 
 The fallback's trust position mirrors `Discovery.lean`: it can only produce
 an `agent_registered` claim graded `cited` with gate status `pending`, and it

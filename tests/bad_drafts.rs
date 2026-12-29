@@ -1193,6 +1193,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
         security: None,
         parameters: Vec::new(),
         request_body: Some(nasca::core::fragment::RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: false,
             schema_ref: Some("CreateRun".to_owned()),

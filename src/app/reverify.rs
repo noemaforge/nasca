@@ -26,8 +26,8 @@ use crate::io::citation_reader::{
     ElementRequest, ElementResult,
 };
 use crate::io::pointer::{
-    append_token, is_constraint_pointer, response_body_status, route_fragment_pointer,
-    unescape_token,
+    append_token, is_constraint_pointer, request_body_items_depth, response_body_status,
+    route_fragment_pointer, unescape_token,
 };
 use crate::io::store::{Store, StoreError, Task, VerifiedFragment};
 
@@ -105,7 +105,8 @@ fn fallback_proposal(
     // Without the draft nobody knows which value, or which schema of a list's
     // entries, the citation has to show, so
     // the target is one that no citation can match.
-    let entry = response_body_status(pointer).is_some_and(|(_, depth)| depth > 0);
+    let entry = response_body_status(pointer).is_some_and(|(_, depth)| depth > 0)
+        || request_body_items_depth(pointer).is_some_and(|depth| depth > 0);
     if entry || is_constraint_pointer(pointer) {
         return ProposedElement::Gated(ElementRequest::new(
             fragment.task_id().to_owned(),

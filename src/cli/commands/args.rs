@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[command(
     name = "nasca",
     version,
-    about = "Generate citation-backed OpenAPI 3.1.0 specifications from source code",
+    about = "Verify source citations, generate OpenAPI 3.1 contracts, and gate cross-language API ports",
     long_about = None
 )]
 pub struct Cli {

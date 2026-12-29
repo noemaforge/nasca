@@ -280,7 +280,7 @@ pub(super) fn validate_unnamed_items(
     if !items.constraints.is_empty() || items.pattern.is_some() {
         return Err(FragmentError::InvalidConstraint {
             pointer: pointer.to_owned(),
-            reason: "is on the entries of a list response, which have no name to cite; \
+            reason: "is on the entries of a list body, which have no name to cite; \
                      put it on a shared schema and set schema_ref"
                 .to_owned(),
         });

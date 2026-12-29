@@ -206,6 +206,7 @@ fn weakest_grade_follows_evidence_order() {
 fn dropped_inline_children_make_request_body_and_response_unknown() {
     let mut fragment = route_fragment(Method::Post, "/api/runs");
     fragment.request_body = Some(RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: None,
@@ -320,6 +321,7 @@ fn dropped_inline_children_make_request_body_and_response_unknown() {
 fn dropped_items_and_headers_make_their_parents_unknown() {
     let mut fragment = route_fragment(Method::Post, "/api/runs");
     fragment.request_body = Some(RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: None,

@@ -112,6 +112,8 @@ fn more_spellings_anchor() {
             "Routes.kt",
             "if (enabled) {\n  app.get(\"/nodes\") { list() }\n}",
         ),
+        // Gleam segment-list pattern arms.
+        ("main.gleam", "Get, [\"nodes\"] -> list_nodes()"),
     ] {
         assert!(anchors(file, text, "GET", "/nodes"), "{file}: {text}");
     }
@@ -152,7 +154,6 @@ fn spans_that_do_not_declare_the_route_are_refused() {
         ("Routes.kt", "log(\"get(\\\"/nodes\\\")\")"),
         // The method or path is somewhere else.
         ("urls.py", "path(\"/nodes\", views.list_nodes)"),
-        ("main.gleam", "Get, [\"nodes\"] -> list_nodes()"),
         // Python takes `methods=[...]`, not any call that names a method.
         ("client.py", "client.open(\"/nodes\", method=\"GET\")"),
         ("client.py", "requests.get(\"/nodes\")"),

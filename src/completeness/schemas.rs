@@ -328,9 +328,9 @@ pub(super) fn referenced_schema_names(
             continue;
         };
         if let Some(body) = &fragment.request_body
-            && let Some(name) = &body.schema_ref
+            && let Some(name) = body.schema_name()
         {
-            names.insert(name.clone());
+            names.insert(name.to_owned());
         }
         for response in fragment.responses.values() {
             if let Some(name) = response.schema_name() {

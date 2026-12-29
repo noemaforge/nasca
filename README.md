@@ -7,19 +7,21 @@
 [![crates.io](https://img.shields.io/crates/v/nasca.svg)](https://crates.io/crates/nasca)
 [![Release](https://img.shields.io/github/v/release/noemaforge/nasca)](https://github.com/noemaforge/nasca/releases)
 
-**OpenAPI you can trace back to the code.**
+**Code-verified API contracts, source citations, and cross-language port gates.**
 
 _Nasca draws the lines on the ground; Vimanam flies over them._
 
-Give your coding agent a repository. Nasca turns its understanding into an
-OpenAPI 3.1 contract, verifies source citations, and records what has been
-confirmed at runtime. No model calls inside Nasca. No API key required by the
-binary.
+Give your coding agent a repository. Nasca verifies every source citation with
+a deterministic Rust core backed by Lean 4 proofs — whether you are extracting
+an OpenAPI 3.1 contract, checking agent or doc claims against git commits,
+gating a cross-language port, probing a live service, or serving a signed,
+callable contract over MCP. No model calls inside Nasca. No API key required by
+the binary.
 
-You inherited a service with real HTTP routes and no API spec — or one nobody
-trusts any more. The only contract is the code. Nasca lets your coding agent do
-the reading and drafting, then checks every claim against the repository with a
-deterministic Rust core before anything is emitted.
+You inherited a service with real HTTP routes and no trustworthy spec — or you
+are rewriting one in Rust, Go, or Blood and cannot afford silent wire drift.
+Nasca lets your coding agent do the reading and drafting, then checks every
+claim against the repository before anything is emitted or accepted.
 
 Read the **[Nasca documentation](https://vimanam.dev/nasca/)** for the
 quickstart, the CLI and MCP reference, and the measured benchmarks.
@@ -84,36 +86,43 @@ of the recorded demo run.
 
 ## Why Nasca
 
-1. **Bring your own agent.** `nasca` has no model client. Your agent claims a
-   task, reads its `source_spans`, and submits typed `DraftFragment` JSON over
-   stdio MCP (`nasca mcp --repo .`) or the CLI.
-2. **Trace every structural claim.** Every operation, parameter, schema, field,
-   status code, header, and security requirement is recorded in
-   `evidence.json` under a canonical JSON Pointer with the `file:line` it came
-   from.
-3. **Reject unsupported drafts.** The citation gate checks repository
-   confinement, line range and the 16-line span cap, verbatim snippets, comment
-   stripping, and element anchors, and accounts for every element as
-   `proposed = kept + dropped`.
-4. **Verify against reality.** `nasca probe` runs an explicit TOML plan under a
-   localhost lock (a remote host needs both `--allow-remote` and
-   `--confirm-remote`), upgrades confirmed elements to `observed:N` while
-   keeping their citations, and requeues mismatches instead of silently
-   upgrading them.
-5. **Let agents use the contract.** `nasca serve` offers the operations as MCP tools:
-   `GET` only and this machine only, unless you allow more.
-6. **Keep contracts current.** `nasca assemble` re-verifies before writing,
-   `nasca verify` reports stale or relocated citations, observed resets, and
-   tasks to requeue, and Vimanam `diff` catches breaking changes downstream.
+1. **Citation-backed OpenAPI 3.1 extraction.** Bring your own agent over stdio
+   MCP (`nasca mcp --repo .`) or the CLI. Built-in discovery covers Rust `axum`,
+   Express, FastAPI, Go `net/http`/`chi`, Blood, and Python Home Assistant
+   views; `register-route` handles 14+ more frameworks (including Spring,
+   Rails, Phoenix, Laravel, ASP.NET, Ktor, Zig, Erlang, Flask, Gleam, Next.js
+   App Router, and Django). Every structural element carries a canonical JSON
+   Pointer and `file:line` citation in `evidence.json`.
+2. **Standalone git citation verification (no OpenAPI or workspace needed).**
+   `nasca verify-citations` and `nasca citations --claims --changed A..B` check
+   arbitrary JSON snippet or symbol claims against git commits with cross-file
+   rename relocation and changed-line impact reporting.
+3. **Cross-language port briefs & conformance gate.** `nasca port brief` emits
+   scoped, cycle-marked per-operation briefs; `nasca changes --profile port`
+   gates structural fingerprints and evidence across languages (exits `3`/`4`/`5`
+   on drift, missing evidence, or fingerprint skew); `port check-plan` and
+   `port compare-probes` replay live probes across original and port.
+4. **Live probing & agent-callable APIs.** `nasca probe` runs explicit TOML
+   plans (plus `--negative` contract-breaking checks and `--capture-examples`)
+   under a localhost lock, upgrading confirmed elements to `observed:N`.
+   `nasca serve` exposes verified operations as typed MCP tools (`GET`-only and
+   localhost-only unless explicitly unlocked), alongside `find-schema`, `usages`,
+   `citations`, and budgeted `export --format agent`.
+5. **Signed, pinned handoff.** `nasca export`, `nasca keygen`, `--sign-key`,
+   `nasca verify --bundle`, and `nasca lock` package contracts with ed25519
+   bundle signatures and drift-checked lockfiles.
 
 ## Trust boundary: Lean 4 proofs
 
-The deterministic core is mirrored by Lean 4.37.0 proofs (no Mathlib) under
-[`formal/`](formal/README.md) for evidence, citations, discovery, merge, and
-probing: theorem table, model boundaries, axiom audit, and check commands. The
-committed differential oracle vectors replay under
-`cargo test --lib formal_oracle`, so the Rust core that ships stays tied to the
-models that were proved. See
+The deterministic core is mirrored by **23 Lean 4.37.0 models** (no Mathlib,
+**764 audited theorems**) under [`formal/`](formal/README.md) covering
+evidence, citations, discovery, merge, probing, probe replay, briefs,
+structural fingerprints, port gating, repository scope, claim scans, lexical
+rules, route anchors, bundles, bundle trust, locking, context budgets,
+parameter keys, inline schemas, constraints, gap summaries, security review,
+and `nasca serve`. All committed differential oracle vectors (136 function
+entries / 80,837 cases) replay under `cargo test --lib formal_oracle`, tying
+the Rust binary directly to the proved models. See
 [Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/) for the theorem
 table and the [trust model](https://vimanam.dev/nasca/trust-model/) for what
 each layer guarantees.
@@ -148,7 +157,7 @@ Start with:
 - **[Installation](https://vimanam.dev/nasca/installation/)** · **[Quickstart](https://vimanam.dev/nasca/quickstart/)** · **[Five-minute walkthrough](https://vimanam.dev/nasca/walkthrough/)**
 - **[CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)** · **[Evidence and citations](https://vimanam.dev/nasca/evidence-and-citations/)** · **[Trust model](https://vimanam.dev/nasca/trust-model/)**
 - **[Framework adapters](https://vimanam.dev/nasca/adapters/)** · **[Support matrix](https://vimanam.dev/nasca/framework-support/)** · **[Live probing](https://vimanam.dev/nasca/probing/)**
-- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-5-1/)**
+- **[Benchmarks](https://vimanam.dev/nasca/benchmarks/)** · **[Nasca ❤️ Lean](https://vimanam.dev/nasca/nasca-hearts-lean/)** · **[Release notes](https://vimanam.dev/nasca/release-notes/v0-9-0/)**
 
 ## GitHub Action
 
@@ -172,8 +181,14 @@ rules are in the [CLI and MCP reference](https://vimanam.dev/nasca/cli-and-mcp/)
 ## Honest limits
 
 - **Early development.** Built-in discovery covers Rust `axum`, Python Home
-  Assistant views, Express, FastAPI, and Go `net/http`/`chi`; other frameworks
-  need the citation-gated `register-route` fallback and agent drafting.
+  Assistant views, Express, FastAPI, Go `net/http`/`chi`, and (on `main`,
+  upcoming `0.10.0`) Blood; other frameworks use the citation-gated
+  `register-route` fallback (including Gleam, Next.js App Router, and Django on
+  `main`).
+- **HTTP-focused today.** CLI, MCP/JSON-RPC, SQLite/storage, and SSE contract
+  profiles are tracked on the issue tracker for upcoming releases; non-HTTP
+  repositories can already use `verify-citations` and
+  `citations --claims --changed`.
 - **The binary never drafts text itself.** You need an MCP-capable agent (or
   hand-written fragments) to fill tasks; Nasca verifies and emits.
 - **Discovery is heuristic.** Some registrations are excluded (for example

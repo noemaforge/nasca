@@ -73,6 +73,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:d8db257c1444504966e88b765eb0899bea64c316dca1d611ca25bc43bcc45db9"
 rust = [
   "src/core/fingerprint.rs",
@@ -85,6 +86,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:7061993b4ce44e28bca4b53dffdfc0d9e12e46da9546db1063941617c3973a34"
 rust = [
   "src/core/port_gate.rs",
@@ -129,6 +131,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:76e64d92405c12222d9fd323d9bde7fc76b1800d8f2c22b78c114a8bb251ced5"
 # `string_span_at` and `string_spans` find literals in already scanned text,
 # `name_stem` splits a file name, and the index of terminators is only a faster
@@ -143,9 +146,11 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RouteAnchor.lean"
-read_against = "eda157752096"
-read_digest = "v1:sha256:67e598e08228ed57f323bc1f72e6a2f25f54b9ea46a95c8ecd465e09164fe9b0"
-# Lexing and the spelling of method names (`tokenize`) are outside the model.
+read_against = "552fe9a4c801"
+read_digest = "v1:sha256:220a0c51b9c3502e694289104a8a003f85fa35ba4990cdf8e4ff9f9f566e9a2b"
+# Lexing, tokenization, and framework path helpers (`tokenize`,
+# `tokenize_segments`, `tokenize_js_exports`, `tokenize_django_inline`,
+# `nextjs_route_path_from_file`, `normalize_django_path`) are outside the model.
 rust = [
   "src/core/route_anchor.rs",
 ]

@@ -7,8 +7,8 @@ use crate::core::evidence::ElementKind;
 use crate::core::fragment::{Bound, Constraint, EnumValue, ParameterLocation};
 use crate::io::citation_reader::AnchorTarget;
 use crate::io::pointer::{
-    STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, response_body_status, route_pointer,
-    schema_pointer, security_scheme_pointer, unescape_token,
+    STATIC_FALLBACK_POINTER, append_token, enum_value_pointer, request_body_items_depth,
+    response_body_status, route_pointer, schema_pointer, security_scheme_pointer, unescape_token,
 };
 
 use super::HTTP_METHODS;
@@ -460,13 +460,17 @@ fn walk_schema_node(
     label: &'static str,
     kind: ElementKind,
 ) {
-    // The entries of a list response have no name: the citation shows their
-    // shared schema, or else the response.
-    let target = match response_body_status(pointer) {
-        Some((status, _)) => ref_name(node)
+    // The entries of a list response or list request body have no name: a
+    // `$ref` anchors on its schema name; inline list responses fall back to the
+    // status code while inline list request entries check range only.
+    let target = if let Some((status, _)) = response_body_status(pointer) {
+        ref_name(node)
             .map(AnchorTarget::identifier)
-            .or_else(|| exact_status_target(&status)),
-        None => Some(AnchorTarget::identifier(pointer_anchor_identifier(pointer))),
+            .or_else(|| exact_status_target(&status))
+    } else if request_body_items_depth(pointer).is_some_and(|depth| depth > 0) {
+        ref_name(node).map(AnchorTarget::identifier)
+    } else {
+        Some(AnchorTarget::identifier(pointer_anchor_identifier(pointer)))
     };
     walk.require(
         pointer.to_owned(),
@@ -506,9 +510,9 @@ fn walk_schema_children(
             constraint_element(
                 kind,
                 &name,
-                response_body_status(pointer)
-                    .is_none()
-                    .then_some(Constraint::Pattern(pattern)),
+                (response_body_status(pointer).is_none()
+                    && request_body_items_depth(pointer).is_none())
+                .then_some(Constraint::Pattern(pattern)),
             ),
         );
     }
@@ -541,8 +545,9 @@ fn walk_constraints(
     node: &serde_yaml_ng::Value,
     kind: ElementKind,
 ) {
-    // A status is no name that could tie a constraint to a response body.
-    let named = response_body_status(pointer).is_none();
+    // A status or unnamed list body has no name that could tie a constraint.
+    let named =
+        response_body_status(pointer).is_none() && request_body_items_depth(pointer).is_none();
     let nullable = node
         .get("type")
         .and_then(serde_yaml_ng::Value::as_sequence)

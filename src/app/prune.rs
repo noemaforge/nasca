@@ -87,7 +87,11 @@ pub(super) fn prune_fragment_to_kept(
                         kept,
                     );
                 }
-                if body.schema_ref.is_none() && body.properties.is_empty() {
+                if let Some(items) = &body.items {
+                    let items_pointer = append_token(&pointer, "items");
+                    body.items = prune_property(items_pointer, items, kept).map(Box::new);
+                }
+                if !body.has_schema() {
                     return None;
                 }
                 Some(body)

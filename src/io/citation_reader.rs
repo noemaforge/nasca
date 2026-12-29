@@ -47,6 +47,7 @@
 mod anchors;
 mod bindings;
 mod comments;
+mod framework_routes;
 mod go_routes;
 mod js_routes;
 mod operation;
@@ -79,6 +80,7 @@ pub use comments::{
     is_rust_path, strip_comments, strip_comments_in,
 };
 use comments::{join_trimmed, scan_file};
+use framework_routes::{django_inline_route_matches, gleam_segment_route_matches};
 use go_routes::{go_anchor_text, go_matching_paren, go_operation_anchor_matches};
 use js_routes::{
     closing_js_double_quote, express_operation_anchor_matches, js_matching_paren,

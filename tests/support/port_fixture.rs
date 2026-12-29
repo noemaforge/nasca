@@ -235,6 +235,7 @@ pub fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment 
         });
     }
     let request_body = (method == Method::Post).then(|| RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: true,
         schema_ref: Some("Node".to_owned()),

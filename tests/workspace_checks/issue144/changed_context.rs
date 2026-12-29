@@ -477,6 +477,7 @@ fn dropped_elements_are_excluded_and_unknown_grade_semantics_hold() {
         ),
         citation_at(PARTIAL_SOURCE, "src/models.rs", partial_handler_line),
         Some(RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: true,
             schema_ref: Some("Address".to_owned()),

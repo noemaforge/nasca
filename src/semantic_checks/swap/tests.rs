@@ -62,6 +62,7 @@ fn route(request: Option<RequestBodyDraft>, responses: &[(&str, ResponseDraft)])
 
 fn request(schema_ref: Option<&str>, properties: &[(&str, SchemaType)]) -> RequestBodyDraft {
     RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: schema_ref.map(str::to_owned),

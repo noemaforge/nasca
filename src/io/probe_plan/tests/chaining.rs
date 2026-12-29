@@ -353,6 +353,7 @@ fn mutating_steps_are_commented_with_body_and_documented_status() {
             "/api/runs",
             Vec::new(),
             Some(RequestBodyDraft {
+                items: None,
                 content_type: "application/json".to_owned(),
                 required: false,
                 schema_ref: Some("CreateRunRequest".to_owned()),

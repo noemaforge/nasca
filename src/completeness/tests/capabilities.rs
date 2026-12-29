@@ -23,6 +23,7 @@ fn complete_route_draft_classifies_capabilities_known() {
         description: None,
     }];
     fragment.request_body = Some(RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: Some("CreateRunRequest".to_owned()),

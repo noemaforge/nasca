@@ -596,6 +596,7 @@ fn assemble_end_to_end_inline_route_emits_nested_fields_and_evidence() {
     let route_batch = app.next(Some(TaskKind::Route), 10).expect("claim route");
 
     let request_body = RequestBodyDraft {
+        items: None,
         content_type: "application/json".to_owned(),
         required: false,
         schema_ref: None,

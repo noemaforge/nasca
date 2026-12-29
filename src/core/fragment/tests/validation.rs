@@ -101,6 +101,61 @@ fn a_list_response_has_entries_and_no_other_schema() {
     }
 }
 #[test]
+fn a_list_request_body_has_entries_and_no_other_schema() {
+    let citation = blueprint_route()["request_body"]["citation"].clone();
+    let list = |items: serde_json::Value| {
+        let mut value = blueprint_route();
+        let body = value["request_body"].as_object_mut().expect("request_body");
+        body.remove("schema_ref");
+        body.insert("items".to_owned(), items);
+        value
+    };
+    let validate = |value: serde_json::Value| {
+        let fragment: DraftFragment = serde_json::from_value(value).expect("parse");
+        fragment.validate()
+    };
+    let shared = json!({"schema_type": "object", "schema_ref": "Run", "citation": citation});
+    let nested = json!({"schema_type": "array", "items": shared, "citation": citation});
+    for items in [&shared, &nested] {
+        let value = list(items.clone());
+        validate(value.clone()).expect("valid list request body");
+        let DraftFragment::Route(route) = serde_json::from_value(value).expect("parse") else {
+            panic!("expected route");
+        };
+        let body = route.request_body.as_ref().expect("request_body");
+        assert!(body.has_schema());
+        assert_eq!(body.schema_name(), Some("Run"));
+        let again = serde_json::to_value(body).expect("serialize");
+        assert_eq!(again["items"]["citation"], citation);
+    }
+
+    for (key, other) in [
+        ("schema_ref", json!("Run")),
+        (
+            "properties",
+            json!({"id": {"schema_type": "string", "citation": citation}}),
+        ),
+    ] {
+        let mut value = list(shared.clone());
+        value["request_body"][key] = other;
+        assert!(matches!(
+            validate(value),
+            Err(FragmentError::ConflictingBodySchema { ref pointer }) if pointer == "request_body"
+        ));
+    }
+
+    let bound = json!({"schema_type": "string", "citation": citation,
+                       "max_length": {"value": 200, "citation": citation}});
+    let nested = json!({"schema_type": "array", "items": bound, "citation": citation});
+    for items in [bound, nested] {
+        assert!(matches!(
+            validate(list(items)),
+            Err(FragmentError::InvalidConstraint { ref pointer, .. })
+                if pointer.starts_with("request_body.items")
+        ));
+    }
+}
+#[test]
 fn request_body_required_defaults_false_and_roundtrips_true() {
     let value = blueprint_route();
     assert!(value["request_body"].get("required").is_none());

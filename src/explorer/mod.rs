@@ -586,7 +586,7 @@ fn collect_refs(fragments: &[VerifiedFragment]) -> Vec<RefEdge> {
         };
         let base = route_fragment_pointer(&route);
         if let Some(body) = &route.request_body
-            && let Some(name) = &body.schema_ref
+            && let Some(name) = body.schema_name()
         {
             refs.push(RefEdge {
                 from: append_token(&base, "requestBody"),
@@ -689,6 +689,13 @@ fn collect_descriptions(fragments: &[VerifiedFragment]) -> BTreeMap<String, Stri
                         &append_token(&pointer, "properties"),
                         &body.properties,
                     );
+                    if let Some(items) = &body.items {
+                        collect_property_description(
+                            &mut descriptions,
+                            &append_token(&pointer, "items"),
+                            items,
+                        );
+                    }
                 }
                 for (status, response) in &route.responses {
                     let pointer = append_token(&append_token(&base, "responses"), status);

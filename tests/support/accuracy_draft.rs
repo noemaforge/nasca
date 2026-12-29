@@ -190,6 +190,7 @@ impl ScriptedDrafter {
         let request_body = request_body_type(&handler_span.snippet)
             .filter(|type_name| schema_names.contains(type_name.as_str()))
             .map(|type_name| RequestBodyDraft {
+                items: None,
                 content_type: "application/json".to_owned(),
                 required: false,
                 schema_ref: Some(type_name),

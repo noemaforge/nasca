@@ -339,7 +339,7 @@ impl SecurityDraft {
     }
 }
 
-/// Request body with either a `$ref` schema name or inline object fields.
+/// Request body with a `$ref` schema name, inline object fields, or array `items`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestBodyDraft {
     /// Media type (e.g. `application/json`).
@@ -355,6 +355,10 @@ pub struct RequestBodyDraft {
     /// its own citation and is verified as `cited`.
     #[serde(default, alias = "fields", skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDraft>,
+    /// The entry of a request body that is a JSON array, instead of
+    /// `schema_ref` and `properties`. It is a `schema_ref` or an inline shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Box<PropertyDraft>>,
     /// Citation for the request body extraction site.
     pub citation: Citation,
     /// Optional inferred description, permitted only under a verified parent.
@@ -369,6 +373,24 @@ impl RequestBodyDraft {
         self.schema_ref.is_none() && !self.properties.is_empty()
     }
 
+    /// Whether the draft says what the body looks like.
+    #[must_use]
+    pub fn has_schema(&self) -> bool {
+        self.schema_ref.is_some() || !self.properties.is_empty() || self.items.is_some()
+    }
+
+    /// The shared schema of the body, or of the entries of a list.
+    #[must_use]
+    pub fn schema_name(&self) -> Option<&str> {
+        let mut items = self.items.as_deref();
+        while let Some(nested) = items.and_then(|items| items.items.as_deref()) {
+            items = Some(nested);
+        }
+        self.schema_ref
+            .as_deref()
+            .or_else(|| items?.schema_ref.as_deref())
+    }
+
     /// Validate this request body at `pointer`.
     pub fn validate_at(&self, pointer: &str) -> Result<(), FragmentError> {
         require_nonempty(&format!("{pointer}.content_type"), &self.content_type)?;
@@ -381,7 +403,17 @@ impl RequestBodyDraft {
                 pointer: pointer.to_owned(),
             });
         }
-        if self.schema_ref.is_none() && self.properties.is_empty() {
+        if let Some(items) = &self.items {
+            if self.schema_ref.is_some() || !self.properties.is_empty() {
+                return Err(FragmentError::ConflictingBodySchema {
+                    pointer: pointer.to_owned(),
+                });
+            }
+            let pointer = format!("{pointer}.items");
+            items.validate_at(&pointer)?;
+            validate_unnamed_items(items, &pointer)?;
+        }
+        if !self.has_schema() {
             return Err(FragmentError::MissingRequestBodySchema {
                 pointer: pointer.to_owned(),
             });
