@@ -212,6 +212,7 @@ const RUST_CLI_ATTRIBUTES: &[&str] = &[
     "group",
     "serde",
     "config",
+    "derive",
 ];
 
 /// Match a [`CliAnchorTarget`] against comment-stripped (or raw) span text
@@ -229,7 +230,7 @@ pub fn cli_anchor_matches(
     let view = extract_code_and_literals(masked_text, language);
     let str_bindings = extract_string_bindings_from_view(&view);
     let int_bindings = extract_int_bindings_from_view(&view);
-    matches_in_view(&view, target, language, &str_bindings, &int_bindings)
+    matches_in_view(&view, target, language, &str_bindings, &int_bindings, false)
 }
 
 /// Match a [`CliAnchorTarget`] against `masked_text` using pre-extracted
@@ -242,9 +243,39 @@ pub fn cli_anchor_matches_with_bindings(
     str_bindings: &BTreeMap<String, String>,
     int_bindings: &BTreeMap<String, i64>,
 ) -> bool {
-    let view = extract_code_and_literals(masked_text, language);
-    matches_in_view(&view, target, language, str_bindings, int_bindings)
+    cli_anchor_matches_with_context(
+        masked_text,
+        target,
+        language,
+        str_bindings,
+        int_bindings,
+        false,
+    )
 }
+
+/// Match a [`CliAnchorTarget`] with pre-extracted same-file bindings and
+/// enclosing-file Rust `Subcommand` enum context.
+#[must_use]
+pub fn cli_anchor_matches_with_context(
+    masked_text: &str,
+    target: &CliAnchorTarget,
+    language: AnchorLanguage,
+    str_bindings: &BTreeMap<String, String>,
+    int_bindings: &BTreeMap<String, i64>,
+    in_rust_subcommand_enum: bool,
+) -> bool {
+    let view = extract_code_and_literals(masked_text, language);
+    matches_in_view(
+        &view,
+        target,
+        language,
+        str_bindings,
+        int_bindings,
+        in_rust_subcommand_enum,
+    )
+}
+
+pub use self::helpers::is_in_rust_subcommand_enum;
 
 fn matches_in_view(
     view: &CodeView,
@@ -252,12 +283,15 @@ fn matches_in_view(
     language: AnchorLanguage,
     str_bindings: &BTreeMap<String, String>,
     int_bindings: &BTreeMap<String, i64>,
+    in_rust_subcommand_enum: bool,
 ) -> bool {
     if target.validate().is_err() {
         return false;
     }
     match target {
-        CliAnchorTarget::Command { path } => match_command(view, path, language, str_bindings),
+        CliAnchorTarget::Command { path } => {
+            match_command(view, path, language, str_bindings, in_rust_subcommand_enum)
+        }
         CliAnchorTarget::Flag { long, short } => {
             match_flag(view, long.as_deref(), *short, language, str_bindings)
         }

@@ -374,11 +374,17 @@ fn strip_c_like_comments(source: &str, language: AnchorLanguage) -> String {
                 let end = source[i + 1..]
                     .find('`')
                     .map_or(bytes.len(), |rel| i + 1 + rel + 1);
+                if bytes[i..end].contains(&b'\n') {
+                    blank_range(&mut out, i, end);
+                }
                 i = end;
                 continue;
             }
             if language == AnchorLanguage::JavaScript && quote == b'`' {
                 let end = skip_js_template(bytes, i + 1);
+                if bytes[i..end].contains(&b'\n') {
+                    blank_range(&mut out, i, end);
+                }
                 i = end;
                 continue;
             }

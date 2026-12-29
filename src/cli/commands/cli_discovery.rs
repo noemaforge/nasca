@@ -204,8 +204,29 @@ pub(super) fn run_register_command(
                 .unwrap_or("cli");
             CliContractDoc::new(fallback_name)
         });
+        let mut seen_flags = BTreeSet::new();
+        for flag in &registered.command.flags {
+            let id = flag.canonical_id();
+            if !seen_flags.insert(id.clone()) {
+                return Err(CliError::with_exit_code(
+                    "invalid_contract",
+                    format!(
+                        "invalid merged CLI contract: duplicate flag '{id}' on command '{}'",
+                        registered.command.path.join(" ")
+                    ),
+                    2,
+                ));
+            }
+        }
         doc.commands.push(registered.command.clone());
         doc.commands.sort_by(|a, b| a.path.cmp(&b.path));
+        doc.validate().map_err(|reason| {
+            CliError::with_exit_code(
+                "invalid_contract",
+                format!("invalid merged CLI contract: {reason}"),
+                2,
+            )
+        })?;
         atomic_write_json(&resolved_out, &doc)?;
         Some(resolved_out)
     } else {

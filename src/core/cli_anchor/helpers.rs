@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::io::citation_reader::AnchorLanguage;
+
 use super::CodeLiteral;
 
 pub(super) fn normalize_long_flag(raw: &str) -> &str {
@@ -487,6 +489,115 @@ pub(super) fn has_rust_subcommand_context(code: &str) -> bool {
     code.contains("Subcommand") || code.contains("enum ")
 }
 
+/// Return whether the 1-based line range `start_line..=end_line` lies inside
+/// a Rust `#[derive(...Subcommand...)] enum ... { ... }` body in
+/// comment-stripped source text.
+pub fn is_in_rust_subcommand_enum(masked_full: &str, start_line: u32, end_line: u32) -> bool {
+    if start_line == 0 || end_line < start_line {
+        return false;
+    }
+    let view = super::extract_code_and_literals(masked_full, AnchorLanguage::Rust);
+    let code = view.code_only.as_str();
+    let bytes = code.as_bytes();
+
+    // Precompute byte offsets of each 1-based line start.
+    let mut line_starts = vec![0usize];
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+    let line_of = |pos: usize| -> u32 {
+        match line_starts.binary_search(&pos) {
+            Ok(i) => (i + 1) as u32,
+            Err(i) => i as u32,
+        }
+    };
+
+    let mut i = 0usize;
+    while let Some(rel) = code[i..].find("enum") {
+        let kw = i + rel;
+        let kw_end = kw + 4;
+        if left_boundary(code, kw) && right_boundary(code, kw_end) {
+            // Check immediately preceding attribute lines for a `Subcommand` derive.
+            let line_idx = (line_of(kw) as usize).saturating_sub(1);
+            let lines: Vec<&str> = code.lines().collect();
+            if preceding_derive_has_subcommand(&lines, line_idx) {
+                // Find the opening `{` of this enum declaration (skipping `;` if any).
+                let mut open_pos = None;
+                let mut j = kw_end;
+                while j < bytes.len() {
+                    match bytes[j] {
+                        b'{' => {
+                            open_pos = Some(j);
+                            break;
+                        }
+                        b';' => break,
+                        _ => j += 1,
+                    }
+                }
+                if let Some(open) = open_pos {
+                    let mut depth = 0usize;
+                    let mut close_pos = None;
+                    for (pos, &b) in bytes.iter().enumerate().skip(open) {
+                        if b == b'{' {
+                            depth += 1;
+                        } else if b == b'}' {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                close_pos = Some(pos);
+                                break;
+                            }
+                        }
+                    }
+                    let open_line = line_of(open);
+                    let close_line = close_pos.map_or(line_starts.len() as u32, line_of);
+                    if start_line >= open_line && end_line <= close_line {
+                        return true;
+                    }
+                    if let Some(close) = close_pos {
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i = kw_end;
+    }
+    false
+}
+
+fn preceding_derive_has_subcommand(lines: &[&str], enum_line_idx: usize) -> bool {
+    let mut j = enum_line_idx;
+    let mut attr_lines = Vec::new();
+    let mut bracket_depth = 0usize;
+    while j > 0 {
+        j -= 1;
+        let trimmed = lines[j].trim();
+        if trimmed.is_empty() {
+            if bracket_depth == 0 {
+                continue;
+            }
+            attr_lines.push(trimmed);
+            continue;
+        }
+        if bracket_depth == 0 && !trimmed.starts_with("#[") && !trimmed.ends_with(']') {
+            break;
+        }
+        for b in trimmed.bytes().rev() {
+            if b == b']' {
+                bracket_depth += 1;
+            } else if b == b'[' {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+        }
+        attr_lines.push(trimmed);
+    }
+    attr_lines.reverse();
+    let joined = attr_lines.join(" ");
+    joined.contains("derive") && joined.contains("Subcommand")
+}
+
 pub(super) fn contains_enum_variant(code: &str, pascal: &str) -> bool {
     let mut start = 0;
     while let Some(rel) = code[start..].find(pascal) {
@@ -518,39 +629,99 @@ pub(super) fn to_pascal_case(s: &str) -> String {
         .collect()
 }
 
-fn line_has_bare_arg_attr(line: &str, flag_kind: &str) -> bool {
+fn line_has_bare_arg_attr(text: &str, flag_kind: &str) -> bool {
+    let bytes = text.as_bytes();
     let mut search = 0;
-    while let Some(rel) = line[search..].find("#[arg(") {
-        let start = search + rel + "#[arg(".len();
-        if let Some(end_rel) = line[start..].find(")]") {
-            let body = &line[start..start + end_rel];
-            if body.split(',').any(|part| part.trim() == flag_kind) {
-                return true;
+    while let Some(rel) = text[search..].find("#[arg(") {
+        let body_start = search + rel + "#[arg(".len();
+        let mut paren_depth = 1usize;
+        let mut end = None;
+        for (pos, &b) in bytes.iter().enumerate().skip(body_start) {
+            if b == b'(' {
+                paren_depth += 1;
+            } else if b == b')' {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    end = Some(pos);
+                    break;
+                }
             }
-            search = start + end_rel + 2;
-        } else {
-            break;
         }
+        let Some(body_end) = end else {
+            break;
+        };
+        let body = &text[body_start..body_end];
+        if split_top_level_commas(body)
+            .into_iter()
+            .any(|part| part.trim() == flag_kind)
+        {
+            return true;
+        }
+        search = body_end + 1;
     }
     false
+}
+
+fn split_top_level_commas(body: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (idx, b) in body.bytes().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                parts.push(&body[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&body[start..]);
+    parts
+}
+
+fn preceding_attrs_have_bare_arg(lines: &[&str], field_idx: usize, flag_kind: &str) -> bool {
+    let mut j = field_idx;
+    let mut collected = Vec::new();
+    let mut bracket_depth = 0usize;
+    while j > 0 {
+        j -= 1;
+        let trimmed = lines[j].trim();
+        if trimmed.is_empty() {
+            if bracket_depth == 0 {
+                continue;
+            }
+            collected.push(trimmed);
+            continue;
+        }
+        if bracket_depth == 0 && !trimmed.starts_with("#[") && !trimmed.ends_with(']') {
+            break;
+        }
+        for b in trimmed.bytes().rev() {
+            if b == b']' {
+                bracket_depth += 1;
+            } else if b == b'[' {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+        }
+        collected.push(trimmed);
+    }
+    if collected.is_empty() {
+        return false;
+    }
+    collected.reverse();
+    let joined = collected.join("\n");
+    line_has_bare_arg_attr(&joined, flag_kind)
 }
 
 pub(super) fn rust_field_has_bare_arg_attr(code: &str, snake: &str, flag_kind: &str) -> bool {
     let lines: Vec<&str> = code.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
-        if has_rust_field_named(line, snake) {
-            let mut j = idx;
-            while j > 0 {
-                j -= 1;
-                let prev = lines[j].trim();
-                if prev.starts_with("#[") {
-                    if line_has_bare_arg_attr(prev, flag_kind) {
-                        return true;
-                    }
-                } else if !prev.is_empty() {
-                    break;
-                }
-            }
+        if has_rust_field_named(line, snake)
+            && preceding_attrs_have_bare_arg(&lines, idx, flag_kind)
+        {
+            return true;
         }
     }
     false
@@ -593,19 +764,9 @@ pub(super) fn rust_any_field_starting_with_has_bare_arg(
                     .chars()
                     .next()
                     .is_some_and(|c| c.to_ascii_lowercase() == target)
+                && preceding_attrs_have_bare_arg(&lines, idx, flag_kind)
             {
-                let mut j = idx;
-                while j > 0 {
-                    j -= 1;
-                    let prev = lines[j].trim();
-                    if prev.starts_with("#[") {
-                        if line_has_bare_arg_attr(prev, flag_kind) {
-                            return true;
-                        }
-                    } else if !prev.is_empty() {
-                        break;
-                    }
-                }
+                return true;
             }
         }
     }

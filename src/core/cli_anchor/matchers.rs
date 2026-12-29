@@ -11,6 +11,7 @@ pub(super) fn match_command(
     path: &[String],
     language: AnchorLanguage,
     str_bindings: &BTreeMap<String, String>,
+    in_rust_subcommand_enum: bool,
 ) -> bool {
     let Some(leaf) = path.last() else {
         return false;
@@ -45,6 +46,8 @@ pub(super) fn match_command(
             ) || matches!(
                 callee,
                 "Command::new"
+                    | "clap::Command::new"
+                    | "clap::builder::Command::new"
                     | "App::new"
                     | "ClapCommand::new"
                     | "flag.NewFlagSet"
@@ -93,6 +96,8 @@ pub(super) fn match_command(
         &view.code_only,
         &[
             "Command::new",
+            "clap::Command::new",
+            "clap::builder::Command::new",
             "App::new",
             "ClapCommand::new",
             "add_parser",
@@ -117,7 +122,9 @@ pub(super) fn match_command(
     }
 
     // Rust `Subcommand` enum variant: `enum ... { ListAll { ... } }`.
-    if language == AnchorLanguage::Rust && has_rust_subcommand_context(&view.code_only) {
+    if language == AnchorLanguage::Rust
+        && (in_rust_subcommand_enum || has_rust_subcommand_context(&view.code_only))
+    {
         let pascal = to_pascal_case(leaf);
         if contains_enum_variant(&view.code_only, &pascal) {
             return true;
@@ -293,6 +300,21 @@ fn match_short_flag(view: &CodeView, ch: char, language: AnchorLanguage) -> bool
                 {
                     return true;
                 }
+                // Go stdlib single-char `flag.String("f", ...)` (arg index 0)
+                // and `flag.StringVar(&dst, "f", ...)` (arg index 1).
+                if is_go_flag_callee(callee)
+                    && !is_go_flag_p_callee(callee)
+                    && !is_go_flag_var_callee(callee)
+                    && call_arg_index(&view.code_only, lit.start) == Some(0)
+                {
+                    return true;
+                }
+                if is_go_flag_var_callee(callee)
+                    && !is_go_flag_var_p_callee(callee)
+                    && call_arg_index(&view.code_only, lit.start) == Some(1)
+                {
+                    return true;
+                }
                 // JS yargs `.alias("v", "verbose")`
                 if language == AnchorLanguage::JavaScript && short_c == "alias" {
                     return true;
@@ -349,12 +371,13 @@ pub(super) fn match_positional(
         // `commander.argument("<input>")`, `yargs.positional("input", ...)`.
         if let Some(callee) = immediate_callee(&view.code_only, lit.start) {
             let short_c = callee.rsplit(['.', ':']).next().unwrap_or(callee);
-            if (matches!(callee, "Arg::new" | "clap::Arg::new")
-                || matches!(
-                    short_c,
-                    "value_name" | "positional" | "argument" | "add_argument" | "id"
-                ))
-                && !val.starts_with('-')
+            if (matches!(
+                callee,
+                "Arg::new" | "clap::Arg::new" | "clap::builder::Arg::new"
+            ) || matches!(
+                short_c,
+                "value_name" | "positional" | "argument" | "add_argument" | "id"
+            )) && !val.starts_with('-')
                 && positional_token_matches(val, name)
             {
                 return true;
@@ -384,6 +407,8 @@ pub(super) fn match_positional(
         &view.code_only,
         &[
             "Arg::new",
+            "clap::Arg::new",
+            "clap::builder::Arg::new",
             "value_name",
             "argument",
             "positional",

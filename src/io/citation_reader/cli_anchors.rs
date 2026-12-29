@@ -10,8 +10,8 @@ use std::path::Path;
 
 use crate::core::citation::{CitationFacts, DropReason};
 use crate::core::cli_anchor::{
-    CliAnchorTarget, cli_anchor_matches_with_bindings, extract_int_bindings,
-    extract_string_bindings, strip_cli_comments,
+    CliAnchorTarget, cli_anchor_matches_with_context, extract_int_bindings,
+    extract_string_bindings, is_in_rust_subcommand_enum, strip_cli_comments,
 };
 use crate::core::fragment::Citation;
 
@@ -192,13 +192,18 @@ pub fn verify_cli_citation_with_reader(
     let str_bindings = extract_string_bindings(&masked_full, language);
     let int_bindings = extract_int_bindings(&masked_full, language);
 
+    let in_rust_subcommand_enum = language == AnchorLanguage::Rust
+        && matches!(target, CliAnchorTarget::Command { .. })
+        && is_in_rust_subcommand_enum(&masked_full, citation.start_line, citation.end_line);
+
     // Rule 5: CLI anchor match against masked span + same-file bindings.
-    let anchor_matches = cli_anchor_matches_with_bindings(
+    let anchor_matches = cli_anchor_matches_with_context(
         &span_masked,
         target,
         language,
         &str_bindings,
         &int_bindings,
+        in_rust_subcommand_enum,
     );
 
     CliCitationCheck {
