@@ -329,11 +329,19 @@ fn classify_request_body(
     let (status, reason, grade) = if let Some(body) = &fragment.request_body {
         match kept.get(&pointer) {
             Some(grade) => {
-                let missing = missing_property_pointers(
+                let mut missing = missing_property_pointers(
                     &append_token(&pointer, "properties"),
                     &body.properties,
                     kept,
                 );
+                if let Some(items) = &body.items {
+                    collect_missing_property(
+                        append_token(&pointer, "items"),
+                        items,
+                        kept,
+                        &mut missing,
+                    );
+                }
                 if missing.is_empty() {
                     (CompletenessStatus::Known, None, Some(grade.as_str()))
                 } else {

@@ -20,8 +20,8 @@ use crate::io::citation_reader::{
     VerifiedElement,
 };
 use crate::io::pointer::{
-    ElementConstraint, FragmentElement, append_token, flatten_fragment, response_body_status,
-    route_fragment_pointer, schema_pointer, unescape_token,
+    ElementConstraint, FragmentElement, append_token, flatten_fragment, request_body_items_depth,
+    response_body_status, route_fragment_pointer, schema_pointer, unescape_token,
 };
 use crate::io::store::Task;
 
@@ -220,8 +220,30 @@ pub(super) fn build_proposed_elements(
                                         AnchorTarget::identifier(schema_ref),
                                     )));
                                 }
-                                // Inline body: no single identifier anchor;
-                                // its fields are anchored individually.
+                                // Inline or array body: no single identifier anchor;
+                                // its fields/entries are anchored individually.
+                                None => proposed.push(ProposedElement::FactsOnly {
+                                    kind: ElementKind::RequestField,
+                                    pointer,
+                                    citation,
+                                }),
+                            }
+                        } else if request_body_items_depth(&pointer).is_some_and(|depth| depth > 0)
+                        {
+                            match &element.ref_target {
+                                Some(schema) => {
+                                    proposed.push(ProposedElement::Gated(ElementRequest::new(
+                                        task_id.clone(),
+                                        ElementKind::RequestField,
+                                        pointer,
+                                        SourceKind::LlmDraft,
+                                        citation,
+                                        AnchorTarget::identifier(
+                                            unescape_token(last_pointer_token(schema))
+                                                .unwrap_or_default(),
+                                        ),
+                                    )));
+                                }
                                 None => proposed.push(ProposedElement::FactsOnly {
                                     kind: ElementKind::RequestField,
                                     pointer,

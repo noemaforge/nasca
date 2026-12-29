@@ -122,13 +122,13 @@ pub fn derive_swap_findings(
 
     let mut response_refs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (status, response) in &route.responses {
-        if let Some(name) = response.schema_ref.as_deref() {
+        if let Some(name) = response.schema_name() {
             response_refs.entry(name).or_default().push(status);
         }
     }
 
     if let Some(body) = &route.request_body {
-        if let Some(request_ref) = body.schema_ref.as_deref() {
+        if let Some(request_ref) = body.schema_name() {
             if let Some(statuses) = response_refs.get(request_ref) {
                 let mut finding = SemanticFinding::new(
                     SemanticCheckKind::RequestResponseSwap,

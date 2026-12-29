@@ -503,6 +503,14 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
                 );
             }
         }
+        if let Some(items) = &body.items {
+            flatten_typed_property(
+                append_token(&pointer, "items"),
+                items,
+                ElementKind::RequestField,
+                &mut out,
+            );
+        }
     }
     let responses = append_token(&base, "responses");
     for (status, response) in &route.responses {
@@ -653,6 +661,33 @@ pub fn response_body_status(pointer: &str) -> Option<(String, usize)> {
         depth += 1;
     }
     Some((status, depth))
+}
+
+/// How many `/items` segments follow `/requestBody` when `pointer` denotes
+/// the request body (`0`) or the unnamed entries of a list request body
+/// (`1`, `2`, ...). Returns `None` for named properties under `/requestBody`
+/// or any non-request-body pointer.
+#[must_use]
+pub fn request_body_items_depth(pointer: &str) -> Option<usize> {
+    let mut tokens = pointer.split('/').skip(1);
+    match tokens.next()? {
+        "paths" => {
+            tokens.next()?;
+        }
+        "x-static-fallback" => {}
+        _ => return None,
+    }
+    if tokens.next()? != "requestBody" {
+        return None;
+    }
+    let mut depth = 0;
+    for token in tokens {
+        if token != "items" {
+            return None;
+        }
+        depth += 1;
+    }
+    Some(depth)
 }
 
 /// The pointer of an allowed value: `{element}/enum/{index}`.

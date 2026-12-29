@@ -898,6 +898,7 @@ fn route_draft(
             let created = line_citation(repo, &file, "StatusCode::CREATED")?;
             (
                 Some(RequestBodyDraft {
+                    items: None,
                     content_type: "application/json".to_owned(),
                     required: false,
                     schema_ref: Some("CreateUser".to_owned()),

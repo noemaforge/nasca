@@ -181,6 +181,7 @@ fn post_route() -> RouteFragment {
         }),
         parameters: Vec::new(),
         request_body: Some(RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: false,
             schema_ref: Some("CreateRunRequest".to_owned()),

@@ -535,6 +535,7 @@ pub(super) fn t43_full_route() -> RouteFragment {
             description: Some("Page size.".to_owned()),
         }],
         request_body: Some(RequestBodyDraft {
+            items: None,
             content_type: "application/json".to_owned(),
             required: false,
             schema_ref: Some("RunSummary".to_owned()),

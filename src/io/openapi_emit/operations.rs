@@ -266,8 +266,16 @@ impl<'a> Emitter<'a> {
         if body.description.is_some() {
             self.record_description(&description_pointer)?;
         }
-        let schema =
-            self.build_body_schema(pointer, body.schema_ref.as_deref(), &body.properties)?;
+        let schema = if let Some(items) = &body.items {
+            let items =
+                self.build_schema_node(&append_token(pointer, "items"), items, Evidence::Cited)?;
+            Yaml::Map(vec![
+                ("type".to_owned(), Yaml::Str("array".to_owned())),
+                ("items".to_owned(), items),
+            ])
+        } else {
+            self.build_body_schema(pointer, body.schema_ref.as_deref(), &body.properties)?
+        };
         let mut entries = Vec::new();
         if body.required {
             entries.push(("required".to_owned(), Yaml::Bool(true)));

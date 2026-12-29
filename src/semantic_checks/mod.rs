@@ -306,6 +306,9 @@ pub fn collect_nullable_pointers(
         if let Some(body) = &route.request_body {
             let pointer = append_token(&base, "requestBody");
             collect_property_nullables(&pointer, &body.properties, &mut pointers);
+            if let Some(items) = &body.items {
+                collect_single_nullables(&append_token(&pointer, "items"), items, &mut pointers);
+            }
         }
         for (status, response) in &route.responses {
             let pointer = append_token(&append_token(&base, "responses"), status);
