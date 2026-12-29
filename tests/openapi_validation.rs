@@ -109,6 +109,7 @@ fn route(
         parameters,
         request_body: None,
         responses,
+        security_alternatives: Vec::new(),
     }
 }
 

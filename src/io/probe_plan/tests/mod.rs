@@ -83,6 +83,7 @@ fn route(
         parameters,
         request_body,
         responses,
+        security_alternatives: Vec::new(),
     }
 }
 fn schema(name: &str, properties: BTreeMap<String, PropertyDraft>) -> SchemaFragment {

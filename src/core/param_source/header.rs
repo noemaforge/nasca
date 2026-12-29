@@ -7,7 +7,7 @@ use crate::core::route_anchor::LiteralSpan;
 use super::bindings::{ConstBinding, ConstRhs, ExtractedBindings};
 use super::classify::{Ids, classify, forms};
 use super::records::{BLOOD_READERS, Raw, Syntax, WRITTEN_OUT};
-use super::scan::{opens, read, skip_newlines};
+use super::scan::{argument, opens, read, skip_newlines};
 
 /// The calls that set a header of the response, in their first argument. A call
 /// on a receiver that may as well be an outgoing request is left out.
@@ -226,7 +226,10 @@ pub(super) fn leave_out_foreign_arguments(tokens: &mut [Raw<'_>]) {
                 continue;
             };
             let mounted = reader.path.starts_with(". At ");
-            (at + len + 2, reader.before, mounted)
+            let Some(first_non_key) = argument(tokens, at + 1 + len, 1) else {
+                continue;
+            };
+            (first_non_key.saturating_sub(1), reader.before, mounted)
         } else if matches!(tokens[at], Raw::Word("request_header" | "api_key_header"))
             && tokens.get(at + 1) == Some(&Raw::Opener(PAREN))
             && (at < 2 || tokens[at - 2] != Raw::Word(WRITTEN_OUT))
@@ -364,6 +367,30 @@ pub fn header_anchors(
     header_anchors_with(syntax, text, literals, name, header_use, other, &bindings)
 }
 
+/// Whether comment-stripped Go tokens contain `http.SetCookie(w, cookie)`
+/// (not preceded by a scope operator such as `pkg.http.SetCookie`).
+pub(super) fn has_go_set_cookie(tokens: &[Raw<'_>]) -> bool {
+    for at in 0..tokens.len() {
+        if at > 0 && tokens[at - 1] == Raw::Scope {
+            continue;
+        }
+        if matches!(
+            tokens.get(at..at + 4),
+            Some([
+                Raw::Word("http"),
+                Raw::Scope,
+                Raw::Word("SetCookie"),
+                Raw::Opener(PAREN),
+            ])
+        ) && let Some(second) = argument(tokens, at + 4, 1)
+            && !matches!(tokens.get(second), None | Some(Raw::Closer(PAREN)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Like [`header_anchors`], resolving constant and default-field header names
 /// for [`HeaderUse::Read`] through `bindings` (issues #210 and #211).
 ///
@@ -381,6 +408,13 @@ pub fn header_anchors_with(
     bindings: &[ConstBinding],
 ) -> bool {
     let mut raw = read(syntax, text, literals);
+    if header_use == HeaderUse::Set
+        && syntax == Syntax::Go
+        && name.eq_ignore_ascii_case("set-cookie")
+        && has_go_set_cookie(&raw)
+    {
+        return true;
+    }
     match header_use {
         HeaderUse::Set => leave_out_getters(syntax, &mut raw),
         HeaderUse::Read => leave_out_other_requests(syntax, &mut raw),
@@ -453,6 +487,71 @@ pub fn header_anchors_with(
     } else {
         Vec::new()
     };
+    param_key::key_anchors_with(
+        &encoded_bindings,
+        &table,
+        location,
+        ids.literal_id(name),
+        other,
+        &tokens,
+    )
+}
+
+/// Whether comment-stripped `text` has a call that reads cookie `name`,
+/// extracting local constant/default bindings directly from `text`.
+/// Cookie names are compared case-sensitively.
+#[must_use]
+pub fn cookie_anchors(
+    syntax: Syntax,
+    text: &str,
+    literals: &[LiteralSpan],
+    name: &str,
+    other: bool,
+) -> bool {
+    let bindings = ExtractedBindings::extract(syntax, text, literals).into_bindings();
+    cookie_anchors_with(syntax, text, literals, name, other, &bindings)
+}
+
+/// Like [`cookie_anchors`], resolving constant and default-field cookie names
+/// through `bindings` (issue #232). Cookie names are case-sensitive and kept
+/// in a separate namespace from identifier words.
+#[must_use]
+pub fn cookie_anchors_with(
+    syntax: Syntax,
+    text: &str,
+    literals: &[LiteralSpan],
+    name: &str,
+    other: bool,
+    bindings: &[ConstBinding],
+) -> bool {
+    if other || name.is_empty() {
+        return other;
+    }
+    let mut raw = read(syntax, text, literals);
+    leave_out_other_requests(syntax, &mut raw);
+    // Cookie names are case-sensitive per RFC 6265; keep literals separate from
+    // exact-case identifier words so bindings never collide with cookie strings.
+    let mut ids = Ids::new(false, false);
+    let location = ParameterLocation::Cookie as u64;
+    let table: Vec<Form> = forms(syntax, &raw, &mut ids)
+        .into_iter()
+        .filter(|form| form.location == location)
+        .collect();
+    let tokens: Vec<Token> = classify(syntax, &raw)
+        .iter()
+        .map(|lexeme| ids.token(lexeme))
+        .collect();
+    let encoded_bindings: Vec<(u64, BindingRhs)> = bindings
+        .iter()
+        .map(|binding| {
+            let key = ids.word_id(&binding.name);
+            let rhs = match &binding.rhs {
+                ConstRhs::Lit(val) => BindingRhs::Lit(ids.literal_id(val)),
+                ConstRhs::Alias(target) => BindingRhs::Alias(ids.word_id(target)),
+            };
+            (key, rhs)
+        })
+        .collect();
     param_key::key_anchors_with(
         &encoded_bindings,
         &table,

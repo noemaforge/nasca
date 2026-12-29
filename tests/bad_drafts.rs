@@ -1128,6 +1128,7 @@ fn case_status_code_finding(fixture: &Fixture) -> Actual {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: vec![nasca::core::fragment::ParameterDraft {
             constraints: nasca::core::fragment::Constraints::default(),
             name: "run_id".to_owned(),
@@ -1191,6 +1192,7 @@ fn case_request_response_swap_finding(fixture: &Fixture) -> Actual {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: Some(nasca::core::fragment::RequestBodyDraft {
             items: None,
@@ -1298,6 +1300,7 @@ fn case_path_parameter_missing(fixture: &Fixture) -> Actual {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         // The template declares {run_id} but no `in: path` parameter is drafted.
         parameters: Vec::new(),
         request_body: None,
@@ -1466,6 +1469,7 @@ fn case_probe_mismatch_not_observed(fixture: &Fixture) -> Actual {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

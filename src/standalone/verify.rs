@@ -4,6 +4,7 @@ use std::fs;
 use crate::adapters::AdapterRegistry;
 use crate::core::evidence::{ElementKind, Evidence, is_admissible};
 use crate::core::fingerprint::long_path_item;
+use crate::core::fragment::ParameterLocation;
 use crate::io::citation_reader::{
     AnchorLanguage, AnchorTarget, CitationReader, operation_anchor_matches_template,
     parameter_anchor_matches_in,
@@ -202,6 +203,30 @@ pub fn run(options: &StandaloneOptions) -> Result<StandaloneReport, StandaloneEr
                                         || identifier_anchor_with_case_spellings(
                                             text, name, language,
                                         )
+                                }
+                                Some(
+                                    target @ AnchorTarget::Parameter {
+                                        name,
+                                        location: ParameterLocation::Cookie,
+                                    },
+                                ) => {
+                                    let plain = AnchorTarget::identifier(name);
+                                    reader.matches_target_in(
+                                        &source, gate_kind, target, text, language, &rules,
+                                    ) || {
+                                        let identifier = rules
+                                            .matches_in(gate_kind, &plain, text, language)
+                                            || identifier_anchor_with_case_spellings(
+                                                text, name, language,
+                                            );
+                                        parameter_anchor_matches_in(
+                                            text,
+                                            name,
+                                            ParameterLocation::Cookie,
+                                            identifier,
+                                            language,
+                                        )
+                                    }
                                 }
                                 Some(AnchorTarget::Parameter { name, location }) => {
                                     let plain = AnchorTarget::identifier(name);

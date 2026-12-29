@@ -48,6 +48,7 @@ pub(super) fn route_fragment(method: Method, path: &str) -> RouteFragment {
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([("200".to_owned(), response_with_schema())]),
+        security_alternatives: Vec::new(),
     }
 }
 

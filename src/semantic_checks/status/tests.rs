@@ -46,6 +46,7 @@ fn route(responses: &[(&str, ResponseDraft)]) -> RouteFragment {
             .iter()
             .map(|(status, response)| ((*status).to_owned(), response.clone()))
             .collect(),
+        security_alternatives: Vec::new(),
     }
 }
 

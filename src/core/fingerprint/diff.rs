@@ -1,4 +1,6 @@
-use crate::io::pointer::{append_token, escape_token, route_pointer, unescape_token};
+use crate::io::pointer::{
+    append_token, escape_token, route_pointer, security_scheme_pointer, unescape_token,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +79,7 @@ pub fn diff_fingerprints(
     diff_path_item_refs(from, to, &mut deltas);
     diff_operations(from, to, &mut deltas);
     diff_schemas(from, to, &renames, &mut deltas);
+    diff_security_schemes(from, to, &mut deltas);
     // A schema rename updates `$ref` targets to the new name. The remove+add
     // pair already accounts for that rename, so a `$ref` change that exactly
     // follows a likely rename must not also fail as an unrelaxable changed
@@ -118,6 +121,66 @@ pub(super) fn operation_map(
             )
         })
         .collect()
+}
+
+pub(super) fn diff_security_schemes(
+    from: &FingerprintDocument,
+    to: &FingerprintDocument,
+    deltas: &mut Vec<FingerprintDelta>,
+) {
+    let names: BTreeSet<&String> = from
+        .security_schemes
+        .keys()
+        .chain(to.security_schemes.keys())
+        .collect();
+    for name in names {
+        let old = from.security_schemes.get(name);
+        let new = to.security_schemes.get(name);
+        if old == new {
+            continue;
+        }
+        let pointer = security_scheme_pointer(name);
+        let change = match (old, new) {
+            (Some(old), None) => {
+                let mut change = delta(
+                    "security_scheme_removed",
+                    FingerprintDeltaClass::Missing,
+                    pointer,
+                );
+                change.before = Some(bounded_value(
+                    &serde_json::to_value(old).unwrap_or(Value::Null),
+                ));
+                change
+            }
+            (None, Some(new)) => {
+                let mut change = delta(
+                    "security_scheme_added",
+                    FingerprintDeltaClass::Added,
+                    pointer,
+                );
+                change.after = Some(bounded_value(
+                    &serde_json::to_value(new).unwrap_or(Value::Null),
+                ));
+                change
+            }
+            (Some(old), Some(new)) => {
+                let mut change = delta(
+                    "security_scheme_changed",
+                    FingerprintDeltaClass::Changed,
+                    pointer,
+                );
+                change.before = Some(bounded_value(
+                    &serde_json::to_value(old).unwrap_or(Value::Null),
+                ));
+                change.after = Some(bounded_value(
+                    &serde_json::to_value(new).unwrap_or(Value::Null),
+                ));
+                change
+            }
+            (None, None) => continue,
+        };
+        deltas.push(change);
+    }
 }
 
 pub(super) fn diff_path_item_refs(

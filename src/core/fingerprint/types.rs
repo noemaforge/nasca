@@ -456,6 +456,40 @@ impl OperationFingerprint {
     }
 }
 
+/// Structural shape of one `components.securitySchemes` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SecuritySchemeFingerprint {
+    /// OpenAPI security scheme `type` (`apiKey`, `http`, `oauth2`, `openIdConnect`, ...).
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub scheme_type: Option<String>,
+    /// OpenAPI HTTP auth `scheme` (`bearer`, `basic`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    /// OpenAPI `apiKey` location (`header`, `cookie`, `query`).
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// OpenAPI `apiKey` parameter name (header, cookie, or query name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// OpenAPI `bearerFormat`, when present.
+    #[serde(
+        rename = "bearerFormat",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bearer_format: Option<String>,
+    /// OpenAPI `openIdConnectUrl`, when present.
+    #[serde(
+        rename = "openIdConnectUrl",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub open_id_connect_url: Option<String>,
+    /// OpenAPI `flows`, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flows: Option<Value>,
+}
+
 /// Versioned structural fingerprint document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FingerprintDocument {
@@ -469,6 +503,10 @@ pub struct FingerprintDocument {
     /// cannot drift silently even when the referenced operations are equal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub path_item_refs: BTreeMap<String, String>,
+    /// Component security schemes sorted by name (omitted when empty so
+    /// existing contracts without `securitySchemes` serialize identically).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub security_schemes: BTreeMap<String, SecuritySchemeFingerprint>,
 }
 
 impl FingerprintDocument {

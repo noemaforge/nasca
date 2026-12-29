@@ -267,7 +267,7 @@ pub(super) fn collect_security_schemes(
     let mut schemes: BTreeMap<String, SecurityScheme> = BTreeMap::new();
     let from_routes = routes
         .iter()
-        .filter_map(|route| route.security.as_ref())
+        .flat_map(|route| route.all_security())
         .map(SecurityScheme::from_draft);
     for scheme in from_routes.chain(extra.iter().cloned()) {
         if let Some(header_name) = scheme.header_name.as_ref()
@@ -277,9 +277,20 @@ pub(super) fn collect_security_schemes(
                 name: scheme.name.clone(),
             });
         }
+        if let Some(cookie_name) = scheme.cookie_name.as_ref()
+            && cookie_name.trim().is_empty()
+        {
+            return Err(EmitError::InvalidCookieName {
+                name: scheme.name.clone(),
+            });
+        }
         match schemes.get(&scheme.name) {
             Some(existing) => {
-                if existing.scheme != scheme.scheme || existing.header_name != scheme.header_name {
+                let conflict = existing.scheme != scheme.scheme
+                    || existing.effective_location() != scheme.effective_location()
+                    || existing.header_name != scheme.header_name
+                    || existing.cookie_name != scheme.cookie_name;
+                if conflict {
                     return Err(EmitError::ConflictingSecurityScheme {
                         name: scheme.name.clone(),
                     });

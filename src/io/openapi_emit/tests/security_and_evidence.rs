@@ -48,7 +48,10 @@ fn security_schemes_are_lifted_and_referenced() {
             name: "X-API-Key".to_owned(),
             header_name: None,
             citation: citation("sim/src/server.rs", 3, 3, "require_api_key"),
+            location: None,
+            cookie_name: None,
         }),
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,
@@ -121,6 +124,8 @@ fn conflicting_security_schemes_are_rejected() {
         name: "shared".to_owned(),
         header_name: None,
         citation: citation("sim/src/server.rs", 3, 3, "require_auth"),
+        location: None,
+        cookie_name: None,
     });
     route.responses = responses;
     route.path = "/conflict".to_owned();

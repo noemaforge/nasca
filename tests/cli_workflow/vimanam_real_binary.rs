@@ -83,6 +83,7 @@ fn seed_bare_route(repo: &Path) -> App {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

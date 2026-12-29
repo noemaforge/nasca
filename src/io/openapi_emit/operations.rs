@@ -181,15 +181,37 @@ impl<'a> Emitter<'a> {
             ));
         }
         entries.push(("responses".to_owned(), Yaml::Map(responses)));
-        if let Some(security) = &route.security {
-            self.record_structural(&security_pointer, Evidence::Cited, &security.citation)?;
+        let all_security = route.all_security();
+        let mut inline_children = vec![
+            ("summary".to_owned(), summary_pointer),
+            ("description".to_owned(), description_pointer),
+        ];
+        if all_security.len() == 1 {
+            self.record_structural(
+                &security_pointer,
+                Evidence::Cited,
+                &all_security[0].citation,
+            )?;
             entries.push((
                 "security".to_owned(),
                 Yaml::Seq(vec![Yaml::Map(vec![(
-                    security.name.clone(),
+                    all_security[0].name.clone(),
                     Yaml::Seq(Vec::new()),
                 )])]),
             ));
+            inline_children.push(("security".to_owned(), security_pointer));
+        } else if all_security.len() > 1 {
+            let mut requirements = Vec::with_capacity(all_security.len());
+            for (index, security) in all_security.iter().enumerate() {
+                let item_pointer = append_token(&security_pointer, &index.to_string());
+                self.record_structural(&item_pointer, Evidence::Cited, &security.citation)?;
+                requirements.push(Yaml::Map(vec![(
+                    security.name.clone(),
+                    Yaml::Seq(Vec::new()),
+                )]));
+                inline_children.push((format!("security/{index}"), item_pointer));
+            }
+            entries.push(("security".to_owned(), Yaml::Seq(requirements)));
         }
         if route.transport != Transport::Http && !static_fallback {
             entries.push((
@@ -197,15 +219,7 @@ impl<'a> Emitter<'a> {
                 Yaml::Str(route.transport.as_str().to_owned()),
             ));
         }
-        self.attach_inline_evidence(
-            &mut entries,
-            &pointer,
-            &[
-                ("summary".to_owned(), summary_pointer),
-                ("description".to_owned(), description_pointer),
-                ("security".to_owned(), security_pointer),
-            ],
-        );
+        self.attach_inline_evidence(&mut entries, &pointer, &inline_children);
         Ok(Yaml::Map(entries))
     }
 

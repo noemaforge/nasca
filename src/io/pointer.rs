@@ -556,14 +556,26 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
             );
         }
     }
-    if let Some(security) = &route.security {
+    let security = route.all_security();
+    if security.len() == 1 {
         out.push(FragmentElement {
             pointer: append_token(&base, "security"),
             kind: Some(ElementKind::Security),
-            citation: Some(security.citation.clone()),
+            citation: Some(security[0].citation.clone()),
             ref_target: None,
             constraint: None,
         });
+    } else if security.len() > 1 {
+        let sec_base = append_token(&base, "security");
+        for (index, item) in security.into_iter().enumerate() {
+            out.push(FragmentElement {
+                pointer: append_token(&sec_base, &index.to_string()),
+                kind: Some(ElementKind::Security),
+                citation: Some(item.citation.clone()),
+                ref_target: None,
+                constraint: None,
+            });
+        }
     }
     out
 }

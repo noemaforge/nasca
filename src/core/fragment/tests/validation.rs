@@ -587,3 +587,130 @@ fn blank_parameter_pattern_is_rejected() {
         Err(FragmentError::MissingField { ref field }) if field == "parameters[0].pattern"
     ));
 }
+#[test]
+fn cookie_api_key_and_dual_auth_validation() {
+    let citation = blueprint_route()["security"]["citation"].clone();
+
+    // Valid cookie api_key scheme (explicit in: cookie + cookie_name).
+    let mut valid_cookie = blueprint_route();
+    valid_cookie["security"] = json!({
+        "scheme": "api_key",
+        "name": "sessionCookie",
+        "in": "cookie",
+        "cookie_name": "identity_session",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(valid_cookie).expect("parse");
+    fragment.validate().expect("valid cookie api_key");
+
+    // Empty cookie_name rejected.
+    let mut empty_cookie = blueprint_route();
+    empty_cookie["security"] = json!({
+        "scheme": "api_key",
+        "name": "sessionCookie",
+        "in": "cookie",
+        "cookie_name": "   ",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(empty_cookie).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::MissingField { ref field }) if field == "security.cookie_name"
+    ));
+
+    // Contradictory in: cookie + header_name rejected.
+    let mut cookie_with_header = blueprint_route();
+    cookie_with_header["security"] = json!({
+        "scheme": "api_key",
+        "name": "sessionCookie",
+        "in": "cookie",
+        "header_name": "X-Session",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(cookie_with_header).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::InvalidSecurityField { ref pointer, .. }) if pointer == "security"
+    ));
+
+    // Contradictory in: header + cookie_name rejected.
+    let mut header_with_cookie = blueprint_route();
+    header_with_cookie["security"] = json!({
+        "scheme": "api_key",
+        "name": "passcode",
+        "in": "header",
+        "cookie_name": "passcode",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(header_with_cookie).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::InvalidSecurityField { ref pointer, .. }) if pointer == "security"
+    ));
+
+    // location / cookie_name on non-api_key scheme rejected.
+    let mut bearer_with_loc = blueprint_route();
+    bearer_with_loc["security"] = json!({
+        "scheme": "bearer",
+        "name": "bearerAuth",
+        "in": "cookie",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(bearer_with_loc).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::InvalidSecurityField { ref pointer, .. }) if pointer == "security"
+    ));
+
+    let mut bearer_with_cookie = blueprint_route();
+    bearer_with_cookie["security"] = json!({
+        "scheme": "bearer",
+        "name": "bearerAuth",
+        "cookie_name": "identity_session",
+        "citation": citation,
+    });
+    let fragment: DraftFragment = serde_json::from_value(bearer_with_cookie).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::InvalidSecurityField { ref pointer, .. }) if pointer == "security"
+    ));
+
+    // Valid dual-auth via security_any alias.
+    let mut dual = blueprint_route();
+    dual.as_object_mut().expect("obj").remove("security");
+    dual["security_any"] = json!([
+        {
+            "scheme": "api_key",
+            "name": "sessionCookie",
+            "in": "cookie",
+            "cookie_name": "identity_session",
+            "citation": citation,
+        },
+        {
+            "scheme": "bearer",
+            "name": "bearerAuth",
+            "citation": citation,
+        }
+    ]);
+    let fragment: DraftFragment = serde_json::from_value(dual).expect("parse");
+    fragment.validate().expect("valid dual-auth");
+    let DraftFragment::Route(route) = &fragment else {
+        panic!("expected route");
+    };
+    assert_eq!(route.all_security().len(), 2);
+
+    // Duplicate scheme name across security and security_alternatives rejected.
+    let mut dup = blueprint_route();
+    dup["security_alternatives"] = json!([
+        {
+            "scheme": "bearer",
+            "name": "operatorPasscode",
+            "citation": citation,
+        }
+    ]);
+    let fragment: DraftFragment = serde_json::from_value(dup).expect("parse");
+    assert!(matches!(
+        fragment.validate(),
+        Err(FragmentError::DuplicateSecurityScheme { ref name }) if name == "operatorPasscode"
+    ));
+}

@@ -68,24 +68,40 @@ pub struct SecurityScheme {
     /// Contract spelling: `bearer`, `api_key`, `basic`, `digest`, `oauth2`,
     /// or `openIdConnect`.
     pub scheme: String,
+    /// Optional `api_key` credential location (`in` in OpenAPI: `header`,
+    /// `cookie`, or `query`). Defaults to `header` (or `cookie` when
+    /// `cookie_name` is set and `location` is omitted).
+    pub location: Option<ApiKeyLocation>,
     /// Optional `apiKey` header name override. When absent, `api_key` schemes
-    /// emit [`Self::name`] as the OpenAPI `name` (header name).
+    /// in headers emit [`Self::name`] as the OpenAPI `name` (header name).
     pub header_name: Option<String>,
+    /// Optional `apiKey` cookie name override. When absent, `api_key` schemes
+    /// in cookies emit [`Self::name`] as the OpenAPI `name` (cookie name).
+    pub cookie_name: Option<String>,
     /// Verified auth guard/middleware citation.
     pub citation: Citation,
 }
 
 impl SecurityScheme {
     /// Construct a security scheme from its component name, contract spelling,
-    /// and citation (no header-name override).
+    /// and citation (no location/header/cookie override).
     #[must_use]
     pub fn new(name: impl Into<String>, scheme: impl Into<String>, citation: Citation) -> Self {
         Self {
             name: name.into(),
             scheme: scheme.into(),
+            location: None,
             header_name: None,
+            cookie_name: None,
             citation,
         }
+    }
+
+    /// Set the `api_key` location (`in`).
+    #[must_use]
+    pub const fn with_location(mut self, location: ApiKeyLocation) -> Self {
+        self.location = Some(location);
+        self
     }
 
     /// Override the `apiKey` header name emitted for this scheme.
@@ -95,13 +111,32 @@ impl SecurityScheme {
         self
     }
 
+    /// Override the `apiKey` cookie name emitted for this scheme.
+    #[must_use]
+    pub fn with_cookie_name(mut self, cookie_name: impl Into<String>) -> Self {
+        self.cookie_name = Some(cookie_name.into());
+        self
+    }
+
+    /// Effective `api_key` location (`in`).
+    #[must_use]
+    pub const fn effective_location(&self) -> ApiKeyLocation {
+        match self.location {
+            Some(location) => location,
+            None if self.cookie_name.is_some() => ApiKeyLocation::Cookie,
+            None => ApiKeyLocation::Header,
+        }
+    }
+
     /// Lift a verified route [`SecurityDraft`].
     #[must_use]
     pub fn from_draft(draft: &SecurityDraft) -> Self {
         Self {
             name: draft.name.clone(),
             scheme: draft.scheme.clone(),
+            location: draft.location,
             header_name: draft.header_name.clone(),
+            cookie_name: draft.cookie_name.clone(),
             citation: draft.citation.clone(),
         }
     }
@@ -307,6 +342,11 @@ pub enum EmitError {
         /// Component name.
         name: String,
     },
+    /// An `api_key` security scheme carried a blank cookie name.
+    InvalidCookieName {
+        /// Component name.
+        name: String,
+    },
     /// A `servers[].url` entry is not an absolute HTTP(S) URL.
     InvalidServerUrl {
         /// Rejected URL text.
@@ -380,6 +420,9 @@ impl fmt::Display for EmitError {
             }
             Self::InvalidHeaderName { name } => {
                 write!(f, "blank api_key header name for security scheme {name:?}")
+            }
+            Self::InvalidCookieName { name } => {
+                write!(f, "blank api_key cookie name for security scheme {name:?}")
             }
             Self::InvalidServerUrl { url, reason } => {
                 write!(f, "invalid server URL {url:?}: {reason}")

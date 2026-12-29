@@ -87,6 +87,7 @@ pub(super) fn t53_route(
         summary: None,
         description: None,
         security,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,

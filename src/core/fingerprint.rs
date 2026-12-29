@@ -55,7 +55,8 @@ pub use self::types::{
     FingerprintChangelogEntry, FingerprintDelta, FingerprintDeltaClass, FingerprintDocument,
     FingerprintVersionMetadata, LikelyRename, MAX_FINGERPRINT_DEPTH, OperationFingerprint,
     PROSE_FIELDS, ParameterFingerprint, RequestBodyFingerprint, ResponseFingerprint,
-    STRUCTURAL_FIELDS, SchemaShape, changed_fields_between, to_json, version_metadata,
+    STRUCTURAL_FIELDS, SchemaShape, SecuritySchemeFingerprint, changed_fields_between, to_json,
+    version_metadata,
 };
 
 #[cfg(test)]

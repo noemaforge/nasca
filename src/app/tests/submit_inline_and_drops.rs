@@ -148,6 +148,7 @@ fn submit_route_inline_pointer_coverage_keeps_nested_fields_and_items() {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: Some(RequestBodyDraft {
             items: None,

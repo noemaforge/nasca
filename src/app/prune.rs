@@ -136,13 +136,35 @@ pub(super) fn prune_fragment_to_kept(
             if responses.is_empty() {
                 return None;
             }
-            let security = route.security.as_ref().and_then(|security| {
-                if kept.contains(&append_token(&base, "security")) {
-                    Some(security.clone())
-                } else {
-                    None
+            let all_sec = route.all_security();
+            let (security, security_alternatives) = if all_sec.len() == 1 {
+                let kept_single = kept
+                    .contains(&append_token(&base, "security"))
+                    .then(|| all_sec[0].clone());
+                (kept_single, Vec::new())
+            } else if all_sec.len() > 1 {
+                let sec_base = append_token(&base, "security");
+                let mut surviving = Vec::new();
+                for (old_index, draft) in all_sec.into_iter().enumerate() {
+                    if let Some(new_index) = parameter_remap.security_new_index(old_index) {
+                        let pointer = if parameter_remap.security_old_to_new.len() == 1 {
+                            sec_base.clone()
+                        } else {
+                            append_token(&sec_base, &new_index.to_string())
+                        };
+                        if kept.contains(&pointer) {
+                            surviving.push(draft.clone());
+                        }
+                    }
                 }
-            });
+                if surviving.len() == 1 {
+                    (surviving.pop(), Vec::new())
+                } else {
+                    (None, surviving)
+                }
+            } else {
+                (None, Vec::new())
+            };
             let mut pruned = (**route).clone();
             pruned.summary = summary;
             pruned.description = description;
@@ -150,6 +172,7 @@ pub(super) fn prune_fragment_to_kept(
             pruned.request_body = request_body;
             pruned.responses = responses;
             pruned.security = security;
+            pruned.security_alternatives = security_alternatives;
             Some(DraftFragment::Route(Box::new(pruned)))
         }
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::core::citation::{CitationFacts, DropReason, VerifyResult, verify_element};
 use crate::core::evidence::{ElementKind, Evidence};
-use crate::core::fragment::description_allowed;
+use crate::core::fragment::{ParameterLocation, description_allowed};
 use crate::core::param_source::{self, HeaderUse, Syntax};
 
 impl CitationReader {
@@ -261,6 +261,29 @@ impl CitationReader {
                 &extra,
             );
         }
+        if let (ElementKind::Security, AnchorTarget::ApiKeyCookie(cookie)) = (kind, target)
+            && let Some(extra) = self.header_bindings_for(citation, target)
+        {
+            let guard = security_anchor_matches_in(text, language);
+            return cookie_anchor_matches_with(text, cookie, guard, language, &extra);
+        }
+        if let (
+            ElementKind::Param,
+            AnchorTarget::Parameter {
+                name,
+                location: ParameterLocation::Cookie,
+            },
+        ) = (kind, target)
+            && let Some(extra) = self.header_bindings_for(citation, target)
+        {
+            let identifier = rules.matches_in(
+                kind,
+                &AnchorTarget::Identifier(name.clone()),
+                text,
+                language,
+            );
+            return cookie_parameter_anchor_matches_with(text, name, identifier, language, &extra);
+        }
         rules.matches_in(kind, target, text, language)
     }
 
@@ -281,7 +304,15 @@ impl CitationReader {
         citation: &Citation,
         target: &AnchorTarget,
     ) -> Option<Arc<param_source::ExtractedBindings>> {
-        if !matches!(target, AnchorTarget::ApiKey(_)) {
+        if !matches!(
+            target,
+            AnchorTarget::ApiKey(_)
+                | AnchorTarget::ApiKeyCookie(_)
+                | AnchorTarget::Parameter {
+                    location: ParameterLocation::Cookie,
+                    ..
+                }
+        ) {
             return None;
         }
         if let Ok(cache) = self.header_bindings.lock()

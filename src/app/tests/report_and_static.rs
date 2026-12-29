@@ -172,6 +172,7 @@ fn report_after_full_workflow_matches_expected_counts() {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: vec![ParameterDraft {
             constraints: crate::core::fragment::Constraints::default(),
             name: "limit".to_owned(),
@@ -423,6 +424,7 @@ async fn static_fallback() -> Response { Response::default() }
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

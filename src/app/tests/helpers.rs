@@ -473,6 +473,7 @@ pub(super) fn t43_minimal_route(
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([t43_response("200", response_citation)]),
+        security_alternatives: Vec::new(),
     }
 }
 
@@ -522,6 +523,8 @@ pub(super) fn t43_full_route() -> RouteFragment {
             name: "operatorPasscode".to_owned(),
             header_name: None,
             citation: cite_t43("src/server.rs", "fn require_write_gate()"),
+            location: None,
+            cookie_name: None,
         }),
         parameters: vec![ParameterDraft {
             constraints: crate::core::fragment::Constraints::default(),
@@ -544,6 +547,7 @@ pub(super) fn t43_full_route() -> RouteFragment {
             description: Some("Run request.".to_owned()),
         }),
         responses,
+        security_alternatives: Vec::new(),
     }
 }
 

@@ -53,7 +53,7 @@ pub(super) fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
         return walk;
     };
 
-    let key_headers = api_key_headers(spec);
+    let key_targets = api_key_targets(spec);
     if let Some(paths) = root.get("paths").and_then(serde_yaml_ng::Value::as_mapping) {
         for (path_key, item) in paths {
             let Some(path) = path_key.as_str() else {
@@ -67,7 +67,7 @@ pub(super) fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
                 let upper = method.to_ascii_uppercase();
                 let base = route_pointer(&upper, path);
                 for operation in operations_of(&layers, method) {
-                    walk_operation(&mut walk, &base, &upper, path, operation, &key_headers);
+                    walk_operation(&mut walk, &base, &upper, path, operation, &key_targets);
                 }
             }
         }
@@ -92,7 +92,7 @@ pub(super) fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
             &method,
             &path,
             fallback,
-            &key_headers,
+            &key_targets,
         );
     }
 
@@ -131,10 +131,12 @@ pub(super) fn walk_spec(spec: &serde_yaml_ng::Value) -> SpecWalk {
                     SpecElement {
                         label: "securityScheme",
                         gate_kind: ElementKind::Security,
-                        target: Some(match key_headers.get(name) {
-                            Some(header) => AnchorTarget::api_key(*header),
-                            None => AnchorTarget::security(),
-                        }),
+                        target: Some(
+                            key_targets
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_else(AnchorTarget::security),
+                        ),
                     },
                 );
             }
@@ -208,8 +210,9 @@ fn local_ref_target<'a>(
         })
 }
 
-/// The header of every declared API key that is sent in one, by scheme name.
-fn api_key_headers(spec: &serde_yaml_ng::Value) -> BTreeMap<&str, &str> {
+/// Anchor target for every declared API key sent in a header or cookie, by
+/// scheme name.
+fn api_key_targets(spec: &serde_yaml_ng::Value) -> BTreeMap<&str, AnchorTarget> {
     let schemes = spec
         .get("components")
         .and_then(|components| components.get("securitySchemes"))
@@ -219,19 +222,44 @@ fn api_key_headers(spec: &serde_yaml_ng::Value) -> BTreeMap<&str, &str> {
         .flatten()
         .filter_map(|(name, scheme)| {
             let text = |key: &str| scheme.get(key).and_then(serde_yaml_ng::Value::as_str);
-            (text("type") == Some("apiKey") && text("in") == Some("header"))
-                .then(|| Some((name.as_str()?, text("name")?)))
-                .flatten()
+            if text("type") != Some("apiKey") {
+                return None;
+            }
+            let key_name = text("name")?;
+            let target = match text("in") {
+                Some("header") => AnchorTarget::api_key(key_name),
+                Some("cookie") => AnchorTarget::api_key_cookie(key_name),
+                _ => return None,
+            };
+            Some((name.as_str()?, target))
         })
         .collect()
 }
 
+/// Anchor target for one security requirement mapping `{ <scheme>: [...] }`.
+fn security_requirement_target(
+    requirement: &serde_yaml_ng::Value,
+    key_targets: &BTreeMap<&str, AnchorTarget>,
+) -> AnchorTarget {
+    let mut names = requirement
+        .as_mapping()
+        .into_iter()
+        .flat_map(serde_yaml_ng::Mapping::keys);
+    match (names.next().and_then(|name| name.as_str()), names.next()) {
+        (Some(name), None) => key_targets
+            .get(name)
+            .cloned()
+            .unwrap_or_else(AnchorTarget::security),
+        _ => AnchorTarget::security(),
+    }
+}
+
 /// What the citation of an operation's `security` must show. One citation can
-/// show that a header is read only for one scheme, so more than one need a
-/// guard.
+/// show that a header/cookie is read only for one scheme, so more than one
+/// need a guard.
 fn security_target(
     security: &serde_yaml_ng::Value,
-    key_headers: &BTreeMap<&str, &str>,
+    key_targets: &BTreeMap<&str, AnchorTarget>,
 ) -> AnchorTarget {
     let mut names = security
         .as_sequence()
@@ -240,10 +268,10 @@ fn security_target(
         .filter_map(serde_yaml_ng::Value::as_mapping)
         .flat_map(|requirement| requirement.keys());
     match (names.next().and_then(|name| name.as_str()), names.next()) {
-        (Some(name), None) => match key_headers.get(name) {
-            Some(header) => AnchorTarget::api_key(*header),
-            None => AnchorTarget::security(),
-        },
+        (Some(name), None) => key_targets
+            .get(name)
+            .cloned()
+            .unwrap_or_else(AnchorTarget::security),
         _ => AnchorTarget::security(),
     }
 }
@@ -254,7 +282,7 @@ fn walk_operation(
     method: &str,
     path: &str,
     operation: &serde_yaml_ng::Value,
-    key_headers: &BTreeMap<&str, &str>,
+    key_targets: &BTreeMap<&str, AnchorTarget>,
 ) {
     walk.require(
         base.to_owned(),
@@ -422,14 +450,30 @@ fn walk_operation(
     }
 
     if let Some(security) = operation.get("security") {
-        walk.require(
-            append_token(base, "security"),
-            SpecElement {
-                label: "security",
-                gate_kind: ElementKind::Security,
-                target: Some(security_target(security, key_headers)),
-            },
-        );
+        let sec_base = append_token(base, "security");
+        if let Some(items) = security.as_sequence()
+            && items.len() > 1
+        {
+            for (index, item) in items.iter().enumerate() {
+                walk.require(
+                    append_token(&sec_base, &index.to_string()),
+                    SpecElement {
+                        label: "security",
+                        gate_kind: ElementKind::Security,
+                        target: Some(security_requirement_target(item, key_targets)),
+                    },
+                );
+            }
+        } else {
+            walk.require(
+                sec_base,
+                SpecElement {
+                    label: "security",
+                    gate_kind: ElementKind::Security,
+                    target: Some(security_target(security, key_targets)),
+                },
+            );
+        }
     }
 }
 

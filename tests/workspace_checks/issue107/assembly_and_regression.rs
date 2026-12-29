@@ -53,6 +53,7 @@ fn seed_route(repo: &Path) {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: std::collections::BTreeMap::from([(

@@ -99,6 +99,71 @@ fn default_and_nullable_changes_yield_deltas() {
     }));
 }
 #[test]
+fn security_scheme_in_and_name_are_structural_and_or_order_is_invariant() {
+    let make_contract = |sec_order: Value, scheme_in: &str, scheme_name: &str| {
+        json!({
+            "openapi": "3.1.0",
+            "paths": {
+                "/me": {
+                    "get": {
+                        "security": sec_order,
+                        "responses": { "200": { "description": "ok" } }
+                    }
+                }
+            },
+            "components": {
+                "securitySchemes": {
+                    "session": {
+                        "type": "apiKey",
+                        "in": scheme_in,
+                        "name": scheme_name,
+                        "description": "prose ignored"
+                    },
+                    "bearer": {
+                        "type": "http",
+                        "scheme": "bearer"
+                    }
+                }
+            }
+        })
+    };
+
+    let a = fingerprint(&make_contract(
+        json!([{ "session": [] }, { "bearer": [] }]),
+        "cookie",
+        "identity_session",
+    ));
+    let b = fingerprint(&make_contract(
+        json!([{ "bearer": [] }, { "session": [] }]),
+        "cookie",
+        "identity_session",
+    ));
+    assert_eq!(a, b);
+    assert!(diff_fingerprints(&a, &b).is_empty());
+
+    let c = fingerprint(&make_contract(
+        json!([{ "session": [] }, { "bearer": [] }]),
+        "header",
+        "identity_session",
+    ));
+    assert_ne!(a, c);
+    assert!(diff_fingerprints(&a, &c).iter().any(|delta| {
+        delta.kind == "security_scheme_changed"
+            && delta.pointer == "/components/securitySchemes/session"
+    }));
+
+    let d = fingerprint(&make_contract(
+        json!([{ "session": [] }, { "bearer": [] }]),
+        "cookie",
+        "other_cookie",
+    ));
+    assert_ne!(a, d);
+    assert!(diff_fingerprints(&a, &d).iter().any(|delta| {
+        delta.kind == "security_scheme_changed"
+            && delta.pointer == "/components/securitySchemes/session"
+    }));
+}
+#[test]
 fn serialization_is_byte_identical_across_runs() {
     let spec = base_spec();
     let first = fingerprint(&spec).to_canonical_json().expect("first");

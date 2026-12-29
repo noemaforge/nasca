@@ -568,7 +568,7 @@ pub(super) fn build_assembly_outputs(
     let nullable_pointers = collect_nullable_pointers(&schemas, &routes);
     let security_schemes: Vec<SecurityScheme> = routes
         .iter()
-        .filter_map(|route| route.security.as_ref())
+        .flat_map(|route| route.all_security())
         .map(SecurityScheme::from_draft)
         .collect();
     let provenance = EvidenceProvenance {

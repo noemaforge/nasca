@@ -40,6 +40,7 @@ fn route(path: &str, parameters: Vec<ParameterDraft>) -> RouteFragment {
         parameters,
         request_body: None,
         responses: BTreeMap::new(),
+        security_alternatives: Vec::new(),
     }
 }
 

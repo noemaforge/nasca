@@ -67,8 +67,10 @@ pub use crate::core::fragment::Citation;
 use anchors::{
     MAX_HEADER_BINDING_BYTES, MAX_HEADER_BINDING_FILES, MAX_HEADER_BINDING_PARENT_LEVELS,
     blood_declared_namespace, blood_referenced_prefixes, constraint_anchor_matches_in,
-    contains_rust_key_value_lookup, enclosing_callee, go_import_paths, header_anchor_matches_in,
-    header_anchor_matches_with, list_same_ext_siblings, literal_spans, lookup_syntax,
+    contains_rust_key_value_lookup, cookie_anchor_matches_in, cookie_anchor_matches_with,
+    cookie_parameter_anchor_matches_with, enclosing_callee, go_import_paths,
+    header_anchor_matches_in, header_anchor_matches_with, list_same_ext_siblings, literal_spans,
+    lookup_syntax,
 };
 pub use anchors::{
     PYTHON_RETURN_MARKER, identifier_anchor_matches, identifier_anchor_matches_in,

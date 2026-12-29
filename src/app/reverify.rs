@@ -20,7 +20,7 @@ use crate::adapters::{AdapterProperty, CombinedAnchorRules};
 use crate::core::citation::DropReason;
 use crate::core::dependency::{Dependency, DependencyStatus};
 use crate::core::evidence::{ElementKind, Evidence};
-use crate::core::fragment::{Citation, DraftFragment, SourceKind};
+use crate::core::fragment::{ApiKeyLocation, Citation, DraftFragment, SecurityDraft, SourceKind};
 use crate::io::citation_reader::{
     AnchorRules, AnchorTarget, CitationReader, DependencyOutcome, DependencyStaleReason,
     ElementRequest, ElementResult,
@@ -81,15 +81,40 @@ fn sanitize_excerpt(text: &str) -> String {
     out
 }
 
-/// What the citation of a route's security must show. An API key is sent in the
-/// header that the emitter writes to the contract.
-pub(super) fn security_target(route: &crate::core::fragment::RouteFragment) -> AnchorTarget {
-    match &route.security {
-        Some(security) if security.scheme == "api_key" => {
-            AnchorTarget::api_key(security.header_name.as_ref().unwrap_or(&security.name))
+/// What the citation of a single security draft must show.
+pub(super) fn security_target_for_draft(security: &SecurityDraft) -> AnchorTarget {
+    if security.scheme == "api_key" {
+        match security.effective_location() {
+            ApiKeyLocation::Cookie => AnchorTarget::api_key_cookie(
+                security.cookie_name.as_deref().unwrap_or(&security.name),
+            ),
+            ApiKeyLocation::Header => {
+                AnchorTarget::api_key(security.header_name.as_deref().unwrap_or(&security.name))
+            }
+            ApiKeyLocation::Query => AnchorTarget::security(),
         }
-        _ => AnchorTarget::security(),
+    } else {
+        AnchorTarget::security()
     }
+}
+
+/// What the citation of a route's security pointer must show. Handles both
+/// single-scheme (`/paths/<op>/security`) and indexed OR alternatives
+/// (`/paths/<op>/security/<i>`).
+pub(super) fn security_target_for_pointer(
+    route: &crate::core::fragment::RouteFragment,
+    pointer: &str,
+) -> AnchorTarget {
+    let all = route.all_security();
+    if let Ok(index) = last_pointer_token(pointer).parse::<usize>()
+        && let Some(security) = all.get(index)
+    {
+        return security_target_for_draft(security);
+    }
+    if all.len() == 1 {
+        return security_target_for_draft(all[0]);
+    }
+    AnchorTarget::security()
 }
 
 /// Rebuild a proposal for a stored kept record that is absent from the
@@ -230,7 +255,7 @@ fn fallback_proposal(
                     pointer.to_owned(),
                     source_kind,
                     citation,
-                    security_target(route),
+                    security_target_for_pointer(route, pointer),
                 )),
                 ElementKind::Description => ProposedElement::Description {
                     pointer: pointer.to_owned(),

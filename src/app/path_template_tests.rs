@@ -50,6 +50,7 @@ fn route(path: &str, parameters: Vec<ParameterDraft>) -> RouteFragment {
                 description: None,
             },
         )]),
+        security_alternatives: Vec::new(),
     }
 }
 

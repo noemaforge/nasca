@@ -381,21 +381,45 @@ pub(super) fn put_key_first(tokens: &mut [Raw<'_>], at: usize) {
     let Some(key) = argument(tokens, start, reader.before) else {
         return;
     };
-    // The key is the last argument.
-    let mut end = skip_newlines(tokens, key + 1);
+    // The key is the last argument: a string literal, or a single/scoped
+    // identifier (resolved through constant/default bindings in #211/#232).
+    let key_end = match tokens.get(key) {
+        Some(Raw::Literal(_)) => key,
+        Some(Raw::Word(_)) => {
+            let mut cur = key;
+            loop {
+                let dot = skip_newlines(tokens, cur + 1);
+                if tokens.get(dot) == Some(&Raw::Scope) {
+                    let next = skip_newlines(tokens, dot + 1);
+                    if matches!(tokens.get(next), Some(Raw::Word(_))) {
+                        cur = next;
+                        continue;
+                    }
+                }
+                break cur;
+            }
+        }
+        _ => return,
+    };
+    let mut end = skip_newlines(tokens, key_end + 1);
     if tokens.get(end) == Some(&Raw::Comma) {
         end = skip_newlines(tokens, end + 1);
     }
-    if !matches!(tokens.get(key), Some(Raw::Literal(_)))
-        || tokens.get(end) != Some(&Raw::Closer(PAREN))
-    {
+    if tokens.get(end) != Some(&Raw::Closer(PAREN)) {
         return;
     }
-    // `a, b, "max"` becomes `"max" a, b,` and then `"max", a, b`.
-    let arguments = &mut tokens[start..=key];
-    arguments.rotate_right(1);
-    if let Some(comma) = arguments.iter().rposition(|token| *token == Raw::Comma) {
-        arguments[1..=comma].rotate_right(1);
+    let key_len = key_end + 1 - key;
+    if key <= start {
+        return;
+    }
+    // `a, b, "max"` becomes `"max", a, b`, and `a, b, c.k` becomes `c.k, a, b`,
+    // keeping any newlines before the last comma in place.
+    let arguments = &mut tokens[start..=key_end];
+    arguments.rotate_right(key_len);
+    if let Some(comma) = arguments.iter().rposition(|token| *token == Raw::Comma)
+        && comma >= key_len
+    {
+        arguments[key_len..=comma].rotate_right(1);
     }
     tokens[at] = Raw::Word(WRITTEN_OUT);
 }

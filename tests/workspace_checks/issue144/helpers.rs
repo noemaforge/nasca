@@ -206,6 +206,7 @@ pub(super) fn submit_route_fragment(
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body,
         responses: BTreeMap::from([(

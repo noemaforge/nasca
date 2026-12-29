@@ -2,7 +2,7 @@ use crate::core::citation::SourceKind;
 use crate::core::discovery::{Method, Transport};
 use crate::core::evidence::Evidence;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::enums::{FragmentError, FragmentKind};
 use super::schema::{
@@ -43,6 +43,11 @@ pub struct RouteFragment {
     /// Optional security requirement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<SecurityDraft>,
+    /// Optional OR security alternatives (emitted as OpenAPI
+    /// `security: [{s0: []}, {s1: []}, ...]`). Combined with [`Self::security`]
+    /// when both are set; each entry is gated independently.
+    #[serde(default, alias = "security_any", skip_serializing_if = "Vec::is_empty")]
+    pub security_alternatives: Vec<SecurityDraft>,
     /// Operation parameters.
     #[serde(default)]
     pub parameters: Vec<ParameterDraft>,
@@ -77,6 +82,17 @@ impl RouteFragment {
         if let Some(security) = &self.security {
             security.validate_at("security")?;
         }
+        for (index, security) in self.security_alternatives.iter().enumerate() {
+            security.validate_at(&format!("security_alternatives[{index}]"))?;
+        }
+        let mut seen_schemes = BTreeSet::new();
+        for security in self.all_security() {
+            if !seen_schemes.insert(security.name.as_str()) {
+                return Err(FragmentError::DuplicateSecurityScheme {
+                    name: security.name.clone(),
+                });
+            }
+        }
         for (index, parameter) in self.parameters.iter().enumerate() {
             parameter.validate_at(&format!("parameters[{index}]"))?;
         }
@@ -95,6 +111,16 @@ impl RouteFragment {
             response.validate_at(&format!("responses.{status}"))?;
         }
         Ok(())
+    }
+
+    /// All security requirement alternatives on this route in declared order
+    /// (`security` first when present, followed by `security_alternatives`).
+    #[must_use]
+    pub fn all_security(&self) -> Vec<&SecurityDraft> {
+        self.security
+            .iter()
+            .chain(self.security_alternatives.iter())
+            .collect()
     }
 
     /// The canonical target key for this route.

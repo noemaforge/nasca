@@ -381,6 +381,8 @@ pub fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment 
         } else {
             source_citation(side, "bearer = HTTPBearer()")
         },
+        location: None,
+        cookie_name: None,
     });
     DraftFragment::Route(Box::new(RouteFragment {
         task_id: task.task_id.clone(),
@@ -393,6 +395,7 @@ pub fn fixture_route_fragment(side: &str, task: &ClaimPayload) -> DraftFragment 
         summary: None,
         description: None,
         security,
+        security_alternatives: Vec::new(),
         parameters,
         request_body,
         responses,

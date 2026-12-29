@@ -189,9 +189,9 @@ use crate::core::evidence::{
     ElementKind, Evidence, Example, Origin, is_admissible, merge_evidence,
 };
 use crate::core::fragment::{
-    Citation, Cited, Constraints, EnumValue, FragmentError, ParameterDraft, ParameterLocation,
-    PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment, SchemaFragment, SchemaType,
-    SecurityDraft, SourceKind,
+    ApiKeyLocation, Citation, Cited, Constraints, EnumValue, FragmentError, ParameterDraft,
+    ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft, RouteFragment,
+    SchemaFragment, SchemaType, SecurityDraft, SourceKind,
 };
 use crate::core::path_template::normalize_path_template;
 use crate::examples::HiddenValue;

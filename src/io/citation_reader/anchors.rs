@@ -72,7 +72,83 @@ pub fn parameter_anchor_matches_in(
         return true;
     }
     let literals = literal_spans(text, language);
-    param_source::anchors(syntax, text, &literals, name, location, identifier)
+    let base = param_source::anchors(syntax, text, &literals, name, location, identifier);
+    if location == ParameterLocation::Cookie && !base {
+        return param_source::cookie_anchors(syntax, text, &literals, name, false);
+    }
+    base
+}
+
+/// Whether `text` anchors a cookie parameter `name`, resolving constant and
+/// default-field bindings through `extra` (issue #232).
+pub(super) fn cookie_parameter_anchor_matches_with(
+    text: &str,
+    name: &str,
+    identifier: bool,
+    language: AnchorLanguage,
+    extra: &param_source::ExtractedBindings,
+) -> bool {
+    let Some(syntax) = lookup_syntax(language) else {
+        return identifier;
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let literals = literal_spans(text, language);
+    let base = param_source::anchors(
+        syntax,
+        text,
+        &literals,
+        name,
+        ParameterLocation::Cookie,
+        identifier,
+    );
+    if base {
+        return true;
+    }
+    let mut merged = param_source::ExtractedBindings::extract(syntax, text, &literals);
+    merged.merge(extra.clone());
+    let bindings = merged.into_bindings();
+    param_source::cookie_anchors_with(syntax, text, &literals, name, false, &bindings)
+}
+
+/// Whether `text` has a call that reads cookie `name`, where `other` is what
+/// the older rule says of the same text.
+pub(super) fn cookie_anchor_matches_in(
+    text: &str,
+    name: &str,
+    other: bool,
+    language: AnchorLanguage,
+) -> bool {
+    if other || name.is_empty() {
+        return other;
+    }
+    lookup_syntax(language).is_some_and(|syntax| {
+        let literals = literal_spans(text, language);
+        param_source::cookie_anchors(syntax, text, &literals, name, other)
+    })
+}
+
+/// Like [`cookie_anchor_matches_in`], merging repo-confined constant/default
+/// bindings extracted from the cited file, same-package siblings, and
+/// referenced packages (issue #232).
+pub(super) fn cookie_anchor_matches_with(
+    text: &str,
+    name: &str,
+    other: bool,
+    language: AnchorLanguage,
+    extra: &param_source::ExtractedBindings,
+) -> bool {
+    if other || name.is_empty() {
+        return other;
+    }
+    lookup_syntax(language).is_some_and(|syntax| {
+        let literals = literal_spans(text, language);
+        let mut merged = param_source::ExtractedBindings::extract(syntax, text, &literals);
+        merged.merge(extra.clone());
+        let bindings = merged.into_bindings();
+        param_source::cookie_anchors_with(syntax, text, &literals, name, other, &bindings)
+    })
 }
 
 /// Whether `text` has a call that sets or reads the header `name`, where

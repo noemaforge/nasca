@@ -20,5 +20,7 @@ mod scan;
 
 pub use self::bindings::{ConstBinding, ConstRhs, ExtractedBindings, extract_const_bindings};
 pub use self::classify::anchors;
-pub use self::header::{HeaderUse, header_anchors, header_anchors_with};
+pub use self::header::{
+    HeaderUse, cookie_anchors, cookie_anchors_with, header_anchors, header_anchors_with,
+};
 pub use self::records::Syntax;
