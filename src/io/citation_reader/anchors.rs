@@ -65,6 +65,12 @@ pub fn parameter_anchor_matches_in(
     if name.is_empty() {
         return false;
     }
+    if language == AnchorLanguage::Go
+        && location == ParameterLocation::Header
+        && go_stdlib_request_header_anchor(text, name)
+    {
+        return true;
+    }
     let literals = literal_spans(text, language);
     param_source::anchors(syntax, text, &literals, name, location, identifier)
 }
@@ -80,6 +86,12 @@ pub(super) fn header_anchor_matches_in(
 ) -> bool {
     if other || name.is_empty() {
         return other;
+    }
+    if language == AnchorLanguage::Go
+        && header_use == HeaderUse::Set
+        && go_stdlib_response_header_anchor(text, name)
+    {
+        return true;
     }
     lookup_syntax(language).is_some_and(|syntax| {
         let literals = literal_spans(text, language);
@@ -484,6 +496,9 @@ pub fn status_code_anchor_matches_in(
         }
     }
     if language == AnchorLanguage::Other(Family::Blood) && blood_response_has_status(text, code) {
+        return true;
+    }
+    if language == AnchorLanguage::Go && go_stdlib_status_anchor(text, code) {
         return true;
     }
     if code == 200 {

@@ -3,6 +3,7 @@ mod harness;
 
 mod blood_parameters;
 mod django_nextjs_gleam;
+mod go_stdlib_anchors;
 mod issue159;
 mod issue162;
 mod issue164;

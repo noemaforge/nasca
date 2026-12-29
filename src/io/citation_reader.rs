@@ -50,6 +50,7 @@ mod cli_anchors;
 mod comments;
 mod framework_routes;
 mod go_routes;
+mod go_stdlib;
 mod js_routes;
 mod operation;
 mod python_consts;
@@ -86,6 +87,9 @@ pub use comments::{
 use comments::{join_trimmed, scan_file};
 use framework_routes::{django_inline_route_matches, gleam_segment_route_matches};
 use go_routes::{go_anchor_text, go_matching_paren, go_operation_anchor_matches};
+use go_stdlib::{
+    go_stdlib_request_header_anchor, go_stdlib_response_header_anchor, go_stdlib_status_anchor,
+};
 use js_routes::{
     closing_js_double_quote, express_operation_anchor_matches, js_matching_paren,
     js_skip_literal_at, js_string_literal_at, js_strip_comments_preserve_len,
