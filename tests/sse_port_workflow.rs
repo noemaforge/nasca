@@ -294,5 +294,24 @@ path = "/events"
         stderr2.contains("fence_refused"),
         "expected fence_refused with only --allow-remote, got stderr: {stderr2}"
     );
+
+    // Malformed URL must return exit 2 with `invalid_url`, not `fence_refused`.
+    let output_bad_url = run_nasca(&[
+        "--json",
+        "port",
+        "compare-sse",
+        "--plan",
+        plan.to_str().expect("utf8"),
+        "--original",
+        "not-a-url",
+        "--ported",
+        "http://127.0.0.1:9999",
+    ]);
+    assert_eq!(output_bad_url.status.code(), Some(2));
+    let stderr3 = String::from_utf8_lossy(&output_bad_url.stderr);
+    assert!(
+        stderr3.contains("invalid_url"),
+        "expected invalid_url for malformed URL, got stderr: {stderr3}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

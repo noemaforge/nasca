@@ -4,7 +4,7 @@ use super::args::PortCompareSseArgs;
 use super::error::CliError;
 use super::handlers::write_stdout;
 use crate::core::evidence::Evidence;
-use crate::io::probe_runner::{BaseUrlPolicy, validate_base_url};
+use crate::io::probe_runner::{BaseUrlPolicy, ProbeError, validate_base_url};
 use crate::io::sse_probe::{
     SseClientOptions, SseCompareReport, SseProbeError, SseReconcileOutcome, compare_sse_reports,
     execute_sse_plan, load_sse_probe_plan, reconcile_sse_report,
@@ -82,10 +82,8 @@ pub(super) fn run_compare_sse(
 
     // Fail closed on both base URLs (and validate --evidence) before sending
     // any live request to either server.
-    validate_base_url(&args.original, options.policy)
-        .map_err(|err| CliError::with_exit_code("fence_refused", err.to_string(), 1))?;
-    validate_base_url(&args.ported, options.policy)
-        .map_err(|err| CliError::with_exit_code("fence_refused", err.to_string(), 1))?;
+    validate_sse_base_url(&args.original, options.policy)?;
+    validate_sse_base_url(&args.ported, options.policy)?;
     let loaded_grades = match &args.evidence {
         Some(ev_arg) => Some(load_sse_evidence_grades(&resolve(ev_arg))?),
         None => None,
@@ -171,6 +169,17 @@ pub(super) fn print_compare_sse_human(output: &CompareSseOutput) -> Result<(), C
         text.push_str(&format!("wrote {path}\n"));
     }
     write_stdout(&text)
+}
+
+fn validate_sse_base_url(raw: &str, policy: BaseUrlPolicy) -> Result<(), CliError> {
+    validate_base_url(raw, policy)
+        .map(|_| ())
+        .map_err(|err| match err {
+            ProbeError::RemoteNotAllowed { .. } | ProbeError::RemoteConfirmationRequired { .. } => {
+                CliError::with_exit_code("fence_refused", err.to_string(), 1)
+            }
+            other => CliError::with_exit_code("invalid_url", other.to_string(), 2),
+        })
 }
 
 fn sse_cli_error(err: SseProbeError) -> CliError {
