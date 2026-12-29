@@ -460,6 +460,14 @@ fn process_frames(
                 return true;
             }
         }
+        if frames.len() >= max_frames {
+            *stop_reason = if *saw_terminal {
+                SseStopReason::TerminalEvent
+            } else {
+                SseStopReason::MaxFrames
+            };
+            return true;
+        }
     }
     false
 }

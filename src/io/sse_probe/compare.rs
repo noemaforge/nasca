@@ -170,7 +170,7 @@ pub fn validate_captured_stream(
         });
     }
 
-    validate_phase_frames(step, "initial", &stream.frames, &mut violations);
+    validate_phase_frames(step, "initial", &stream.frames, None, &mut violations);
 
     let mut saw_heartbeat = stream.frames.iter().any(|f| f.is_heartbeat);
     let mut seen_events: Vec<&str> = stream
@@ -205,7 +205,13 @@ pub fn validate_captured_stream(
                 ),
             });
         }
-        validate_phase_frames(step, "reconnect", &reconnect.frames, &mut violations);
+        validate_phase_frames(
+            step,
+            "reconnect",
+            &reconnect.frames,
+            stream.last_event_id.as_deref(),
+            &mut violations,
+        );
         saw_heartbeat |= reconnect.frames.iter().any(|f| f.is_heartbeat);
         seen_events.extend(
             reconnect
@@ -225,28 +231,6 @@ pub fn validate_captured_stream(
                 phase: "reconnect".to_owned(),
                 frame_index: None,
                 detail: "expected a `reset` event on reconnect".to_owned(),
-            });
-        }
-
-        // Cross-phase monotonicity when no reset event cleared the stream.
-        if step.id_ordering == SseIdOrdering::Monotonic
-            && !saw_reset
-            && let Some(prev_id) = stream.last_event_id.as_deref()
-            && let Some((idx, first_frame)) = reconnect
-                .frames
-                .iter()
-                .enumerate()
-                .find(|(_, f)| !f.is_heartbeat && f.id.is_some())
-            && let Some(curr_id) = first_frame.id.as_deref()
-            && compare_event_ids(curr_id, prev_id) == Ordering::Less
-        {
-            violations.push(SseViolation {
-                kind: SseViolationKind::NonMonotonicId,
-                phase: "reconnect".to_owned(),
-                frame_index: Some(idx),
-                detail: format!(
-                    "reconnect event id {curr_id:?} decreased below initial last id {prev_id:?}"
-                ),
             });
         }
     } else if step.reconnect_after_frame.is_some() {
@@ -286,14 +270,15 @@ pub fn validate_captured_stream(
     }
 }
 
-fn validate_phase_frames(
+fn validate_phase_frames<'a>(
     step: &SseProbeStep,
     phase: &str,
-    frames: &[SseFrame],
+    frames: &'a [SseFrame],
+    initial_prev_id: Option<&'a str>,
     violations: &mut Vec<SseViolation>,
 ) {
     let mut saw_terminal = false;
-    let mut prev_id: Option<&str> = None;
+    let mut prev_id = initial_prev_id;
 
     for (idx, frame) in frames.iter().enumerate() {
         if frame.is_heartbeat {
@@ -321,17 +306,19 @@ fn validate_phase_frames(
                 prev_id = None;
             }
             if let Some(id) = frame.id.as_deref() {
-                if let Some(prev) = prev_id
-                    && compare_event_ids(id, prev) == Ordering::Less
-                {
-                    violations.push(SseViolation {
-                        kind: SseViolationKind::NonMonotonicId,
-                        phase: phase.to_owned(),
-                        frame_index: Some(idx),
-                        detail: format!("event id {id:?} decreased below previous id {prev:?}"),
-                    });
+                match prev_id {
+                    Some(prev) if compare_event_ids(id, prev) == Ordering::Less => {
+                        violations.push(SseViolation {
+                            kind: SseViolationKind::NonMonotonicId,
+                            phase: phase.to_owned(),
+                            frame_index: Some(idx),
+                            detail: format!("event id {id:?} decreased below previous id {prev:?}"),
+                        });
+                    }
+                    _ => {
+                        prev_id = Some(id);
+                    }
                 }
-                prev_id = Some(id);
             }
         }
     }
