@@ -73,6 +73,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:d8db257c1444504966e88b765eb0899bea64c316dca1d611ca25bc43bcc45db9"
 rust = [
   "src/core/fingerprint.rs",
@@ -85,6 +86,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:7061993b4ce44e28bca4b53dffdfc0d9e12e46da9546db1063941617c3973a34"
 rust = [
   "src/core/port_gate.rs",
@@ -129,6 +131,7 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Lexical.lean"
+read_against = "bc0623ecdd74"
 read_digest = "v1:sha256:76e64d92405c12222d9fd323d9bde7fc76b1800d8f2c22b78c114a8bb251ced5"
 # `string_span_at` and `string_spans` find literals in already scanned text,
 # `name_stem` splits a file name, and the index of terminators is only a faster
