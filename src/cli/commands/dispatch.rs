@@ -1,9 +1,13 @@
 use super::args::{
-    Cli, Command, DiscoverProfileArg, ExportFormat, PortBriefProfileArg, PortCommand,
+    Cli, Command, DiscoverProfileArg, ExportFormat, PortBriefProfileArg, PortCommand, ProfileArg,
 };
 use super::args_tools::PolicyCommand;
 use super::cli_discovery::{
     print_discover_cli_human, print_register_command_human, run_discover_cli, run_register_command,
+};
+use super::cli_files::{
+    print_register_file_human, run_changes_file_port, run_compare_files, run_port_brief_file,
+    run_register_file, run_verify_files,
 };
 use super::cli_port::{
     print_compare_cli_human, print_port_brief_cli_human, run_changes_cli_port, run_compare_cli,
@@ -104,16 +108,44 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
         }
         Command::Changes(args) => {
+            let args = *args;
             let repo = resolve_repo(global_repo.as_deref(), None);
             let Some(profile) = args.profile.to_http_profile() else {
-                let report = run_changes_cli_port(&repo, &args)?;
-                if json {
-                    print_json(&report)?;
-                } else {
-                    write_stdout(&report.render_human())?;
-                }
-                return Ok(report.exit_code);
+                return match args.profile {
+                    ProfileArg::FilePort => {
+                        let report = run_changes_file_port(&repo, &args)?;
+                        if json {
+                            print_json(&report)?;
+                        } else {
+                            write_stdout(&report.render_human())?;
+                        }
+                        Ok(report.exit_code)
+                    }
+                    _ => {
+                        let report = run_changes_cli_port(&repo, &args)?;
+                        if json {
+                            print_json(&report)?;
+                        } else {
+                            write_stdout(&report.render_human())?;
+                        }
+                        Ok(report.exit_code)
+                    }
+                };
             };
+            if args.contract_a.is_some() || args.contract_b.is_some() {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--contract-a and --contract-b require --profile file-port",
+                    2,
+                ));
+            }
+            if args.port_source.is_some() && args.spec_b.is_none() {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--port-source requires --spec-b with --profile port",
+                    2,
+                ));
+            }
             if args.from_contract.is_some()
                 || args.to_contract.is_some()
                 || args.from_evidence.is_some()
@@ -482,6 +514,17 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 print_register_command_human(&result)?;
             }
         }
+        Command::RegisterFile(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let result = run_register_file(&repo, &args)?;
+            let exit_code = result.exit_code;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_register_file_human(&result)?;
+            }
+            return Ok(exit_code);
+        }
         Command::Report(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
             validate_sarif_stdout(args.sarif.as_deref(), json)?;
@@ -785,6 +828,26 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     }
                     return Ok(exit_code);
                 }
+                PortCommand::VerifyFiles(args) => {
+                    let report = run_verify_files(&repo, &args)?;
+                    let exit_code = report.exit_code;
+                    if json {
+                        print_json(&report)?;
+                    } else {
+                        write_stdout(&report.render_human())?;
+                    }
+                    return Ok(exit_code);
+                }
+                PortCommand::CompareFiles(args) => {
+                    let report = run_compare_files(&repo, &args)?;
+                    let exit_code = report.exit_code;
+                    if json {
+                        print_json(&report)?;
+                    } else {
+                        write_stdout(&report.render_human())?;
+                    }
+                    return Ok(exit_code);
+                }
                 PortCommand::Brief(args) => match args.profile {
                     PortBriefProfileArg::Http => {
                         if args.contract.is_some()
@@ -838,6 +901,14 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                             print_json(&result)?;
                         } else {
                             print_port_brief_cli_human(&result)?;
+                        }
+                    }
+                    PortBriefProfileArg::File => {
+                        let result = run_port_brief_file(&repo, &args)?;
+                        if json {
+                            print_json(&result)?;
+                        } else {
+                            write_stdout(&result.markdown)?;
                         }
                     }
                 },

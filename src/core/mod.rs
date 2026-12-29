@@ -19,6 +19,7 @@ pub mod dependency;
 pub mod discovery;
 pub mod evidence;
 pub mod fence;
+pub mod file_contract;
 pub mod fingerprint;
 pub mod formal_oracle;
 pub mod fragment;

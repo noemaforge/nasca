@@ -3,6 +3,7 @@
 
 pub mod bundle_dir;
 pub mod citation_reader;
+pub mod file_probe;
 pub mod git_repo;
 pub(crate) mod go_lex;
 pub(crate) mod js_lex;
