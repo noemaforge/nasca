@@ -29,6 +29,7 @@ exclude = [
     "/formal/lean-toolchain",
     "/scripts",
     "/.github",
+    "/.githooks",
     "/site",
     "/dist-workspace.toml",
     "/RELEASING.md",

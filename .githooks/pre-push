@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${NASCA_SKIP_HOOKS:-0}" = "1" ]; then
+  echo "pre-push: skipped (NASCA_SKIP_HOOKS=1)"
+  exit 0
+fi
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+mkdir -p "$root/scratch/tmp"
+export TMPDIR="$root/scratch/tmp"
+
+full_hooks="${NASCA_FULL_HOOKS:-0}"
+zero_sha="0000000000000000000000000000000000000000"
+
+saw_ref=0
+non_delete=0
+is_release_tag=0
+base_unknown=0
+changed_files=""
+
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
+  [ -z "${local_ref:-}" ] && continue
+  saw_ref=1
+  if [ "${local_sha:-}" = "$zero_sha" ]; then
+    continue
+  fi
+  non_delete=1
+  case "$local_ref" in
+    refs/tags/v*) is_release_tag=1 ;;
+  esac
+  if [ -n "${remote_sha:-}" ] && [ "$remote_sha" != "$zero_sha" ] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    range_files="$(git diff --name-only "${remote_sha}..${local_sha}")"
+  elif base="$(git merge-base origin/main "$local_sha" 2>/dev/null)"; then
+    range_files="$(git diff --name-only "${base}..${local_sha}")"
+  else
+    base_unknown=1
+    range_files=""
+  fi
+  if [ -n "$range_files" ]; then
+    changed_files="${changed_files}"$'\n'"${range_files}"
+  fi
+done
+
+if [ "$saw_ref" -eq 1 ] && [ "$non_delete" -eq 0 ]; then
+  echo "pre-push: deletion-only push; skipping checks"
+  exit 0
+fi
+
+if [ "$saw_ref" -eq 0 ]; then
+  base_unknown=1
+fi
+
+echo "pre-push: running fast checks"
+python3 -I scripts/formal/check-model-drift.py
+python3 scripts/test_require_green_ci.py
+bash -n .githooks/pre-commit .githooks/pre-push scripts/install-hooks.sh
+
+run_rust=0
+run_lean=0
+run_release_check=0
+
+if [ "$is_release_tag" -eq 1 ] || [ "$full_hooks" = "1" ] || [ "$base_unknown" -eq 1 ]; then
+  run_rust=1
+  run_lean=1
+fi
+
+if [ "$is_release_tag" -eq 1 ]; then
+  run_release_check=1
+fi
+
+if [ -n "$changed_files" ]; then
+  if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/|examples/|schemas/|formal/oracle/|scripts/action/|Cargo\.toml$|Cargo\.lock$|build\.rs$)'; then
+    run_rust=1
+  fi
+  if printf '%s\n' "$changed_files" | grep -Eq '^(formal/|scripts/formal/)'; then
+    run_lean=1
+  fi
+  if printf '%s\n' "$changed_files" | grep -Eq '^(dist-workspace\.toml$|scripts/generate-release\.py$|\.github/workflows/release\.yml$)'; then
+    run_release_check=1
+  fi
+fi
+
+if [ "$run_rust" -eq 1 ]; then
+  echo "pre-push: running Rust checks"
+  cargo fmt --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo test --locked
+fi
+
+if [ "$run_lean" -eq 1 ]; then
+  echo "pre-push: running Lean checks"
+  if ! command -v lake >/dev/null 2>&1; then
+    echo "error: lake not found on PATH; cannot run Lean verification checks" >&2
+    exit 1
+  fi
+  (cd formal && lake build --wfail)
+  ./scripts/formal/check-axiom-audit.sh
+  ./scripts/formal/check-oracle.sh
+fi
+
+if [ "$run_release_check" -eq 1 ]; then
+  if ! command -v dist >/dev/null 2>&1; then
+    if [ "$is_release_tag" -eq 1 ]; then
+      echo "error: dist not found on PATH; cannot verify release workflow for tag push" >&2
+      exit 1
+    fi
+    echo "warning: dist not found on PATH; skipping scripts/generate-release.py --check" >&2
+  else
+    echo "pre-push: generate-release.py --check"
+    python3 scripts/generate-release.py --check
+  fi
+fi
