@@ -146,8 +146,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/RouteAnchor.lean"
-read_against = "4ae88895b792"
-read_digest = "v1:sha256:160260689608f137356ff6036fd0fa94002b06f2af774bda652e7dd790092152"
+read_against = "552fe9a4c801"
+read_digest = "v1:sha256:220a0c51b9c3502e694289104a8a003f85fa35ba4990cdf8e4ff9f9f566e9a2b"
 # Lexing, tokenization, and framework path helpers (`tokenize`,
 # `tokenize_segments`, `tokenize_js_exports`, `tokenize_django_inline`,
 # `nextjs_route_path_from_file`, `normalize_django_path`) are outside the model.
