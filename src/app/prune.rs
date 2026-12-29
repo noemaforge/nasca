@@ -131,6 +131,50 @@ pub(super) fn prune_fragment_to_kept(
                     let items_pointer = append_token(&pointer, "items");
                     response.items = prune_property(items_pointer, items, kept).map(Box::new);
                 }
+                if let Some(mut sse) = response.sse.take() {
+                    let sse_base = append_token(&pointer, "x-nasca-sse");
+                    sse.description = keep_description(
+                        sse.description.as_ref(),
+                        &append_token(&sse_base, "description"),
+                        kept,
+                    );
+                    let events_base = append_token(&sse_base, "events");
+                    let mut surviving_events = Vec::new();
+                    for mut event in sse.events {
+                        let ev_pointer = append_token(&events_base, &event.name);
+                        if !kept.contains(&ev_pointer) {
+                            continue;
+                        }
+                        event.description = keep_description(
+                            event.description.as_ref(),
+                            &append_token(&ev_pointer, "description"),
+                            kept,
+                        );
+                        if !event.properties.is_empty() {
+                            event.properties = prune_property_map(
+                                &append_token(&ev_pointer, "properties"),
+                                &event.properties,
+                                kept,
+                            );
+                        }
+                        surviving_events.push(event);
+                    }
+                    if let Some(heartbeat) = sse.heartbeat.take()
+                        && kept.contains(&append_token(&sse_base, "heartbeat"))
+                    {
+                        sse.heartbeat = Some(heartbeat);
+                    }
+                    if sse.last_event_id_reconnect
+                        && !kept.contains(&append_token(&sse_base, "reconnect"))
+                    {
+                        sse.last_event_id_reconnect = false;
+                        sse.reconnect_citation = None;
+                    }
+                    if !surviving_events.is_empty() {
+                        sse.events = surviving_events;
+                        response.sse = Some(sse);
+                    }
+                }
                 responses.insert(status.clone(), response);
             }
             if responses.is_empty() {

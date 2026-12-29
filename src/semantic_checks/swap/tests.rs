@@ -36,6 +36,7 @@ fn response(schema_ref: Option<&str>) -> ResponseDraft {
         headers: BTreeMap::new(),
         citation: citation(),
         description: None,
+        sse: None,
     }
 }
 

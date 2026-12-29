@@ -194,6 +194,7 @@ pub(super) fn route_fragment_at(
                 headers: BTreeMap::new(),
                 citation: citation(),
                 description: None,
+                sse: None,
             },
         )]),
         security_alternatives: Vec::new(),

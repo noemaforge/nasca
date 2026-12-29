@@ -133,6 +133,7 @@ fn static_fallback_fragment_flattens_summary_security_and_responses_at_x_extensi
             headers: BTreeMap::new(),
             citation: citation("src/server.rs", 10),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -496,6 +497,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
             headers,
             citation: citation("sim/src/server.rs", 50),
             description: Some("Created.".to_owned()),
+            sse: None,
         },
     );
     responses.insert(
@@ -508,6 +510,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 39),
             description: None,
+            sse: None,
         },
     );
     responses.insert(
@@ -520,6 +523,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 60),
             description: None,
+            sse: None,
         },
     );
     let route = RouteFragment {
@@ -685,6 +689,7 @@ fn flatten_route_fragment_emits_canonical_pointers_kinds_and_refs() {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 81),
             description: None,
+            sse: None,
         },
     )]);
     let minimal_elements = flatten_fragment(&DraftFragment::Route(Box::new(minimal)));

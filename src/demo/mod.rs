@@ -993,6 +993,7 @@ fn response(
         headers: BTreeMap::new(),
         citation,
         description,
+        sse: None,
     }
 }
 

@@ -555,6 +555,57 @@ pub fn flatten_route_fragment(route: &RouteFragment) -> Vec<FragmentElement> {
                 &mut out,
             );
         }
+        if let Some(sse) = &response.sse {
+            let sse_base = append_token(&pointer, "x-nasca-sse");
+            if sse.description.is_some() {
+                out.push(description_element(&sse_base));
+            }
+            let events_base = append_token(&sse_base, "events");
+            for event in &sse.events {
+                let ev_pointer = append_token(&events_base, &event.name);
+                out.push(FragmentElement {
+                    pointer: ev_pointer.clone(),
+                    kind: Some(ElementKind::ResponseField),
+                    citation: Some(event.citation.clone()),
+                    ref_target: event.schema_ref.as_deref().map(schema_pointer),
+                    constraint: None,
+                });
+                if event.description.is_some() {
+                    out.push(description_element(&ev_pointer));
+                }
+                if !event.properties.is_empty() {
+                    let properties = append_token(&ev_pointer, "properties");
+                    for (name, property) in &event.properties {
+                        flatten_typed_property(
+                            append_token(&properties, name),
+                            property,
+                            ElementKind::ResponseField,
+                            &mut out,
+                        );
+                    }
+                }
+            }
+            if let Some(heartbeat) = &sse.heartbeat {
+                out.push(FragmentElement {
+                    pointer: append_token(&sse_base, "heartbeat"),
+                    kind: Some(ElementKind::ResponseField),
+                    citation: Some(heartbeat.citation.clone()),
+                    ref_target: None,
+                    constraint: None,
+                });
+            }
+            if sse.last_event_id_reconnect
+                && let Some(reconnect_citation) = &sse.reconnect_citation
+            {
+                out.push(FragmentElement {
+                    pointer: append_token(&sse_base, "reconnect"),
+                    kind: Some(ElementKind::Header),
+                    citation: Some(reconnect_citation.clone()),
+                    ref_target: None,
+                    constraint: None,
+                });
+            }
+        }
     }
     let security = route.all_security();
     if security.len() == 1 {
@@ -720,8 +771,10 @@ pub fn is_constraint_pointer(pointer: &str) -> bool {
     }
     while let Some(token) = tokens.next() {
         match token {
-            "requestBody" | "items" => {}
-            "properties" | "headers" | "responses" | "parameters" => drop(tokens.next()),
+            "requestBody" | "items" | "x-nasca-sse" => {}
+            "properties" | "headers" | "responses" | "parameters" | "events" => {
+                let _ = tokens.next();
+            }
             "enum" => return tokens.next().is_some() && tokens.next().is_none(),
             _ => {
                 let known = token == "pattern" || Bound::ALL.iter().any(|b| b.keyword() == token);

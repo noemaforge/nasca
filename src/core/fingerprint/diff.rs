@@ -8,6 +8,7 @@ use super::diff_schema::{diff_schema_shape, diff_schemas};
 use super::types::{
     AdditionalProperties, FingerprintDelta, FingerprintDeltaClass, FingerprintDocument,
     OperationFingerprint, ParameterFingerprint, ResponseFingerprint, SchemaShape,
+    SseStreamFingerprint,
 };
 
 pub(super) fn canonical_value(value: &Value) -> String {
@@ -492,6 +493,14 @@ pub(super) fn diff_operation(
                     path,
                     deltas,
                 );
+                diff_sse_stream(
+                    old.sse.as_ref(),
+                    new.sse.as_ref(),
+                    &response_pointer,
+                    method,
+                    path,
+                    deltas,
+                );
             }
         }
     }
@@ -555,6 +564,168 @@ pub(super) fn diff_content(
         }
         let mut change = delta("media_type_added", FingerprintDeltaClass::Added, pointer);
         change.after = Some(media_type.clone());
+        deltas.push(with_operation(change, method, path));
+    }
+}
+
+pub(super) fn diff_sse_stream(
+    from: Option<&SseStreamFingerprint>,
+    to: Option<&SseStreamFingerprint>,
+    response_pointer: &str,
+    method: &str,
+    path: &str,
+    deltas: &mut Vec<FingerprintDelta>,
+) {
+    let sse_pointer = append_token(response_pointer, "x-nasca-sse");
+    let (old, new) = match (from, to) {
+        (None, None) => return,
+        (None, Some(new)) => {
+            let mut change = delta(
+                "sse_stream_added",
+                FingerprintDeltaClass::Added,
+                sse_pointer,
+            );
+            change.after = Some(format!("{} event(s)", new.events.len()));
+            deltas.push(with_operation(change, method, path));
+            return;
+        }
+        (Some(old), None) => {
+            let mut change = delta(
+                "sse_stream_removed",
+                FingerprintDeltaClass::Missing,
+                sse_pointer,
+            );
+            change.before = Some(format!("{} event(s)", old.events.len()));
+            deltas.push(with_operation(change, method, path));
+            return;
+        }
+        (Some(old), Some(new)) => (old, new),
+    };
+
+    if old.id_ordering != new.id_ordering {
+        let mut change = delta(
+            "sse_id_ordering_changed",
+            FingerprintDeltaClass::Changed,
+            append_token(&sse_pointer, "idOrdering"),
+        );
+        change.before = Some(old.id_ordering.clone());
+        change.after = Some(new.id_ordering.clone());
+        deltas.push(with_operation(change, method, path));
+    }
+
+    if old.last_event_id_reconnect != new.last_event_id_reconnect {
+        let mut change = delta(
+            "sse_reconnect_changed",
+            FingerprintDeltaClass::Changed,
+            append_token(&sse_pointer, "lastEventIdReconnect"),
+        );
+        change.before = Some(old.last_event_id_reconnect.to_string());
+        change.after = Some(new.last_event_id_reconnect.to_string());
+        deltas.push(with_operation(change, method, path));
+    }
+
+    if old.heartbeat_comment != new.heartbeat_comment {
+        let hb_pointer = append_token(&sse_pointer, "heartbeat");
+        let change = match (&old.heartbeat_comment, &new.heartbeat_comment) {
+            (None, Some(after)) => {
+                let mut c = delta(
+                    "sse_heartbeat_added",
+                    FingerprintDeltaClass::Added,
+                    hb_pointer,
+                );
+                c.after = Some(after.clone());
+                c
+            }
+            (Some(before), None) => {
+                let mut c = delta(
+                    "sse_heartbeat_removed",
+                    FingerprintDeltaClass::Missing,
+                    hb_pointer,
+                );
+                c.before = Some(before.clone());
+                c
+            }
+            (Some(before), Some(after)) => {
+                let mut c = delta(
+                    "sse_heartbeat_changed",
+                    FingerprintDeltaClass::Changed,
+                    hb_pointer,
+                );
+                c.before = Some(before.clone());
+                c.after = Some(after.clone());
+                c
+            }
+            (None, None) => unreachable!(),
+        };
+        deltas.push(with_operation(change, method, path));
+    }
+
+    let events_pointer = append_token(&sse_pointer, "events");
+    for (name, old_ev) in &old.events {
+        let ev_pointer = append_token(&events_pointer, name);
+        let Some(new_ev) = new.events.get(name) else {
+            let mut change = delta(
+                "sse_event_removed",
+                FingerprintDeltaClass::Missing,
+                ev_pointer,
+            );
+            change.before = Some(name.clone());
+            deltas.push(with_operation(change, method, path));
+            continue;
+        };
+        if old_ev.terminal != new_ev.terminal {
+            let mut change = delta(
+                "sse_event_terminal_changed",
+                FingerprintDeltaClass::Changed,
+                append_token(&ev_pointer, "terminal"),
+            );
+            change.before = Some(old_ev.terminal.to_string());
+            change.after = Some(new_ev.terminal.to_string());
+            deltas.push(with_operation(change, method, path));
+        }
+        if old_ev.reset != new_ev.reset {
+            let mut change = delta(
+                "sse_event_reset_changed",
+                FingerprintDeltaClass::Changed,
+                append_token(&ev_pointer, "reset"),
+            );
+            change.before = Some(old_ev.reset.to_string());
+            change.after = Some(new_ev.reset.to_string());
+            deltas.push(with_operation(change, method, path));
+        }
+        let schema_pointer = append_token(&ev_pointer, "schema");
+        match (&old_ev.schema, &new_ev.schema) {
+            (None, None) => {}
+            (None, Some(after)) => {
+                let mut change = delta(
+                    "sse_event_schema_added",
+                    FingerprintDeltaClass::Added,
+                    schema_pointer,
+                );
+                change.after = Some(shape_json(after));
+                deltas.push(with_operation(change, method, path));
+            }
+            (Some(before), None) => {
+                let mut change = delta(
+                    "sse_event_schema_removed",
+                    FingerprintDeltaClass::Missing,
+                    schema_pointer,
+                );
+                change.before = Some(shape_json(before));
+                deltas.push(with_operation(change, method, path));
+            }
+            (Some(before), Some(after)) => {
+                diff_schema_shape(before, after, &schema_pointer, method, path, 0, deltas);
+            }
+        }
+    }
+    for name in new.events.keys() {
+        if old.events.contains_key(name) {
+            continue;
+        }
+        let ev_pointer = append_token(&events_pointer, name);
+        let mut change = delta("sse_event_added", FingerprintDeltaClass::Added, ev_pointer);
+        change.after = Some(name.clone());
         deltas.push(with_operation(change, method, path));
     }
 }

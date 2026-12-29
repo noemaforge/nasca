@@ -107,6 +107,7 @@ fn chain_collision_between_resource_id_and_user_id_placeholder() {
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )]);
     let routes = vec![
@@ -156,6 +157,7 @@ fn parallel_routes_sharing_multi_id_provider_keep_distinct_saves() {
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )]);
     let routes = vec![
@@ -211,6 +213,7 @@ fn chosen_id_candidate_prefers_raw_or_sanitized_field_matches() {
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )]);
     let mut accounts_provider = provider("/api/accounts");
@@ -227,6 +230,7 @@ fn chosen_id_candidate_prefers_raw_or_sanitized_field_matches() {
             headers: BTreeMap::new(),
             citation: citation(),
             description: None,
+            sse: None,
         },
     )]);
     let routes = vec![

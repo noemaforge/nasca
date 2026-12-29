@@ -5,7 +5,7 @@ use super::dependencies::{
 use super::error::AppError;
 use super::payload_types::{PayloadError, TaskSourceSpans};
 use super::probe_evidence::parse_exact_status_code;
-use super::reverify::security_target_for_pointer;
+use super::reverify::{security_target_for_pointer, sse_target_for_pointer};
 use super::task_builders::TaskPayload;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -283,16 +283,32 @@ pub(super) fn build_proposed_elements(
                         }
                     }
                     ElementKind::Header => {
+                        let target = sse_target_for_pointer(route, &pointer)
+                            .map(|(_, target)| target)
+                            .unwrap_or_else(|| {
+                                AnchorTarget::identifier(anchor_identifier_from_pointer(&pointer))
+                            });
                         proposed.push(ProposedElement::Gated(ElementRequest::new(
                             task_id.clone(),
                             ElementKind::Header,
                             pointer.clone(),
                             SourceKind::LlmDraft,
                             citation,
-                            AnchorTarget::identifier(anchor_identifier_from_pointer(&pointer)),
+                            target,
                         )));
                     }
                     ElementKind::ResponseField => {
+                        if let Some((sse_kind, target)) = sse_target_for_pointer(route, &pointer) {
+                            proposed.push(ProposedElement::Gated(ElementRequest::new(
+                                task_id.clone(),
+                                sse_kind,
+                                pointer,
+                                SourceKind::LlmDraft,
+                                citation,
+                                target,
+                            )));
+                            continue;
+                        }
                         let entry = response_body_status(&pointer);
                         let target = match (entry, &element.ref_target) {
                             // The entries of a list have no name: the span shows

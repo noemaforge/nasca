@@ -384,11 +384,88 @@ impl<'a> Emitter<'a> {
                 Yaml::Map(vec![(media_type, Yaml::Map(media_value))]),
             ));
         }
-        self.attach_inline_evidence(
-            &mut entries,
-            pointer,
-            &[("description".to_owned(), description_pointer)],
-        );
+        let mut inline_children = vec![("description".to_owned(), description_pointer)];
+        if let Some(sse) = &response.sse {
+            let sse_ptr = append_token(pointer, "x-nasca-sse");
+            let sse_yaml = self.build_sse_stream(&sse_ptr, sse, &mut inline_children)?;
+            entries.push(("x-nasca-sse".to_owned(), sse_yaml));
+        }
+        self.attach_inline_evidence(&mut entries, pointer, &inline_children);
+        Ok(Yaml::Map(entries))
+    }
+
+    pub(super) fn build_sse_stream(
+        &mut self,
+        pointer: &str,
+        sse: &crate::core::sse_contract::SseStreamDraft,
+        inline_children: &mut Vec<(String, String)>,
+    ) -> Result<Yaml, EmitError> {
+        let mut entries = vec![(
+            "idOrdering".to_owned(),
+            Yaml::Str(sse.id_ordering.as_str().to_owned()),
+        )];
+        if sse.last_event_id_reconnect {
+            entries.push(("lastEventIdReconnect".to_owned(), Yaml::Bool(true)));
+            if let Some(reconnect_citation) = &sse.reconnect_citation {
+                let rec_ptr = append_token(pointer, "reconnect");
+                self.record_structural(&rec_ptr, Evidence::Cited, reconnect_citation)?;
+                inline_children.push(("x-nasca-sse/reconnect".to_owned(), rec_ptr));
+            }
+        }
+        if let Some(heartbeat) = &sse.heartbeat {
+            let hb_ptr = append_token(pointer, "heartbeat");
+            self.record_structural(&hb_ptr, Evidence::Cited, &heartbeat.citation)?;
+            entries.push((
+                "heartbeat".to_owned(),
+                Yaml::Map(vec![(
+                    "comment".to_owned(),
+                    Yaml::Str(heartbeat.comment.clone()),
+                )]),
+            ));
+            inline_children.push(("x-nasca-sse/heartbeat".to_owned(), hb_ptr));
+        }
+        if let Some(description) = &sse.description {
+            let desc_ptr = append_token(pointer, "description");
+            self.record_description(&desc_ptr)?;
+            entries.push(("description".to_owned(), Yaml::Str(description.clone())));
+            inline_children.push(("x-nasca-sse/description".to_owned(), desc_ptr));
+        }
+        let events_ptr = append_token(pointer, "events");
+        let mut sorted_events: Vec<&crate::core::sse_contract::SseEventDraft> =
+            sse.events.iter().collect();
+        sorted_events.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut event_entries = Vec::with_capacity(sorted_events.len());
+        for event in sorted_events {
+            let ev_ptr = append_token(&events_ptr, &event.name);
+            self.record_structural(&ev_ptr, Evidence::Cited, &event.citation)?;
+            let mut ev_fields = Vec::new();
+            if event.schema_ref.is_some() || !event.properties.is_empty() {
+                let schema = self.build_body_schema(
+                    &ev_ptr,
+                    event.schema_ref.as_deref(),
+                    &event.properties,
+                )?;
+                ev_fields.push(("schema".to_owned(), schema));
+            }
+            if event.terminal {
+                ev_fields.push(("terminal".to_owned(), Yaml::Bool(true)));
+            }
+            if event.reset {
+                ev_fields.push(("reset".to_owned(), Yaml::Bool(true)));
+            }
+            if let Some(description) = &event.description {
+                let desc_ptr = append_token(&ev_ptr, "description");
+                self.record_description(&desc_ptr)?;
+                ev_fields.push(("description".to_owned(), Yaml::Str(description.clone())));
+                inline_children.push((
+                    format!("x-nasca-sse/events/{}/description", event.name),
+                    desc_ptr,
+                ));
+            }
+            inline_children.push((format!("x-nasca-sse/events/{}", event.name), ev_ptr));
+            event_entries.push((event.name.clone(), Yaml::Map(ev_fields)));
+        }
+        entries.push(("events".to_owned(), Yaml::Map(event_entries)));
         Ok(Yaml::Map(entries))
     }
 

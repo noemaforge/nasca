@@ -547,6 +547,8 @@ pub enum PortCommand {
     CompareProbes(PortCompareProbesArgs),
     /// Differentially run a TOML probe plan against original and ported CLI binaries.
     CompareCli(PortCompareCliArgs),
+    /// Differentially probe a TOML SSE plan against original and ported servers.
+    CompareSse(PortCompareSseArgs),
 }
 
 /// Arguments for `nasca port check-plan`.
@@ -594,6 +596,40 @@ pub struct PortCompareCliArgs {
 
     /// Optional JSON file containing existing per-command evidence grades
     /// (`{"schema_version":"1.0","evidence":[{"command_path":[...],"grade":"cited"}]}`).
+    #[arg(long = "evidence", value_name = "PATH")]
+    pub evidence: Option<PathBuf>,
+
+    /// Optional output path for atomic JSON write (updated evidence file when
+    /// `--evidence` is supplied, or the comparison report otherwise).
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// Arguments for `nasca port compare-sse`.
+#[derive(Debug, Args)]
+pub struct PortCompareSseArgs {
+    /// TOML differential SSE probe plan.
+    #[arg(long = "plan", value_name = "PATH", required = true)]
+    pub plan: PathBuf,
+
+    /// Original server base URL (localhost-only unless dual remote flags are set).
+    #[arg(long = "original", alias = "orig", value_name = "URL", required = true)]
+    pub original: String,
+
+    /// Ported server base URL (localhost-only unless dual remote flags are set).
+    #[arg(long = "ported", alias = "port", value_name = "URL", required = true)]
+    pub ported: String,
+
+    /// Allow probing a non-localhost URL (must also pass `--confirm-remote`).
+    #[arg(long = "allow-remote")]
+    pub allow_remote: bool,
+
+    /// Second explicit confirmation required with `--allow-remote`.
+    #[arg(long = "confirm-remote")]
+    pub confirm_remote: bool,
+
+    /// Optional JSON file containing per-step evidence grades to reconcile
+    /// (`{"schema_version":"1.0","evidence":[{"step_id":"...","grade":"cited"}]}`).
     #[arg(long = "evidence", value_name = "PATH")]
     pub evidence: Option<PathBuf>,
 

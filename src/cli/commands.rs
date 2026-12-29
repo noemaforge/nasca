@@ -88,6 +88,7 @@ mod args;
 mod args_tools;
 mod cli_discovery;
 mod cli_port;
+mod cli_sse;
 mod dispatch;
 mod error;
 mod handlers;
@@ -97,8 +98,8 @@ mod render_workflow;
 pub use args::{
     ChangesArgs, Cli, Command, DiscoverArgs, DiscoverProfileArg, ExportArgs, ExportFormat,
     InitArgs, PortArgs, PortBriefArgs, PortBriefProfileArg, PortCheckPlanArgs, PortCommand,
-    PortCompareCliArgs, PortCompareProbesArgs, ProfileArg, RefreshArgs, ReviewSecurityArgs,
-    SchemasArg,
+    PortCompareCliArgs, PortCompareProbesArgs, PortCompareSseArgs, ProfileArg, RefreshArgs,
+    ReviewSecurityArgs, SchemasArg,
 };
 pub use args_tools::{
     AssembleArgs, CheckArgs, CitationsArgs, CompletionsArgs, DEFAULT_PROBE_CONFIG, DemoArgs,

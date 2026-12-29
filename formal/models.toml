@@ -73,8 +73,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "5620d4bc9c8c"
-read_digest = "v1:sha256:a825505db831d5824131be89b7b3403e883d79fb7a5fafb28a75dc8979eff6af"
+read_against = "74ed7e71b923"
+read_digest = "v1:sha256:cc7228f8468fc08e1cef450fcc23f7c113a10e7dd09fb51ce34eb4ec6d8be755"
 rust = [
   "src/core/fingerprint.rs",
   "src/core/fingerprint/diff.rs",
@@ -86,8 +86,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
-read_against = "5620d4bc9c8c"
-read_digest = "v1:sha256:88a2da2789a8bb19dfa5d531d1f4579e0d050de3ead5f8917c565a1070728dba"
+read_against = "74ed7e71b923"
+read_digest = "v1:sha256:0ac99168f300598c299fdcb95fa805ab0b4dcca25d82fdc542230f4bc78579cb"
 rust = [
   "src/core/port_gate.rs",
   "src/core/fingerprint.rs",
@@ -293,4 +293,12 @@ rust = [
   "src/core/cli_contract/fingerprint.rs",
   "src/core/cli_contract/model.rs",
   "src/core/port_gate.rs",
+]
+
+[[model]]
+lean = "formal/NascaProofs/SseContract.lean"
+read_against = "74ed7e71b923"
+read_digest = "v1:sha256:4802fa16ea513e9cdaf71a710100c165b6844f0edc510f98d0a4fc09b2b2d6b4"
+rust = [
+  "src/core/sse_contract/model.rs",
 ]

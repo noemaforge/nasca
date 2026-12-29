@@ -138,6 +138,7 @@ fn typed_route() -> RouteFragment {
                 "Ok((StatusCode::CREATED, Json(summary)))",
             ),
             description: Some("Run created.".to_owned()),
+            sse: None,
         },
     );
     responses.insert(
@@ -150,6 +151,7 @@ fn typed_route() -> RouteFragment {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 486, 486, "StatusCode::UNAUTHORIZED"),
             description: None,
+            sse: None,
         },
     );
     RouteFragment {
@@ -245,6 +247,7 @@ fn inline_route() -> RouteFragment {
             headers,
             citation: citation("sim/src/server.rs", 482, 482, "json!({ \"ok\": true })"),
             description: None,
+            sse: None,
         },
     );
     RouteFragment {
@@ -291,6 +294,7 @@ fn sse_route() -> RouteFragment {
             headers: BTreeMap::new(),
             citation: citation("sim/src/server.rs", 560, 560, "Sse::new(stream)"),
             description: Some("Event stream.".to_owned()),
+            sse: None,
         },
     );
     RouteFragment {

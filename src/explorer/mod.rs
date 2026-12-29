@@ -602,6 +602,24 @@ fn collect_refs(fragments: &[VerifiedFragment]) -> Vec<RefEdge> {
                     label: format!("response {status}"),
                 });
             }
+            if let Some(sse) = &response.sse {
+                let sse_events_base = append_token(
+                    &append_token(
+                        &append_token(&append_token(&base, "responses"), status),
+                        "x-nasca-sse",
+                    ),
+                    "events",
+                );
+                for event in &sse.events {
+                    if let Some(name) = event.schema_name() {
+                        refs.push(RefEdge {
+                            from: append_token(&sse_events_base, &event.name),
+                            to: schema_pointer(name),
+                            label: format!("response {status} sse {}", event.name),
+                        });
+                    }
+                }
+            }
         }
     }
     refs.sort();

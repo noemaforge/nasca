@@ -18,6 +18,7 @@ pub(super) fn response_with_schema() -> ResponseDraft {
         headers: BTreeMap::new(),
         citation: citation(10),
         description: None,
+        sse: None,
     }
 }
 
@@ -30,6 +31,7 @@ pub(super) fn response_without_schema() -> ResponseDraft {
         headers: BTreeMap::new(),
         citation: citation(11),
         description: None,
+        sse: None,
     }
 }
 

@@ -103,6 +103,7 @@ pub fn fixture_response(
         headers,
         citation,
         description: None,
+        sse: None,
     }
 }
 

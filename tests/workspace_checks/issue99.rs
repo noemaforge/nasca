@@ -554,6 +554,7 @@ class RawView(HomeAssistantView):
                 headers: std::collections::BTreeMap::new(),
                 citation: response.clone(),
                 description: None,
+                sse: None,
             },
         )]),
     };
@@ -797,6 +798,7 @@ async fn get_file() -> Json<String> {
                 headers: std::collections::BTreeMap::new(),
                 citation: response.clone(),
                 description: None,
+                sse: None,
             },
         )]),
     };

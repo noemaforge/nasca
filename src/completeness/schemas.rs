@@ -336,6 +336,11 @@ pub(super) fn referenced_schema_names(
             if let Some(name) = response.schema_name() {
                 names.insert(name.to_owned());
             }
+            if let Some(sse) = &response.sse {
+                for name in sse.referenced_schema_names() {
+                    names.insert(name.to_owned());
+                }
+            }
         }
     }
     for payload in payloads.values() {

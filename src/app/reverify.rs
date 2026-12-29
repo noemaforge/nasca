@@ -117,6 +117,40 @@ pub(super) fn security_target_for_pointer(
     AnchorTarget::security()
 }
 
+/// Resolve an SSE contract element target for pointers under
+/// `/responses/<status>/x-nasca-sse/...`.
+pub(super) fn sse_target_for_pointer(
+    route: &crate::core::fragment::RouteFragment,
+    pointer: &str,
+) -> Option<(ElementKind, AnchorTarget)> {
+    let base = route_fragment_pointer(route);
+    let responses_base = append_token(&base, "responses");
+    let rest = pointer.strip_prefix(&responses_base)?.strip_prefix('/')?;
+    let (status_tok, after_status) = rest.split_once('/')?;
+    let status = unescape_token(status_tok).ok()?;
+    let sse = route.responses.get(&status)?.sse.as_ref()?;
+    let sse_rel = after_status.strip_prefix("x-nasca-sse/")?;
+    if sse_rel == "heartbeat" {
+        let comment = sse.heartbeat.as_ref()?.comment.clone();
+        return Some((
+            ElementKind::ResponseField,
+            AnchorTarget::sse_heartbeat(comment),
+        ));
+    }
+    if sse_rel == "reconnect" {
+        return Some((ElementKind::Header, AnchorTarget::sse_reconnect()));
+    }
+    if let Some(ev_tok) = sse_rel.strip_prefix("events/")
+        && !ev_tok.contains('/')
+    {
+        let ev_name = unescape_token(ev_tok).ok()?;
+        if sse.events.iter().any(|ev| ev.name == ev_name) {
+            return Some((ElementKind::ResponseField, AnchorTarget::sse_event(ev_name)));
+        }
+    }
+    None
+}
+
 /// Rebuild a proposal for a stored kept record that is absent from the
 /// current fragment's flattened proposal list (defensive fallback for old or
 /// hand-edited rows).
@@ -240,13 +274,20 @@ fn fallback_proposal(
                     }
                 }
                 ElementKind::Header | ElementKind::ResponseField => {
+                    let (sse_kind, target) =
+                        sse_target_for_pointer(route, pointer).unwrap_or_else(|| {
+                            (
+                                kind,
+                                AnchorTarget::identifier(anchor_identifier_from_pointer(pointer)),
+                            )
+                        });
                     ProposedElement::Gated(ElementRequest::new(
                         route.task_id.clone(),
-                        kind,
+                        sse_kind,
                         pointer.to_owned(),
                         source_kind,
                         citation,
-                        AnchorTarget::identifier(anchor_identifier_from_pointer(pointer)),
+                        target,
                     ))
                 }
                 ElementKind::Security => ProposedElement::Gated(ElementRequest::new(

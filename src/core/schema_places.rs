@@ -126,6 +126,14 @@ fn used_schemas(document: &mut FingerprintDocument) -> Vec<(String, &mut SchemaS
                 let key = format!("{base}\nresponse\n{}\ncontent\n{media}", response.status);
                 places.push((key, shape));
             }
+            if let Some(sse) = &mut response.sse {
+                for (name, event) in &mut sse.events {
+                    if let Some(shape) = &mut event.schema {
+                        let key = format!("{base}\nresponse\n{}\nsse\n{name}", response.status);
+                        places.push((key, shape));
+                    }
+                }
+            }
         }
     }
     places

@@ -284,6 +284,15 @@ impl CitationReader {
             );
             return cookie_parameter_anchor_matches_with(text, name, identifier, language, &extra);
         }
+        if let (ElementKind::ResponseField, AnchorTarget::SseEvent(event_name)) = (kind, target) {
+            let extra = self.header_bindings_for(citation, target);
+            return sse_event_anchor_matches_with(text, event_name, language, extra.as_deref());
+        }
+        if let (ElementKind::Header, AnchorTarget::SseReconnect) = (kind, target)
+            && let Some(extra) = self.header_bindings_for(citation, target)
+        {
+            return sse_reconnect_anchor_matches_with(text, language, &extra);
+        }
         rules.matches_in(kind, target, text, language)
     }
 
@@ -308,6 +317,8 @@ impl CitationReader {
             target,
             AnchorTarget::ApiKey(_)
                 | AnchorTarget::ApiKeyCookie(_)
+                | AnchorTarget::SseEvent(_)
+                | AnchorTarget::SseReconnect
                 | AnchorTarget::Parameter {
                     location: ParameterLocation::Cookie,
                     ..

@@ -204,6 +204,15 @@ impl<'a> AnchorRules<'a> {
             (ElementKind::Description, AnchorTarget::Description { parent_verified }) => {
                 description_allowed(*parent_verified)
             }
+            (ElementKind::ResponseField, AnchorTarget::SseEvent(event_name)) => {
+                sse_event_anchor_matches_with(text, event_name, language, None)
+            }
+            (ElementKind::ResponseField, AnchorTarget::SseHeartbeat(comment)) => {
+                sse_heartbeat_anchor_matches_in(text, comment, language)
+            }
+            (ElementKind::Header, AnchorTarget::SseReconnect) => {
+                sse_reconnect_anchor_matches_in(text, language)
+            }
             _ => false,
         }
     }
@@ -271,6 +280,13 @@ pub enum AnchorTarget {
         /// Whether the parent element passed verification.
         parent_verified: bool,
     },
+    /// SSE event-name emission (`event: <name>`, format calls with const
+    /// bindings, or SSE event struct/helper constructors).
+    SseEvent(String),
+    /// SSE heartbeat comment frame literal (e.g. `": ping"`, `": keepalive"`).
+    SseHeartbeat(String),
+    /// SSE `Last-Event-ID` reconnect header read.
+    SseReconnect,
 }
 
 impl AnchorTarget {
@@ -326,6 +342,24 @@ impl AnchorTarget {
     #[must_use]
     pub const fn description(parent_verified: bool) -> Self {
         Self::Description { parent_verified }
+    }
+
+    /// Construct an [`AnchorTarget::SseEvent`].
+    #[must_use]
+    pub fn sse_event(name: impl Into<String>) -> Self {
+        Self::SseEvent(name.into())
+    }
+
+    /// Construct an [`AnchorTarget::SseHeartbeat`].
+    #[must_use]
+    pub fn sse_heartbeat(comment: impl Into<String>) -> Self {
+        Self::SseHeartbeat(comment.into())
+    }
+
+    /// Construct an [`AnchorTarget::SseReconnect`].
+    #[must_use]
+    pub const fn sse_reconnect() -> Self {
+        Self::SseReconnect
     }
 
     /// Build a target from an [`ElementKind`] and its string form.

@@ -257,6 +257,7 @@ fn route_operation_dependency_on_handler_helper() {
                 headers: BTreeMap::new(),
                 citation: status,
                 description: None,
+                sse: None,
             },
         )]),
     };

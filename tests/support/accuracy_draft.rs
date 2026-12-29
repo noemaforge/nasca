@@ -295,6 +295,7 @@ impl ScriptedDrafter {
                         headers: BTreeMap::new(),
                         citation: citation.clone(),
                         description: None,
+                        sse: None,
                     },
                 );
             }
@@ -312,6 +313,7 @@ impl ScriptedDrafter {
                         headers: BTreeMap::new(),
                         citation: citation.clone(),
                         description: None,
+                        sse: None,
                     },
                 );
             }
@@ -346,6 +348,7 @@ impl ScriptedDrafter {
                 headers: BTreeMap::new(),
                 citation: success_citation,
                 description: None,
+                sse: None,
             },
         );
         add_middleware_unauthorized(&mut responses, handler, lines);
@@ -386,6 +389,7 @@ impl ScriptedDrafter {
                 headers: BTreeMap::new(),
                 citation: line_citation(&handler.file, *number, line),
                 description: None,
+                sse: None,
             },
         );
         responses
@@ -428,6 +432,7 @@ impl ScriptedDrafter {
                     headers: BTreeMap::new(),
                     citation: line_citation(&handler.file, *number, line),
                     description: None,
+                    sse: None,
                 },
             );
         }
@@ -461,6 +466,7 @@ fn add_middleware_unauthorized(
             headers: BTreeMap::new(),
             citation,
             description: None,
+            sse: None,
         });
     }
 }

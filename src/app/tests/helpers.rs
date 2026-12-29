@@ -451,6 +451,7 @@ pub(super) fn t43_response(status: &str, citation: Citation) -> (String, Respons
             headers: BTreeMap::new(),
             citation,
             description: None,
+            sse: None,
         },
     )
 }
@@ -506,6 +507,7 @@ pub(super) fn t43_full_route() -> RouteFragment {
             headers,
             citation: cite_t43("src/server.rs", "Json(summary)"),
             description: Some("Run list.".to_owned()),
+            sse: None,
         },
     );
     RouteFragment {

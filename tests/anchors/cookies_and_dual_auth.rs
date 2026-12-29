@@ -491,6 +491,7 @@ fn emit_cookie_api_key_and_dual_auth_or_security_schemes() {
                 headers: Default::default(),
                 citation: cite.clone(),
                 description: None,
+                sse: None,
             },
         )]
         .into_iter()
