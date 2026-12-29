@@ -9,11 +9,7 @@ import time
 from urllib.parse import urlencode
 
 REQUIRED_JOBS = {
-    "Format, lint, test (stable)",
-    "GitHub Action self-test",
-    "Build and test (MSRV 1.96)",
-    "Lean proofs, axiom audit, oracle, model drift",
-    "Published crate layout (package + test in the unpacked crate)",
+    "Lightweight CI",
 }
 
 

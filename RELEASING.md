@@ -74,6 +74,14 @@ run the runner under a dedicated macOS user account if that matters.
 
 ### 1. Verify
 
+Install the tracked git hooks once per clone so local commits and pushes run
+lightweight checks and affected Rust/Lean verification (with full verification
+enforced on `v*` tag pushes):
+
+```bash
+./scripts/install-hooks.sh
+```
+
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -106,6 +114,11 @@ on `v*` tags.
 
 ### 3. What the release workflow does
 
+- Runs five parallel pre-release verification jobs before `plan` and artifact
+  builds: `verify-rust` (format, clippy, tests, release-gate tests),
+  `verify-package` (package and test the unpacked crate), `verify-action`
+  (GitHub Action self-test), `verify-msrv` (MSRV 1.96 build and test), and
+  `verify-formal` (Lean proofs, axiom audit, oracle vectors, model drift).
 - Builds and uploads archives for
   `aarch64-apple-darwin`, `x86_64-apple-darwin`,
   `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, and
@@ -123,10 +136,13 @@ generated workflow by `scripts/generate-release.py`) runs `cargo publish
 version is already on crates.io, so re-runs are safe. It requires the
 `CARGO_REGISTRY_TOKEN` repository or organization secret.
 
-> **Green-CI guard.** The plan job runs `scripts/require-green-ci.py` before any
-> dist command, so the tagged commit must have a successful full `CI` run on
-> `main` (all five jobs: stable tests, packaged crate, Action self-test, MSRV,
-> Lean checks).
+> **Green-CI guard.** PR and push CI runs `Lightweight CI` only (model drift,
+> release-gate regression tests, shell syntax, and release config validation
+> when relevant). The release `plan` job waits for all five pre-release
+> verification jobs (`verify-rust`, `verify-package`, `verify-action`,
+> `verify-msrv`, `verify-formal`) and runs `scripts/require-green-ci.py` before
+> any dist command, so the tagged commit must also have a successful
+> `Lightweight CI` run on `main`.
 
 ### Required token
 
@@ -203,7 +219,7 @@ the packaged file list (`cargo package --list --locked`) first.
 
 ```bash
 python3 scripts/generate-release.py          # rewrite
-python3 scripts/generate-release.py --check  # CI check (the packaging job in `ci.yml` runs it for release/configuration changes)
+python3 scripts/generate-release.py --check  # CI check (`Lightweight CI` in `ci.yml` runs it for release/configuration changes)
 ```
 
 The generator runs cargo-dist 0.34.0 in an isolated snapshot, then narrows the

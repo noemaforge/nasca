@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${NASCA_SKIP_HOOKS:-0}" = "1" ]; then
+  echo "pre-commit: skipped (NASCA_SKIP_HOOKS=1)"
+  exit 0
+fi
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+mkdir -p "$root/scratch/tmp"
+export TMPDIR="$root/scratch/tmp"
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '(\.rs$|^Cargo\.toml$)'; then
+  echo "pre-commit: cargo fmt --check"
+  cargo fmt --check
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '^(src/|formal/|scripts/formal/)'; then
+  echo "pre-commit: check-model-drift.py"
+  python3 -I scripts/formal/check-model-drift.py
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '^(\.github/workflows/|scripts/require-green-ci\.py$|scripts/test_require_green_ci\.py$|scripts/generate-release\.py$|dist-workspace\.toml$|Cargo\.toml$)'; then
+  echo "pre-commit: test_require_green_ci.py"
+  python3 scripts/test_require_green_ci.py
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '^(dist-workspace\.toml$|scripts/generate-release\.py$|\.github/workflows/release\.yml$)'; then
+  if command -v dist >/dev/null 2>&1; then
+    echo "pre-commit: generate-release.py --check"
+    python3 scripts/generate-release.py --check
+  fi
+fi
+
+shell_files=()
+while IFS= read -r path; do
+  [ -z "$path" ] && continue
+  if [ -f "$path" ]; then
+    shell_files+=("$path")
+  fi
+done < <(printf '%s\n' "$staged" | grep -E '^(\.githooks/|scripts/.*\.sh$)' || true)
+
+if [ "${#shell_files[@]}" -gt 0 ]; then
+  echo "pre-commit: bash -n ${shell_files[*]}"
+  bash -n "${shell_files[@]}"
+fi

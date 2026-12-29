@@ -16,8 +16,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Format, lint, test (stable)
+  check:
+    name: Lightweight CI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,20 +26,22 @@ jobs:
           # Two commits so the release-config diff below can see HEAD^.
           fetch-depth: 2
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - name: Model drift (Rust core in step with Lean models)
+        run: python3 -I scripts/formal/check-model-drift.py
 
-      - name: Cache Rust dependencies and build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Release gate regression tests
+        run: python3 scripts/test_require_green_ci.py
+
+      - name: Hook and script shell syntax
+        run: bash -n .githooks/pre-commit .githooks/pre-push scripts/install-hooks.sh
 
       - name: Detect release configuration changes
         id: release-config
         run: |
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # PR checkout is a merge commit: its first parent is the PR base.
           changed_files="$(git diff --name-only HEAD^ HEAD -- Cargo.toml Cargo.lock dist-workspace.toml .github/workflows scripts/require-green-ci.py scripts/test_require_green_ci.py scripts/generate-release.py)"
           if [ -n "$changed_files" ]; then
@@ -47,218 +49,10 @@ jobs:
           fi
 
       - name: Check release packaging configuration
-        if: github.event_name == 'push' || steps.release-config.outputs.changed == 'true'
+        if: steps.release-config.outputs.changed == 'true'
         shell: bash
         run: |
           DIST_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("dist-workspace.toml", "rb"))["dist"]["cargo-dist-version"])')"
           curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
           python3 scripts/generate-release.py --check
           dist plan --output-format=json
-
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - name: Release gate regression tests
-        run: python3 scripts/test_require_green_ci.py
-
-  package:
-    name: Published crate layout (package + test in the unpacked crate)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # Two commits so the release-config diff below can see HEAD^.
-          fetch-depth: 2
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
-        with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies and build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # `cargo package` runs its own verification build of the packaged
-      # sources; --allow-dirty keeps the check usable from a dirty working
-      # tree (the published layout is what is under test, not the tree state).
-      - run: cargo package --allow-dirty
-
-      # Unpack the .crate and run the full test suite inside it: this is what
-      # `cargo install nasca` / a crates.io consumer sees. The packaged layout
-      # ships formal/oracle/*.json (embedded by src/core/formal_oracle.rs via
-      # include_str!) but not the Lean proofs or scripts/formal tooling.
-      - name: Unpack the packaged crate and run its tests
-        run: |
-          rm -rf pkg && mkdir pkg
-          tar xzf target/package/nasca-*.crate -C pkg --strip-components=1
-          cd pkg
-          cargo test --locked
-
-  action:
-    name: GitHub Action self-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
-        with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies and build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build nasca
-        run: cargo build --locked --bin nasca
-
-      - name: Action shell harness (success and failure paths)
-        run: bash ./scripts/action/test.sh
-
-      - name: Create demo fixture workspace
-        id: fixture
-        run: |
-          target/debug/nasca demo --keep --json > "$RUNNER_TEMP/demo.json"
-          repo="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["workspace"] + "/repo")' "$RUNNER_TEMP/demo.json")"
-          printf '[policy]\nmax_drop_rate_bps = 10000\n' > "$repo/nasca.toml"
-          printf '[policy]\nmax_drop_rate_bps = 0\n' > "$repo/nasca-strict.toml"
-          echo "repo=$repo" >> "$GITHUB_OUTPUT"
-
-      - name: "Portable verify against the fixture (uses: ./)"
-        uses: ./
-        with:
-          nasca: target/debug/nasca
-          repo: ${{ steps.fixture.outputs.repo }}
-          command: verify
-          spec: ${{ steps.fixture.outputs.repo }}/openapi.yaml
-          evidence: ${{ steps.fixture.outputs.repo }}/evidence.json
-          strict: true
-
-      - name: "Policy gate passes (uses: ./)"
-        uses: ./
-        with:
-          nasca: target/debug/nasca
-          repo: ${{ steps.fixture.outputs.repo }}
-          command: policy
-
-      - name: "Policy gate fails (uses: ./)"
-        id: policy-failure
-        continue-on-error: true
-        uses: ./
-        with:
-          nasca: target/debug/nasca
-          repo: ${{ steps.fixture.outputs.repo }}
-          command: policy
-          policy: ${{ steps.fixture.outputs.repo }}/nasca-strict.toml
-
-      - name: Assert the policy gate failed the step
-        if: steps.policy-failure.outcome != 'failure'
-        run: |
-          echo "::error::the Nasca action did not fail on a policy violation"
-          exit 1
-
-      - name: Prepare clean and mutated port conformance fixtures
-        run: |
-          mkdir -p "$RUNNER_TEMP/port-gate"
-          cp -R examples/port-conformance/axum "$RUNNER_TEMP/port-gate/original"
-          cp -R examples/port-conformance/fastapi "$RUNNER_TEMP/port-gate/port"
-          cp -R examples/port-conformance/fastapi "$RUNNER_TEMP/port-gate/drift"
-          python3 - "$RUNNER_TEMP/port-gate/drift/openapi.yaml" <<'PY'
-          import sys
-          path = sys.argv[1]
-          text = open(path, encoding="utf-8").read()
-          assert 'format: "uuid"' in text
-          open(path, "w", encoding="utf-8").write(text.replace('format: "uuid"', 'format: "int64"', 1))
-          PY
-
-      - name: "Port gate passes on the faithful pair (uses: ./)"
-        id: port-clean
-        uses: ./
-        with:
-          nasca: target/debug/nasca
-          port-gate: true
-          spec-a: ${{ runner.temp }}/port-gate/original/openapi.yaml
-          spec-b: ${{ runner.temp }}/port-gate/port/openapi.yaml
-          sarif: true
-
-      - name: "Port gate fails red as drift on a mutated port (uses: ./)"
-        id: port-drift
-        continue-on-error: true
-        uses: ./
-        with:
-          nasca: target/debug/nasca
-          port-gate: true
-          spec-a: ${{ runner.temp }}/port-gate/original/openapi.yaml
-          spec-b: ${{ runner.temp }}/port-gate/drift/openapi.yaml
-          sarif: true
-
-      - name: Assert clean and drift port-gate outcomes and classes
-        env:
-          CLEAN_OUTCOME: ${{ steps.port-clean.outcome }}
-          DRIFT_OUTCOME: ${{ steps.port-drift.outcome }}
-          DRIFT_CODE: ${{ steps.port-drift.outputs.exit-code }}
-          DRIFT_CLASS: ${{ steps.port-drift.outputs.exit-code-class }}
-          DRIFT_SARIF: ${{ steps.port-drift.outputs.sarif-file }}
-        run: |
-          [ "$CLEAN_OUTCOME" = success ] || { echo "::error::clean port gate did not pass"; exit 1; }
-          [ "$DRIFT_OUTCOME" = failure ] || { echo "::error::mutated port gate did not fail"; exit 1; }
-          [ "$DRIFT_CODE" = 3 ] || { echo "::error::expected drift exit 3, got $DRIFT_CODE"; exit 1; }
-          [ "$DRIFT_CLASS" = drift ] || { echo "::error::expected drift class, got $DRIFT_CLASS"; exit 1; }
-          [ -s "$DRIFT_SARIF" ] || { echo "::error::drift SARIF was not written"; exit 1; }
-
-  msrv:
-    name: Build and test (MSRV 1.96)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # Two commits so the release-config diff below can see HEAD^.
-          fetch-depth: 2
-
-      - name: Setup Rust (MSRV)
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
-        with:
-          toolchain: "1.96"
-
-      - name: Cache Rust dependencies and build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - run: cargo build --locked
-      - run: cargo test --locked
-
-  formal:
-    name: Lean proofs, axiom audit, oracle, model drift
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # Installs elan and builds the Lean package (toolchain pinned by
-      # formal/lean-toolchain = leanprover/lean4:v4.37.0); caches formal/.lake.
-      - name: Build Lean proofs (lake build --wfail)
-        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
-        with:
-          lake-package-directory: formal
-          auto-config: "false"
-          build: "true"
-          build-args: "--wfail"
-          use-github-cache: "true"
-
-      - name: Axiom audit (no sorry / native_decide; standard axioms only)
-        run: ./scripts/formal/check-axiom-audit.sh
-
-      - name: Oracle vectors match the Lean models
-        run: ./scripts/formal/check-oracle.sh
-
-      - name: Model drift (Rust core in step with the Lean models)
-        run: python3 -I scripts/formal/check-model-drift.py

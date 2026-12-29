@@ -119,7 +119,10 @@ class ReleaseGateTests(unittest.TestCase):
         api = self.check(
             [
                 [{"workflow_runs": []}, {"workflow_runs": [run()]}],
-                [{"jobs": jobs()[:1]}, {"jobs": jobs()[1:]}],
+                [
+                    {"jobs": [{"name": "other", "conclusion": "success"}]},
+                    {"jobs": jobs()},
+                ],
             ]
         )
         self.assertEqual(api.call_count, 2)
@@ -218,8 +221,11 @@ class ReleaseGateTests(unittest.TestCase):
 
 class RequiredJobsMatchCiWorkflow(unittest.TestCase):
     def test_required_jobs_exist_in_ci_workflow(self):
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        workflow = (
+            Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        ).read_text()
         import re
+
         for name in gate.REQUIRED_JOBS:
             self.assertTrue(
                 re.search(
@@ -229,6 +235,53 @@ class RequiredJobsMatchCiWorkflow(unittest.TestCase):
                 ),
                 f"{name} is not a ci.yml job name",
             )
+
+    def test_ci_workflow_is_lightweight_only(self):
+        workflow = (
+            Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        ).read_text()
+        for forbidden in [
+            "dtolnay/rust-toolchain",
+            "leanprover/lean-action",
+            "cargo ",
+            "lake ",
+        ]:
+            self.assertNotIn(
+                forbidden,
+                workflow,
+                f"ci.yml must not reference {forbidden!r}",
+            )
+
+    def test_release_workflow_runs_full_verification_before_plan(self):
+        import re
+
+        workflow = (
+            Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        ).read_text()
+        expected_jobs = [
+            "verify-rust",
+            "verify-package",
+            "verify-action",
+            "verify-msrv",
+            "verify-formal",
+        ]
+        for job_id in expected_jobs:
+            self.assertTrue(
+                re.search(rf"^  {re.escape(job_id)}:\s*$", workflow, re.MULTILINE),
+                f"{job_id} is missing from release.yml",
+            )
+        plan_match = re.search(
+            r"^  plan:\n((?:    .*\n)*)", workflow, re.MULTILINE
+        )
+        self.assertIsNotNone(plan_match, "plan job is missing from release.yml")
+        needs_match = re.search(
+            r"^    needs:\n((?:      - .*\n)+)",
+            plan_match.group(1),
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(needs_match, "plan job must declare needs:")
+        needs = re.findall(r"^      - (\S+)\s*$", needs_match.group(1), re.MULTILINE)
+        self.assertEqual(set(needs), set(expected_jobs))
 
 
 if __name__ == "__main__":
