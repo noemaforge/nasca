@@ -309,3 +309,10 @@ read_digest = "v1:sha256:396ccd6d984fee596bd6ae3b93e6cd80138040b4a829b15c306a53d
 rust = [
   "src/core/file_contract/model.rs",
 ]
+
+[[model]]
+lean = "formal/NascaProofs/SqliteContract.lean"
+read_digest = "v1:sha256:1fb4cf640a71e146dea0518b756690641daa89f6a1c9528e034b40b4460b2b8f"
+rust = [
+  "src/core/sqlite_contract/model.rs",
+]

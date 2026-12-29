@@ -77,6 +77,8 @@ pub enum Command {
     RegisterCommand(RegisterCommandArgs),
     /// Validate and verify citations for a file-format contract JSON document.
     RegisterFile(RegisterFileArgs),
+    /// Extract or register a citation-gated SQLite schema and migration contract.
+    RegisterSqlite(RegisterSqliteArgs),
     /// Print route coverage, drop rate, evidence mix, hygiene, completeness, and probe stats.
     Report(ReportArgs),
     /// Evaluate policy thresholds and baselines, or record a baseline.
@@ -250,6 +252,8 @@ pub enum ProfileArg {
     CliPort,
     /// Strict file-format port conformance gate over `FileContractDoc` documents.
     FilePort,
+    /// Strict SQLite port conformance gate over `SqliteContractDoc` documents.
+    SqlitePort,
 }
 
 impl ProfileArg {
@@ -259,7 +263,7 @@ impl ProfileArg {
         match self {
             Self::Standard => Some(crate::changes::ChangeProfile::Standard),
             Self::Port => Some(crate::changes::ChangeProfile::Port),
-            Self::CliPort | Self::FilePort => None,
+            Self::CliPort | Self::FilePort | Self::SqlitePort => None,
         }
     }
 }
@@ -332,7 +336,9 @@ pub struct ChangesArgs {
             "from_contract",
             "to_contract",
             "from_evidence",
-            "to_evidence"
+            "to_evidence",
+            "contract_a",
+            "contract_b"
         ]
     )]
     pub to: Option<String>,
@@ -351,7 +357,9 @@ pub struct ChangesArgs {
             "from_contract",
             "to_contract",
             "from_evidence",
-            "to_evidence"
+            "to_evidence",
+            "contract_a",
+            "contract_b"
         ]
     )]
     pub spec: Option<PathBuf>,
@@ -394,6 +402,26 @@ pub struct ChangesArgs {
     )]
     pub evidence_b: Option<PathBuf>,
 
+    /// File-port / SQLite-port profile: older contract JSON path.
+    #[arg(
+        long = "contract-a",
+        value_name = "PATH",
+        conflicts_with_all = FILE_CONTRACT_CONFLICTS
+    )]
+    pub contract_a: Option<PathBuf>,
+
+    /// File-port / SQLite-port profile: newer contract JSON path.
+    #[arg(
+        long = "contract-b",
+        value_name = "PATH",
+        conflicts_with_all = FILE_CONTRACT_CONFLICTS
+    )]
+    pub contract_b: Option<PathBuf>,
+
+    /// SQLite-port profile: migration ledger comparison mode (`exact` or `prefix`).
+    #[arg(long = "ledger-mode", value_name = "MODE")]
+    pub ledger_mode: Option<String>,
+
     /// CLI-port profile: older `cli-contract.json` path.
     #[arg(
         long = "from-contract",
@@ -427,22 +455,6 @@ pub struct ChangesArgs {
         conflicts_with_all = ["from", "to", "spec", "spec_a", "spec_b", "evidence_a", "evidence_b"]
     )]
     pub to_evidence: Option<PathBuf>,
-
-    /// File-port profile: older `FileContractDoc` JSON path.
-    #[arg(
-        long = "contract-a",
-        value_name = "PATH",
-        conflicts_with_all = FILE_CONTRACT_CONFLICTS
-    )]
-    pub contract_a: Option<PathBuf>,
-
-    /// File-port profile: newer `FileContractDoc` JSON path.
-    #[arg(
-        long = "contract-b",
-        value_name = "PATH",
-        conflicts_with_all = FILE_CONTRACT_CONFLICTS
-    )]
-    pub contract_b: Option<PathBuf>,
 
     /// Path or name of the `vimanam` CLI binary for the structural diff
     /// (default: `NASCA_VIMANAM_BIN`, then `vimanam` on `PATH`). Degrades to
@@ -601,6 +613,8 @@ pub enum PortCommand {
     VerifyFiles(PortVerifyFilesArgs),
     /// Differentially compare emitted file artifacts across dirs or a TOML probe plan.
     CompareFiles(PortCompareFilesArgs),
+    /// Compare two SQLite databases or execute a cross-runtime SQLite probe plan.
+    CompareSqlite(PortCompareSqliteArgs),
 }
 
 /// Arguments for `nasca register-file`.
@@ -767,6 +781,118 @@ pub struct PortCompareSseArgs {
     pub out: Option<PathBuf>,
 }
 
+/// Arguments for `nasca register-sqlite`.
+#[derive(Debug, Args)]
+pub struct RegisterSqliteArgs {
+    /// Logical store / contract name.
+    #[arg(long = "name", value_name = "NAME", default_value = "sqlite-store")]
+    pub name: String,
+
+    /// Existing `SqliteContractDoc` JSON file to validate and verify citations for.
+    #[arg(long = "contract", value_name = "PATH")]
+    pub contract: Option<PathBuf>,
+
+    /// One or more `.sql` migration files to extract schema DDL and citations from.
+    #[arg(long = "migration", value_name = "PATH")]
+    pub migrations: Vec<PathBuf>,
+
+    /// Optional migration ledger table name (e.g. `keel_schema_migrations`).
+    #[arg(long = "ledger-table", value_name = "NAME")]
+    pub ledger_table: Option<String>,
+
+    /// Migration ledger version column name.
+    #[arg(
+        long = "ledger-version-col",
+        value_name = "NAME",
+        default_value = "version"
+    )]
+    pub ledger_version_col: String,
+
+    /// Optional migration ledger applied_at column name.
+    #[arg(long = "ledger-applied-at-col", value_name = "NAME")]
+    pub ledger_applied_at_col: Option<String>,
+
+    /// Repeatable expected applied migration version.
+    #[arg(long = "ledger-version", value_name = "VERSION")]
+    pub ledger_versions: Vec<String>,
+
+    /// Optional required `PRAGMA journal_mode` override.
+    #[arg(long = "pragma-journal-mode", value_name = "MODE")]
+    pub pragma_journal_mode: Option<String>,
+
+    /// Optional minimum required `PRAGMA synchronous` override.
+    #[arg(long = "pragma-synchronous", value_name = "MODE")]
+    pub pragma_synchronous: Option<String>,
+
+    /// Optional required `PRAGMA foreign_keys` state (`true`/`false`).
+    #[arg(long = "pragma-foreign-keys", value_name = "BOOL")]
+    pub pragma_foreign_keys: Option<bool>,
+
+    /// Optional minimum required `PRAGMA busy_timeout` in milliseconds.
+    #[arg(long = "pragma-busy-timeout-ms", value_name = "MS")]
+    pub pragma_busy_timeout_ms: Option<u64>,
+
+    /// Optional output path to write the registered contract JSON atomically.
+    #[arg(long = "out", value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// Arguments for `nasca port compare-sqlite`.
+#[derive(Debug, Args)]
+pub struct PortCompareSqliteArgs {
+    /// Declarative TOML cross-runtime SQLite probe plan.
+    #[arg(long = "plan", value_name = "PATH", conflicts_with_all = ["original_db", "ported_db"])]
+    pub plan: Option<PathBuf>,
+
+    /// Direct comparison: path to the original SQLite database file.
+    #[arg(
+        long = "original-db",
+        alias = "orig-db",
+        value_name = "PATH",
+        requires = "ported_db"
+    )]
+    pub original_db: Option<PathBuf>,
+
+    /// Direct comparison: path to the ported SQLite database file.
+    #[arg(
+        long = "ported-db",
+        alias = "port-db",
+        value_name = "PATH",
+        requires = "original_db"
+    )]
+    pub ported_db: Option<PathBuf>,
+
+    /// Optional registered `SqliteContractDoc` JSON file (required PRAGMAs / ledger / version).
+    #[arg(long = "contract", value_name = "PATH")]
+    pub contract: Option<PathBuf>,
+
+    /// Optional explicit migration ledger table name.
+    #[arg(long = "ledger-table", value_name = "NAME")]
+    pub ledger_table: Option<String>,
+
+    /// Optional explicit migration ledger version column name.
+    #[arg(long = "ledger-version-col", value_name = "NAME")]
+    pub ledger_version_col: Option<String>,
+
+    /// Optional explicit migration ledger applied_at column name.
+    #[arg(long = "ledger-applied-at-col", value_name = "NAME")]
+    pub ledger_applied_at_col: Option<String>,
+
+    /// Migration ledger match mode (`exact` or `prefix`).
+    #[arg(long = "ledger-mode", value_name = "MODE", default_value = "exact")]
+    pub ledger_mode: String,
+
+    /// Strictly enforce connection-scoped PRAGMAs (`synchronous`, `foreign_keys`,
+    /// `busy_timeout`) on the read-only inspection connection as well as
+    /// DB-header `journal_mode`.
+    #[arg(long = "strict-connection-pragmas")]
+    pub strict_connection_pragmas: bool,
+
+    /// Optional read-only row-equality query formatted as `NAME=SQL` (repeatable).
+    #[arg(long = "query", value_name = "NAME=SQL")]
+    pub queries: Vec<String>,
+}
+
 /// Brief profile accepted by `nasca port brief --profile`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum PortBriefProfileArg {
@@ -777,6 +903,8 @@ pub enum PortBriefProfileArg {
     Cli,
     /// Per-artifact file-format port briefs from a `FileContractDoc` document.
     File,
+    /// Per-table SQLite port briefs from a `sqlite-contract.json` document.
+    Sqlite,
 }
 
 /// Arguments for `nasca port brief`.

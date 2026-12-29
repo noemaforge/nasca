@@ -13,6 +13,10 @@ use super::cli_port::{
     print_compare_cli_human, print_port_brief_cli_human, run_changes_cli_port, run_compare_cli,
     run_port_brief_cli,
 };
+use super::cli_sqlite::{
+    print_port_brief_sqlite_human, run_changes_sqlite_port, run_compare_sqlite,
+    run_port_brief_sqlite, run_register_sqlite,
+};
 use super::cli_sse::{print_compare_sse_human, run_compare_sse};
 use super::error::{CliError, resolve_repo};
 use super::handlers::{
@@ -121,7 +125,16 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         }
                         Ok(report.exit_code)
                     }
-                    _ => {
+                    ProfileArg::SqlitePort => {
+                        let report = run_changes_sqlite_port(&repo, &args)?;
+                        if json {
+                            print_json(&report)?;
+                        } else {
+                            write_stdout(&report.render_human())?;
+                        }
+                        Ok(report.exit_code)
+                    }
+                    ProfileArg::CliPort => {
                         let report = run_changes_cli_port(&repo, &args)?;
                         if json {
                             print_json(&report)?;
@@ -130,12 +143,20 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         }
                         Ok(report.exit_code)
                     }
+                    _ => unreachable!("to_http_profile returned None only for non-HTTP profiles"),
                 };
             };
             if args.contract_a.is_some() || args.contract_b.is_some() {
                 return Err(CliError::with_exit_code(
                     "usage_error",
-                    "--contract-a and --contract-b require --profile file-port",
+                    "--contract-a and --contract-b require --profile file-port or --profile sqlite-port",
+                    2,
+                ));
+            }
+            if args.ledger_mode.is_some() {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--ledger-mode requires --profile sqlite-port",
                     2,
                 ));
             }
@@ -525,6 +546,16 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
             }
             return Ok(exit_code);
         }
+        Command::RegisterSqlite(args) => {
+            let repo = resolve_repo(global_repo.as_deref(), None);
+            let result = run_register_sqlite(&repo, &args)?;
+            if json {
+                print_json(&result)?;
+            } else {
+                write_stdout(&result.render_human())?;
+            }
+            return Ok(result.exit_code);
+        }
         Command::Report(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
             validate_sarif_stdout(args.sarif.as_deref(), json)?;
@@ -848,6 +879,15 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     }
                     return Ok(exit_code);
                 }
+                PortCommand::CompareSqlite(args) => {
+                    let report = run_compare_sqlite(&repo, &args)?;
+                    if json {
+                        print_json(&report)?;
+                    } else {
+                        write_stdout(&report.render_human())?;
+                    }
+                    return Ok(report.exit_code);
+                }
                 PortCommand::Brief(args) => match args.profile {
                     PortBriefProfileArg::Http => {
                         if args.contract.is_some()
@@ -909,6 +949,14 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                             print_json(&result)?;
                         } else {
                             write_stdout(&result.markdown)?;
+                        }
+                    }
+                    PortBriefProfileArg::Sqlite => {
+                        let result = run_port_brief_sqlite(&repo, &args)?;
+                        if json {
+                            print_json(&result)?;
+                        } else {
+                            print_port_brief_sqlite_human(&result)?;
                         }
                     }
                 },

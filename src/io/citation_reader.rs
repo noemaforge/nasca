@@ -59,6 +59,7 @@ mod python_routes;
 mod reader;
 mod rules;
 mod rust_routes;
+mod sqlite_anchors;
 mod sse_anchors;
 mod string_scan;
 mod token_match;
@@ -136,6 +137,11 @@ pub use rules::{
 use rust_routes::{
     first_top_level_comma, rust_block_comment_end, rust_path_parts, rust_path_parts_match,
     rust_visible_consts, skip_rust_trivia,
+};
+pub use sqlite_anchors::{
+    SqliteAnchorError, SqliteAnchorTarget, SqliteCitationCheck, SqliteContractCitationReport,
+    SqliteElementCitationFailure, read_confined_sqlite_file, verify_sqlite_citation,
+    verify_sqlite_citation_with_reader, verify_sqlite_contract_citations,
 };
 use sse_anchors::{
     sse_event_anchor_matches_with, sse_heartbeat_anchor_matches_in,
