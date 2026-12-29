@@ -2,26 +2,43 @@
 //! contracts (issue #223).
 //!
 //! Probe plan commands are executed strictly via direct argv (`Command::new`)
-//! — NEVER via `sh -c` — with `{out_dir}` substituted to isolated temporary
-//! directories under `std::env::temp_dir()` (respecting `TMPDIR`).
+//! — NEVER via `sh -c` — with `{out_dir}` substituted to exclusively allocated
+//! temporary directories under `std::env::temp_dir()` (respecting `TMPDIR`),
+//! null stdin, captured stdout/stderr, and enforced wall-clock timeouts.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::verify::has_required_field;
 use super::{FileProbeError, resolve_confined_file};
 use crate::core::file_contract::{
     ContentDiff, FileArtifactDoc, FileContractDoc, FileDocPortEvidence, FileViolationKind,
     ModelArtifactStatus, ModelFileViolationKind, PortFailureClass, PortFlags,
     diff_normalized_artifacts, file_contract_fingerprint, file_fingerprint_sha256, file_port_gate,
-    model_compare_artifact_status, normalize_artifact, validate_json_schema,
+    model_compare_artifact_status, model_file_violations_allowed, normalize_artifact,
+    validate_json_schema,
 };
 use crate::io::sha256::sha256_bytes;
 
+/// Default per-command timeout in milliseconds for TOML probe plans (30s).
+pub const DEFAULT_PLAN_TIMEOUT_MS: u64 = 30_000;
+
+/// Maximum time spent draining child pipes after killing a timed-out process.
+const POST_KILL_DRAIN_MS: u64 = 250;
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const fn default_timeout_ms() -> u64 {
+    DEFAULT_PLAN_TIMEOUT_MS
+}
 
 /// TOML probe plan running original and ported commands directly into isolated
 /// temp directories and comparing their emitted artifacts.
@@ -29,6 +46,9 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct FileComparePlan {
     /// Human-readable plan name.
     pub name: String,
+    /// Default per-command wall-clock timeout in milliseconds (default: 30,000).
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
     /// Ordered probe steps.
     pub steps: Vec<FileProbeStep>,
 }
@@ -45,6 +65,9 @@ pub struct FileProbeStep {
     /// Optional subset of contract artifact IDs checked for this step (empty = all).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<String>,
+    /// Optional per-step timeout override in milliseconds (must be > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Per-artifact differential comparison result.
@@ -149,6 +172,11 @@ pub fn load_file_probe_plan(path: &Path) -> Result<FileComparePlan, FileProbeErr
             "plan name must not be empty".to_owned(),
         ));
     }
+    if plan.timeout_ms == 0 {
+        return Err(FileProbeError::InvalidPlan(
+            "plan timeout_ms must be greater than 0".to_owned(),
+        ));
+    }
     if plan.steps.is_empty() {
         return Err(FileProbeError::InvalidPlan(
             "plan must declare at least one [[steps]] entry".to_owned(),
@@ -158,6 +186,11 @@ pub fn load_file_probe_plan(path: &Path) -> Result<FileComparePlan, FileProbeErr
         if step.id.trim().is_empty() {
             return Err(FileProbeError::InvalidPlan(format!(
                 "steps[{idx}].id must not be empty"
+            )));
+        }
+        if step.timeout_ms == Some(0) {
+            return Err(FileProbeError::InvalidPlan(format!(
+                "steps[{idx}].timeout_ms must be greater than 0"
             )));
         }
         if step.original_argv.is_empty() || step.original_argv[0].trim().is_empty() {
@@ -187,7 +220,7 @@ pub fn compare_file_dirs(
     let mut reports = Vec::with_capacity(contract.artifacts.len());
     let mut all_violations = Vec::new();
     for art in &contract.artifacts {
-        let rep = compare_single_artifact(art, orig_dir, port_dir)?;
+        let rep = compare_single_artifact(art, orig_dir, port_dir, flags)?;
         all_violations.extend(rep.violations.iter().copied());
         reports.push(rep);
     }
@@ -243,12 +276,14 @@ pub fn execute_file_probe_plan(
     let mut passed_artifacts = 0usize;
 
     for step in &plan.steps {
+        let timeout = Duration::from_millis(step.timeout_ms.unwrap_or(plan.timeout_ms));
         let orig_tmp = IsolatedDir::new("orig")?;
         let port_tmp = IsolatedDir::new("port")?;
         run_direct_argv(
             &step.original_argv,
             orig_tmp.path(),
             plan_dir,
+            timeout,
             &step.id,
             "original",
         )?;
@@ -256,6 +291,7 @@ pub fn execute_file_probe_plan(
             &step.ported_argv,
             port_tmp.path(),
             plan_dir,
+            timeout,
             &step.id,
             "ported",
         )?;
@@ -278,7 +314,7 @@ pub fn execute_file_probe_plan(
 
         let mut art_reports = Vec::with_capacity(selected.len());
         for art in selected {
-            let rep = compare_single_artifact(art, orig_tmp.path(), port_tmp.path())?;
+            let rep = compare_single_artifact(art, orig_tmp.path(), port_tmp.path(), flags)?;
             all_violations.extend(rep.violations.iter().copied());
             total_artifacts += 1;
             if rep.passed {
@@ -330,6 +366,7 @@ fn run_direct_argv(
     argv: &[String],
     out_dir: &Path,
     cwd: &Path,
+    timeout: Duration,
     step_id: &str,
     side: &str,
 ) -> Result<(), FileProbeError> {
@@ -338,28 +375,109 @@ fn run_direct_argv(
         .iter()
         .map(|tok| tok.replace("{out_dir}", &out_str))
         .collect();
-    let status = Command::new(&substituted[0])
+    let mut child = Command::new(&substituted[0])
         .args(&substituted[1..])
         .current_dir(cwd)
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| {
             FileProbeError::CommandFailed(format!(
                 "step {step_id:?} ({side}) failed to spawn {:?}: {err}",
                 substituted[0]
             ))
         })?;
-    if !status.success() {
+
+    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
+    let deadline = Instant::now() + timeout;
+    let (status, timed_out) = wait_with_timeout(&mut child, deadline, step_id, side)?;
+
+    let drain_timeout = Duration::from_millis(POST_KILL_DRAIN_MS);
+    let _stdout = collect_pipe(stdout_rx, timed_out, drain_timeout);
+    let stderr = collect_pipe(stderr_rx, timed_out, drain_timeout);
+
+    if timed_out {
         return Err(FileProbeError::CommandFailed(format!(
-            "step {step_id:?} ({side}) exited with status {status}"
+            "step {step_id:?} ({side}) timed out after {}ms",
+            timeout.as_millis()
+        )));
+    }
+    if !status.is_some_and(|s| s.success()) {
+        let stderr_text = String::from_utf8_lossy(&stderr);
+        let detail = stderr_text.trim();
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(": {detail}")
+        };
+        return Err(FileProbeError::CommandFailed(format!(
+            "step {step_id:?} ({side}) exited with status {status:?}{suffix}"
         )));
     }
     Ok(())
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+fn collect_pipe(
+    rx: Option<mpsc::Receiver<Vec<u8>>>,
+    timed_out: bool,
+    drain_timeout: Duration,
+) -> Vec<u8> {
+    let Some(rx) = rx else {
+        return Vec::new();
+    };
+    if timed_out {
+        rx.recv_timeout(drain_timeout).unwrap_or_default()
+    } else {
+        rx.recv().unwrap_or_default()
+    }
+}
+
+fn wait_with_timeout(
+    child: &mut Child,
+    deadline: Instant,
+    step_id: &str,
+    side: &str,
+) -> Result<(Option<std::process::ExitStatus>, bool), FileProbeError> {
+    let mut sleep_ms = 2u64;
+    loop {
+        match child.try_wait().map_err(|err| {
+            FileProbeError::CommandFailed(format!(
+                "step {step_id:?} ({side}) failed while waiting: {err}"
+            ))
+        })? {
+            Some(status) => return Ok((Some(status), false)),
+            None => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let status = child.wait().ok();
+                    return Ok((status, true));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                thread::sleep(Duration::from_millis(sleep_ms).min(remaining));
+                sleep_ms = (sleep_ms * 2).min(20);
+            }
+        }
+    }
 }
 
 fn compare_single_artifact(
     art: &FileArtifactDoc,
     orig_dir: &Path,
     port_dir: &Path,
+    flags: PortFlags,
 ) -> Result<FileCompareArtifactReport, FileProbeError> {
     let orig_resolved = resolve_confined_file(orig_dir, &art.path_pattern)?;
     let port_resolved = resolve_confined_file(port_dir, &art.path_pattern)?;
@@ -382,8 +500,8 @@ fn compare_single_artifact(
         .to_model(crate::core::file_contract::stable_str_id);
     let model_violations = model_compare_artifact_status(&model_policy, &orig_status, &port_status);
 
-    for mv in model_violations {
-        let cv = from_model_violation(mv);
+    for mv in &model_violations {
+        let cv = from_model_violation(*mv);
         if !violations.contains(&cv) {
             violations.push(cv);
         }
@@ -398,7 +516,8 @@ fn compare_single_artifact(
         }
     }
 
-    let passed = violations.is_empty();
+    let model_all: Vec<ModelFileViolationKind> = violations.iter().map(|v| v.to_model()).collect();
+    let passed = model_file_violations_allowed(flags, &model_all);
     Ok(FileCompareArtifactReport {
         id: art.id.clone(),
         path_pattern: art.path_pattern.clone(),
@@ -434,15 +553,23 @@ fn load_and_check(
         }
     };
     let mut schema_ok = true;
-    if let (Some(schema), Some(val)) = (&art.schema, norm.as_json()) {
-        let errs = validate_json_schema(schema, val);
-        if !errs.is_empty() {
-            schema_ok = false;
-            for e in errs {
-                errors.push(format!(
-                    "{side} schema {} [{}]: {}",
-                    e.pointer, e.keyword, e.message
-                ));
+    if let Some(val) = norm.as_json() {
+        if let Some(schema) = &art.schema {
+            let errs = validate_json_schema(schema, val);
+            if !errs.is_empty() {
+                schema_ok = false;
+                for e in errs {
+                    errors.push(format!(
+                        "{side} schema {} [{}]: {}",
+                        e.pointer, e.keyword, e.message
+                    ));
+                }
+            }
+        }
+        for field in &art.required_fields {
+            if !has_required_field(val, field) {
+                schema_ok = false;
+                errors.push(format!("{side} missing required field {field:?}"));
             }
         }
     }
@@ -498,26 +625,38 @@ const fn from_model_violation(mv: ModelFileViolationKind) -> FileViolationKind {
     }
 }
 
-/// RAII temporary directory allocated under `std::env::temp_dir()` (inherits `TMPDIR`).
+/// RAII temporary directory allocated exclusively under `std::env::temp_dir()`
+/// (inherits `TMPDIR`).
 struct IsolatedDir {
     path: PathBuf,
 }
 
 impl IsolatedDir {
     fn new(label: &str) -> Result<Self, FileProbeError> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nasca-file-probe-{}-{}-{seq}",
-            std::process::id(),
-            label
-        ));
-        fs::create_dir_all(&path).map_err(|err| {
-            FileProbeError::Io(format!(
-                "failed to create isolated temp dir {}: {err}",
-                path.display()
-            ))
-        })?;
-        Ok(Self { path })
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for _ in 0..64 {
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("nasca-file-probe-{pid}-{nanos}-{seq}-{label}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(FileProbeError::Io(format!(
+                        "failed to create isolated temp dir {}: {err}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Err(FileProbeError::Io(format!(
+            "could not allocate unique isolated temp dir under {}",
+            base.display()
+        )))
     }
 
     fn path(&self) -> &Path {

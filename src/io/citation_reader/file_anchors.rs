@@ -123,15 +123,14 @@ pub fn verify_file_citation_with_reader(
     citation: &Citation,
     target: &FileAnchorTarget,
 ) -> FileCitationCheck {
-    let cited_path = Path::new(&citation.file);
-    let is_fixture = is_fixture_path(cited_path);
+    let fallback_is_fixture = is_fixture_path(Path::new(&citation.file));
 
     // Rule 1: repo confinement + symlink-escape rejection + regular file.
     let cached = match reader.load_source(&citation.file) {
         Ok(cached) => cached,
         Err(failure) => {
             return FileCitationCheck::failed(
-                is_fixture,
+                fallback_is_fixture,
                 CitationFacts {
                     file_exists: false,
                     range_valid: false,
@@ -143,6 +142,11 @@ pub fn verify_file_citation_with_reader(
             );
         }
     };
+
+    // Determine fixture status from the canonical resolved path so a symlink
+    // like `testdata/fake.txt -> src/comment_only.go` never bypasses comment
+    // stripping.
+    let is_fixture = is_fixture_path(&cached.resolved);
 
     // Rules 2 & 3: range validity, anti-gaming cap, normalized snippet match.
     let file_lines: Vec<&[u8]> = cached.normalized.iter().map(Vec::as_slice).collect();
@@ -270,7 +274,12 @@ fn source_anchor_matches(
     resolved: &Path,
     target: &FileAnchorTarget,
 ) -> bool {
-    if masked.trim().is_empty() {
+    if masked.trim().is_empty()
+        || matches!(
+            language,
+            AnchorLanguage::Other(crate::core::lexical::Family::Markdown)
+        )
+    {
         return false;
     }
     let spans = find_string_spans(masked, language);
@@ -348,15 +357,32 @@ fn field_leaf_name(field: &str) -> String {
 }
 
 /// Recognize Go struct tags `json:"name,..."`, `yaml:"name,..."`, or `toml:"name,..."`
-/// strictly inside string/raw-string literals (never comments).
+/// strictly inside backtick raw-string literals in struct-tag position (never
+/// comments, assignments, or arbitrary strings).
 fn contains_go_struct_tag(masked: &str, spans: &[super::StringSpan], name: &str) -> bool {
     spans.iter().any(|span| {
+        if span.quote != b'`' {
+            return false;
+        }
+        let open = span.content_start.saturating_sub(1);
+        if !super::token_match::go_struct_tag_position(masked, open) {
+            return false;
+        }
         let lit = &masked[span.content_start..span.content_end];
         for tag in ["json:", "yaml:", "toml:"] {
             let mut search = 0;
             while let Some(rel) = lit[search..].find(tag) {
-                let pos = search + rel + tag.len();
+                let tag_start = search + rel;
+                let left_ok = tag_start == 0
+                    || !lit[..tag_start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                let pos = tag_start + tag.len();
                 search = pos;
+                if !left_ok {
+                    continue;
+                }
                 let rest = &lit[pos..];
                 let Some(after_quote) = rest.strip_prefix('"') else {
                     continue;
@@ -374,7 +400,8 @@ fn contains_go_struct_tag(masked: &str, spans: &[super::StringSpan], name: &str)
     })
 }
 
-/// Match `field_name:` struct field declaration outside string literals (Rust, Blood, Go, TS).
+/// Match `field_name:` struct field declaration outside string literals (Rust, Blood, TS)
+/// or Go `Field Type` struct-field lines. Rejects `:=`, `::`, and statement keywords.
 fn contains_struct_field_decl(
     masked: &str,
     spans: &[super::StringSpan],
@@ -395,22 +422,43 @@ fn contains_struct_field_decl(
             continue;
         }
         let after = masked[end..].trim_start_matches([' ', '\t']);
-        // `field: Type` (Rust/Blood/TS) or `Field Type` on a struct line (Go).
-        if after.starts_with(':') {
+        // `field: Type` (Rust/Blood/TS) — reject Go `:=` short decl and Rust `::` paths.
+        if after.starts_with(':') && !after.starts_with(":=") && !after.starts_with("::") {
             return true;
         }
-        let line_start = masked[..pos].rfind('\n').map_or(0, |idx| idx + 1);
-        let line_prefix = masked[line_start..pos].trim();
-        if (line_prefix.is_empty() || line_prefix == "pub" || line_prefix.starts_with("pub("))
-            && !after.is_empty()
-            && !after.starts_with('=')
-            && !after.starts_with('(')
-            && after
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '[' || c == '*')
-        {
-            return true;
+        // Whitespace `Field Type` syntax applies strictly to Go struct declarations.
+        if language == AnchorLanguage::Go {
+            let line_start = masked[..pos].rfind('\n').map_or(0, |idx| idx + 1);
+            let line_prefix = masked[line_start..pos].trim();
+            if line_prefix.is_empty()
+                && !after.is_empty()
+                && !after.starts_with('=')
+                && !after.starts_with('(')
+                && after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '[' || c == '*')
+            {
+                let first_tok: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !matches!(
+                    first_tok.as_str(),
+                    "return"
+                        | "if"
+                        | "for"
+                        | "switch"
+                        | "case"
+                        | "var"
+                        | "const"
+                        | "func"
+                        | "go"
+                        | "defer"
+                ) {
+                    return true;
+                }
+            }
         }
     }
     false

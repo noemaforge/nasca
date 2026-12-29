@@ -233,7 +233,50 @@ fn canonicalize_structured(
     mut value: Value,
     policy: &NormalizePolicy,
 ) -> Result<NormalizedArtifact, NormalizeError> {
+    // Parse and validate every ignore pointer first, then sort removals so
+    // array element deletions under the same parent execute in descending index
+    // order (preventing earlier removals from shifting later indices).
+    let mut parsed_pointers: Vec<(Vec<String>, &str)> =
+        Vec::with_capacity(policy.ignore_pointers.len());
     for ptr in &policy.ignore_pointers {
+        if ptr.is_empty() {
+            value = Value::Null;
+            continue;
+        }
+        let Some(rest) = ptr.strip_prefix('/') else {
+            return Err(NormalizeError::new(format!(
+                "invalid JSON Pointer {ptr:?}: must start with '/'"
+            )));
+        };
+        let tokens: Vec<String> = rest
+            .split('/')
+            .map(|tok| {
+                unescape_token(tok).map_err(|err| {
+                    NormalizeError::new(format!("invalid JSON Pointer {ptr:?}: {err}"))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        parsed_pointers.push((tokens, ptr.as_str()));
+    }
+    parsed_pointers.sort_by(|(a, _), (b, _)| {
+        let len_cmp = b.len().cmp(&a.len());
+        if len_cmp != std::cmp::Ordering::Equal {
+            return len_cmp;
+        }
+        let parent_cmp = a[..a.len() - 1].cmp(&b[..b.len() - 1]);
+        if parent_cmp != std::cmp::Ordering::Equal {
+            return parent_cmp;
+        }
+        match (
+            a[a.len() - 1].parse::<usize>(),
+            b[b.len() - 1].parse::<usize>(),
+        ) {
+            (Ok(ia), Ok(ib)) => ib.cmp(&ia),
+            _ => b[b.len() - 1].cmp(&a[a.len() - 1]),
+        }
+    });
+    parsed_pointers.dedup_by(|(a, _), (b, _)| a == b);
+    for (_, ptr) in parsed_pointers {
         remove_json_pointer(&mut value, ptr)?;
     }
     if policy.sort_keys {

@@ -27,7 +27,8 @@ use crate::io::citation_reader::{
 };
 use crate::io::file_probe::{
     CitationVerifyResult, FileCompareReport, FileProbeError, FileVerifyReport, compare_file_dirs,
-    execute_file_probe_plan, load_file_contract, load_file_probe_plan, verify_files_dir,
+    execute_file_probe_plan, load_file_contract, load_file_probe_plan, resolve_confined_file,
+    verify_files_dir,
 };
 
 /// Result emitted by `nasca register-file`.
@@ -339,20 +340,30 @@ pub(super) fn run_port_brief_file(
         .map(|p| resolve_path(repo, p))
         .or_else(|| contract_path.parent().map(Path::to_path_buf));
 
-    let bundle = build_file_brief_bundle(&doc, |art| {
-        let golden = art.golden_path.as_deref()?;
-        let root = sample_root.as_deref()?;
-        let full = root.join(golden);
-        let raw = fs::read_to_string(full).ok()?;
-        let max = 600usize;
-        if raw.chars().count() <= max {
-            Some(raw)
-        } else {
-            let mut s: String = raw.chars().take(max).collect();
-            s.push_str("...");
-            Some(s)
+    let mut golden_samples = std::collections::BTreeMap::new();
+    if let Some(root) = sample_root.as_deref() {
+        for art in &doc.artifacts {
+            let Some(golden) = art.golden_path.as_deref() else {
+                continue;
+            };
+            let Some(full) = resolve_confined_file(root, golden).map_err(probe_cli_error)? else {
+                continue;
+            };
+            if let Ok(raw) = fs::read_to_string(full) {
+                let max = 600usize;
+                let sample = if raw.chars().count() <= max {
+                    raw
+                } else {
+                    let mut s: String = raw.chars().take(max).collect();
+                    s.push_str("...");
+                    s
+                };
+                golden_samples.insert(art.id.clone(), sample);
+            }
         }
-    });
+    }
+
+    let bundle = build_file_brief_bundle(&doc, |art| golden_samples.get(&art.id).cloned());
     let markdown = render_file_brief_markdown(&bundle);
 
     let mut written_files = Vec::new();

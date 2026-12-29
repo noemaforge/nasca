@@ -645,3 +645,275 @@ fn end_to_end_keel_verify_register_brief_changes_and_compare() {
     );
     assert_eq!(escape_res.status.code(), Some(2));
 }
+
+#[test]
+fn regression_audit_findings_1_through_6() {
+    use std::os::unix::fs::symlink;
+
+    let (repo_dir, _contract_path) = build_keel_fixture_repo();
+    let repo = repo_dir.path();
+    let outside_dir = tempfile::tempdir().expect("create outside tempdir");
+    let secret = write_file(outside_dir.path(), "secret.txt", "TOP_SECRET_VALUE\n");
+
+    // #1: Symlink escape in `port brief --profile file` must fail closed (exit 2) without leaking.
+    let leak_link = repo.join("testdata/leak.golden");
+    symlink(&secret, &leak_link).expect("create escaping symlink");
+    let leak_contract = write_file(
+        repo,
+        "leak-contract.json",
+        serde_json::to_string_pretty(&json!({
+            "version": "1.0",
+            "name": "leak",
+            "artifacts": [{
+                "id": "leak",
+                "path_pattern": "leak.golden",
+                "format": "wire_text",
+                "golden_path": "testdata/leak.golden"
+            }]
+        }))
+        .unwrap(),
+    );
+    let leak_brief = run_nasca(
+        repo,
+        &[
+            "--json",
+            "port",
+            "brief",
+            "--profile",
+            "file",
+            "--contract",
+            leak_contract.to_str().unwrap(),
+            "--source",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(leak_brief.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&leak_brief.stdout).contains("TOP_SECRET_VALUE"));
+    assert!(!String::from_utf8_lossy(&leak_brief.stderr).contains("TOP_SECRET_VALUE"));
+
+    // #2: Noisy child stdout must not corrupt `--json`, and hung child must time out cleanly.
+    let noisy_script = write_file(
+        repo,
+        "bin/emit-noisy.sh",
+        "#!/usr/bin/env bash\nset -euo pipefail\necho 'NOISY CHILD STDOUT'\nout=\"$1\"\nmkdir -p \"$out\"\nprintf '{\"clip_id\":\"clip-1\"}\\n' > \"$out/m.json\"\n",
+    );
+    let hang_script = write_file(repo, "bin/hang.sh", "#!/usr/bin/env bash\nsleep 10\n");
+    fs::set_permissions(&noisy_script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&hang_script, fs::Permissions::from_mode(0o755)).unwrap();
+    let m_contract = write_file(
+        repo,
+        "m-contract.json",
+        serde_json::to_string_pretty(&json!({
+            "version": "1.0",
+            "name": "m",
+            "artifacts": [{
+                "id": "m",
+                "path_pattern": "m.json",
+                "format": "json",
+                "required_fields": ["clip_id"]
+            }]
+        }))
+        .unwrap(),
+    );
+    let noisy_plan = write_file(
+        repo,
+        "noisy-plan.toml",
+        format!(
+            "name = \"noisy\"\n\n[[steps]]\nid = \"s1\"\noriginal_argv = [{:?}, \"{{out_dir}}\"]\nported_argv = [{:?}, \"{{out_dir}}\"]\n",
+            noisy_script.to_str().unwrap(),
+            noisy_script.to_str().unwrap()
+        ),
+    );
+    let noisy_res = run_nasca(
+        repo,
+        &[
+            "--json",
+            "port",
+            "compare-files",
+            "--contract",
+            m_contract.to_str().unwrap(),
+            "--plan",
+            noisy_plan.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(noisy_res.status.code(), Some(0));
+    let noisy_json: Value =
+        serde_json::from_slice(&noisy_res.stdout).expect("stdout must remain pure JSON");
+    assert_eq!(noisy_json["passed"], true);
+
+    let hang_plan = write_file(
+        repo,
+        "hang-plan.toml",
+        format!(
+            "name = \"hang\"\ntimeout_ms = 150\n\n[[steps]]\nid = \"s1\"\noriginal_argv = [{:?}, \"{{out_dir}}\"]\nported_argv = [{:?}, \"{{out_dir}}\"]\n",
+            hang_script.to_str().unwrap(),
+            noisy_script.to_str().unwrap()
+        ),
+    );
+    let hang_res = run_nasca(
+        repo,
+        &[
+            "--json",
+            "port",
+            "compare-files",
+            "--contract",
+            m_contract.to_str().unwrap(),
+            "--plan",
+            hang_plan.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(hang_res.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&hang_res.stderr).contains("timed out"));
+
+    // #3, #4, #5: Anti-spoofing bypasses must all fail `register-file` with exit 4.
+    write_file(
+        repo,
+        "src/spoof_tag.go",
+        "package spoof\nvar msg = `json:\"clip_id\"`\nfunc f() { clip_id := 1; _ = clip_id }\n",
+    );
+    write_file(
+        repo,
+        "src/spoof_notjson.go",
+        "package spoof\ntype S struct {\n\tX string `notjson:\"clip_id\"`\n}\n",
+    );
+    write_file(
+        repo,
+        "src/spoof_rust.rs",
+        "pub fn f() { clip_id::foo(); }\n",
+    );
+    write_file(repo, "README.md", "clip_id: just prose in markdown\n");
+    write_file(
+        repo,
+        "src/comment_only.go",
+        "package spoof\n// clip_id\nfunc noop() {}\n",
+    );
+    symlink(
+        repo.join("src/comment_only.go"),
+        repo.join("testdata/fake.txt"),
+    )
+    .expect("create internal symlink");
+
+    for (label, file, line, snippet) in [
+        (
+            "go-var-backtick",
+            "src/spoof_tag.go",
+            2,
+            "var msg = `json:\"clip_id\"`",
+        ),
+        (
+            "go-short-decl",
+            "src/spoof_tag.go",
+            3,
+            "func f() { clip_id := 1; _ = clip_id }",
+        ),
+        (
+            "go-notjson",
+            "src/spoof_notjson.go",
+            3,
+            "\tX string `notjson:\"clip_id\"`",
+        ),
+        (
+            "rust-path",
+            "src/spoof_rust.rs",
+            1,
+            "pub fn f() { clip_id::foo(); }",
+        ),
+        (
+            "markdown-prose",
+            "README.md",
+            1,
+            "clip_id: just prose in markdown",
+        ),
+        (
+            "fixture-symlink-to-go",
+            "testdata/fake.txt",
+            2,
+            "// clip_id",
+        ),
+    ] {
+        let p = write_file(
+            repo,
+            &format!("spoof-{label}.json"),
+            serde_json::to_string_pretty(&json!({
+                "version": "1.0",
+                "name": label,
+                "artifacts": [{
+                    "id": "m",
+                    "path_pattern": "m.json",
+                    "format": "json",
+                    "required_fields": ["clip_id"],
+                    "citations": [{
+                        "file": file,
+                        "start_line": line,
+                        "end_line": line,
+                        "snippet": snippet
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        let res = run_nasca(
+            repo,
+            &[
+                "--repo",
+                repo.to_str().unwrap(),
+                "--json",
+                "register-file",
+                "--contract",
+                p.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            res.status.code(),
+            Some(4),
+            "spoof case {label} unexpectedly passed: {}",
+            String::from_utf8_lossy(&res.stdout)
+        );
+    }
+
+    // #6: compare-files enforces required_fields (exit 3) and keeps passed/failed_artifacts consistent under --allow-missing.
+    let empty_a = repo.join("empty_a");
+    let empty_b = repo.join("empty_b");
+    write_file(&empty_a, "m.json", "{}");
+    write_file(&empty_b, "m.json", "{}");
+    let req_cmp = run_nasca(
+        repo,
+        &[
+            "--json",
+            "port",
+            "compare-files",
+            "--contract",
+            m_contract.to_str().unwrap(),
+            "--original",
+            empty_a.to_str().unwrap(),
+            "--ported",
+            empty_b.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(req_cmp.status.code(), Some(3));
+
+    let present_a = repo.join("present_a");
+    let missing_b = repo.join("missing_b");
+    write_file(&present_a, "m.json", r#"{"clip_id":"clip-1"}"#);
+    fs::create_dir_all(&missing_b).unwrap();
+    let allow_missing = run_nasca(
+        repo,
+        &[
+            "--json",
+            "port",
+            "compare-files",
+            "--contract",
+            m_contract.to_str().unwrap(),
+            "--original",
+            present_a.to_str().unwrap(),
+            "--ported",
+            missing_b.to_str().unwrap(),
+            "--allow-missing",
+        ],
+    );
+    assert_eq!(allow_missing.status.code(), Some(0));
+    let allow_json: Value = serde_json::from_slice(&allow_missing.stdout).unwrap();
+    assert_eq!(allow_json["passed"], true);
+    assert_eq!(allow_json["failed_artifacts"], 0);
+    assert_eq!(allow_json["artifacts"][0]["passed"], true);
+}

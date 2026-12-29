@@ -153,7 +153,11 @@ fn is_json_integer(n: &serde_json::Number) -> bool {
 fn json_values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(na), Value::Number(nb)) => {
-            if let (Some(fa), Some(fb)) = (na.as_f64(), nb.as_f64()) {
+            if let (Some(ia), Some(ib)) = (na.as_i64(), nb.as_i64()) {
+                ia == ib
+            } else if let (Some(ua), Some(ub)) = (na.as_u64(), nb.as_u64()) {
+                ua == ub
+            } else if let (Some(fa), Some(fb)) = (na.as_f64(), nb.as_f64()) {
                 fa == fb
             } else {
                 na == nb

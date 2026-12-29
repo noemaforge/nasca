@@ -410,7 +410,7 @@ fn verify_single_artifact(
     })
 }
 
-fn has_required_field(value: &Value, field: &str) -> bool {
+pub(super) fn has_required_field(value: &Value, field: &str) -> bool {
     if let Some(rest) = field.strip_prefix('/') {
         let mut current = value;
         for token in rest.split('/') {

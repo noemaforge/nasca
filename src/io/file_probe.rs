@@ -72,7 +72,7 @@ impl std::error::Error for FileProbeError {}
 /// `..` traversal, and symlinks resolving outside `root`.
 ///
 /// Returns `Ok(None)` when the path does not exist inside `root`.
-pub(crate) fn resolve_confined_file(
+pub fn resolve_confined_file(
     root: &Path,
     relative: &str,
 ) -> Result<Option<PathBuf>, FileProbeError> {

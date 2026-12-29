@@ -440,3 +440,30 @@ fn fingerprint_invariance_port_gate_precedence_and_briefs() {
     assert!(md.contains("## `manifest`"));
     assert!(md.contains("sample from testdata/manifest.json"));
 }
+
+#[test]
+fn multi_index_array_ignore_pointers_and_large_integer_const() {
+    let policy = NormalizePolicy {
+        ignore_pointers: vec!["/items/0".to_owned(), "/items/1".to_owned()],
+        ..NormalizePolicy::default()
+    };
+    let a = normalize_artifact(
+        FileFormatKind::Json,
+        br#"{"items":["x","y","keep"]}"#,
+        &policy,
+    )
+    .unwrap();
+    let b = normalize_artifact(
+        FileFormatKind::Json,
+        br#"{"items":["1","2","keep"]}"#,
+        &policy,
+    )
+    .unwrap();
+    assert_eq!(a.sha256(), b.sha256());
+    assert_eq!(a.as_json().unwrap(), &json!({"items": ["keep"]}));
+
+    // > 2^53 integer equality must not collide via f64 rounding.
+    let schema = json!({ "const": 9007199254740992u64 });
+    assert!(validate_json_schema(&schema, &json!(9007199254740992u64)).is_empty());
+    assert!(!validate_json_schema(&schema, &json!(9007199254740993u64)).is_empty());
+}
