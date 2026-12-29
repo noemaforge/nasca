@@ -46,6 +46,7 @@
 
 mod anchors;
 mod bindings;
+mod cli_anchors;
 mod comments;
 mod framework_routes;
 mod go_routes;
@@ -73,6 +74,9 @@ pub use anchors::{
     identifier_occurs_in_code, implicit_ok_marker_applies, parameter_anchor_matches_in,
     security_anchor_matches, security_anchor_matches_in, status_code_anchor_matches,
     status_code_anchor_matches_in,
+};
+pub use cli_anchors::{
+    CliAnchorError, CliCitationCheck, verify_cli_citation, verify_cli_citation_with_reader,
 };
 pub(crate) use comments::constraint_source;
 pub use comments::{
