@@ -220,6 +220,11 @@ pub(super) fn calls(syntax: Syntax) -> &'static [Record] {
                     record(". Params (", PATH),
                     record(". GetHeader (", HEADER),
                     record(". Header . Get (", HEADER),
+                    record("r . Cookie (", COOKIE),
+                    record("req . Cookie (", COOKIE),
+                    record("request . Cookie (", COOKIE),
+                    record(". Request . Cookie (", COOKIE),
+                    record(". Request ( ) . Cookie (", COOKIE),
                 ]
             }
         }

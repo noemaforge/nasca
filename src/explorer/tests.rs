@@ -111,6 +111,7 @@ fn route_draft() -> DraftFragment {
         summary: None,
         description: Some("Things <script>alert(1)</script>".to_owned()),
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,

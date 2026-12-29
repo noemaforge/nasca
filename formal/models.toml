@@ -73,8 +73,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/Fingerprint.lean"
-read_against = "bc0623ecdd74"
-read_digest = "v1:sha256:d8db257c1444504966e88b765eb0899bea64c316dca1d611ca25bc43bcc45db9"
+read_against = "5620d4bc9c8c"
+read_digest = "v1:sha256:a825505db831d5824131be89b7b3403e883d79fb7a5fafb28a75dc8979eff6af"
 rust = [
   "src/core/fingerprint.rs",
   "src/core/fingerprint/diff.rs",
@@ -86,8 +86,8 @@ rust = [
 
 [[model]]
 lean = "formal/NascaProofs/PortGate.lean"
-read_against = "bc0623ecdd74"
-read_digest = "v1:sha256:7061993b4ce44e28bca4b53dffdfc0d9e12e46da9546db1063941617c3973a34"
+read_against = "5620d4bc9c8c"
+read_digest = "v1:sha256:88a2da2789a8bb19dfa5d531d1f4579e0d050de3ead5f8917c565a1070728dba"
 rust = [
   "src/core/port_gate.rs",
   "src/core/fingerprint.rs",

@@ -973,6 +973,7 @@ fn route_draft(
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters,
         request_body,
         responses,

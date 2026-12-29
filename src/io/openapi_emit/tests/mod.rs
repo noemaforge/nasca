@@ -177,7 +177,10 @@ fn typed_route() -> RouteFragment {
                 487,
                 "if let Err(resp) = require_write_gate(&state, &headers, addr) {",
             ),
+            location: None,
+            cookie_name: None,
         }),
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: Some(RequestBodyDraft {
             items: None,
@@ -260,6 +263,7 @@ fn inline_route() -> RouteFragment {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: vec![ParameterDraft {
             constraints: crate::core::fragment::Constraints::default(),
             name: "id".to_owned(),
@@ -305,6 +309,7 @@ fn sse_route() -> RouteFragment {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: vec![ParameterDraft {
             constraints: crate::core::fragment::Constraints::default(),
             name: "id".to_owned(),

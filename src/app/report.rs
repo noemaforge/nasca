@@ -260,7 +260,7 @@ impl App {
         let security_schemes: Vec<SecurityScheme> = effective
             .routes
             .iter()
-            .filter_map(|route| route.security.as_ref())
+            .flat_map(|route| route.all_security())
             .map(SecurityScheme::from_draft)
             .collect();
         let input = EmitInput::new(&effective.schemas, &effective.routes, &effective.evidence)

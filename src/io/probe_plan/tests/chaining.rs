@@ -55,6 +55,8 @@ fn headers_that_the_plan_sends_get_no_negative_step() {
         name: "key".to_owned(),
         header_name: Some("X-API-Key".to_owned()),
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let plan = generate_probe_plan_with_negatives(
         &[secured],

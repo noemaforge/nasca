@@ -196,6 +196,7 @@ pub(super) fn route_fragment_at(
                 description: None,
             },
         )]),
+        security_alternatives: Vec::new(),
     }
 }
 

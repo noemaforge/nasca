@@ -10,6 +10,8 @@ fn complete_route_draft_classifies_capabilities_known() {
         name: "operatorPasscode".to_owned(),
         header_name: None,
         citation: citation(3),
+        location: None,
+        cookie_name: None,
     });
     fragment.parameters = vec![ParameterDraft {
         constraints: crate::core::fragment::Constraints::default(),

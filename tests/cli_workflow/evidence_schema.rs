@@ -178,6 +178,8 @@ fn post_route() -> RouteFragment {
             name: "operatorPasscode".to_owned(),
             header_name: None,
             citation: citation("sim/src/server.rs", 485, 487),
+            location: None,
+            cookie_name: None,
         }),
         parameters: Vec::new(),
         request_body: Some(RequestBodyDraft {
@@ -190,6 +192,7 @@ fn post_route() -> RouteFragment {
             description: None,
         }),
         responses,
+        security_alternatives: Vec::new(),
     }
 }
 
@@ -239,6 +242,7 @@ fn get_route() -> RouteFragment {
         }],
         request_body: None,
         responses,
+        security_alternatives: Vec::new(),
     }
 }
 

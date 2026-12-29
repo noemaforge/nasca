@@ -114,7 +114,7 @@ impl ExtractedBindings {
             });
         }
         for (name, method) in &self.getter_calls {
-            if self.getters.contains(method.as_str()) {
+            if method != name && self.getters.contains(method.as_str()) {
                 out.push(ConstBinding {
                     name: name.clone(),
                     rhs: ConstRhs::Alias(method.clone()),

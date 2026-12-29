@@ -71,6 +71,7 @@ fn special_characters_are_quoted_and_pointers_escaped() {
         summary: Some("Summary: with \"quotes\"".to_owned()),
         description: Some("Line one\nLine two".to_owned()),
         security: None,
+        security_alternatives: Vec::new(),
         parameters: vec![
             ParameterDraft {
                 constraints: crate::core::fragment::Constraints::default(),
@@ -201,6 +202,7 @@ fn methods_are_emitted_in_contract_order() {
             summary: None,
             description: None,
             security: None,
+            security_alternatives: Vec::new(),
             parameters: Vec::new(),
             request_body: None,
             responses: responses.clone(),
@@ -320,6 +322,7 @@ fn del_and_c1_control_characters_are_escaped_in_yaml_strings() {
         summary: Some("sum\u{7f}\u{80}\u{9f}mary".to_owned()),
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,
@@ -386,6 +389,7 @@ fn static_fallback_route_emits_top_level_x_static_fallback() {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,
@@ -453,7 +457,10 @@ fn static_fallback_route_emits_summary_and_security_under_x_static_fallback() {
             name: "operatorPasscode".to_owned(),
             header_name: None,
             citation: citation("sim/src/server.rs", 3, 3, "require_auth"),
+            location: None,
+            cookie_name: None,
         }),
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses,
@@ -516,7 +523,10 @@ fn api_key_header_name_overrides_scheme_name_with_documented_fallback() {
             name: name.to_owned(),
             header_name: header_name.map(str::to_owned),
             citation: citation("sim/src/server.rs", 3, 3, "require_api_key"),
+            location: None,
+            cookie_name: None,
         }),
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: responses.clone(),
@@ -654,6 +664,8 @@ fn conflicting_api_key_header_names_are_rejected_regardless_of_order() {
             name: "shared".to_owned(),
             header_name: Some(header_name.to_owned()),
             citation: citation("sim/src/server.rs", 3, 3, "require_api_key"),
+            location: None,
+            cookie_name: None,
         });
         for response in route.responses.values_mut() {
             response.schema_ref = None;

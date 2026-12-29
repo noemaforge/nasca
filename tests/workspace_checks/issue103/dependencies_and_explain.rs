@@ -244,6 +244,7 @@ fn route_operation_dependency_on_handler_helper() {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

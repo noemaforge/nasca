@@ -283,6 +283,43 @@ impl ParameterDraft {
     }
 }
 
+/// Where an `api_key` security credential is transmitted (`in` in OpenAPI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyLocation {
+    /// Transmitted in an HTTP header (default when omitted).
+    #[default]
+    Header,
+    /// Transmitted in an HTTP cookie.
+    Cookie,
+    /// Transmitted in a URL query parameter.
+    Query,
+}
+
+impl ApiKeyLocation {
+    /// Stable OpenAPI spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+            Self::Query => "query",
+        }
+    }
+
+    /// Parse an OpenAPI `apiKey` location (`in`) spelling.
+    pub fn parse(value: &str) -> Result<Self, FragmentError> {
+        match value {
+            "header" => Ok(Self::Header),
+            "cookie" => Ok(Self::Cookie),
+            "query" => Ok(Self::Query),
+            other => Err(FragmentError::InvalidApiKeyLocation {
+                value: other.to_owned(),
+            }),
+        }
+    }
+}
+
 /// Security requirement with its own citation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityDraft {
@@ -290,11 +327,21 @@ pub struct SecurityDraft {
     pub scheme: String,
     /// Security scheme name (e.g. `operatorPasscode`).
     pub name: String,
+    /// Optional `api_key` credential location (`in` in OpenAPI: `header`,
+    /// `cookie`, or `query`). Defaults to `header` (or `cookie` when
+    /// `cookie_name` is set and `location` is omitted).
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<ApiKeyLocation>,
     /// Optional `apiKey` header name override (for example `X-API-Key` when
     /// the scheme component is named `operatorPasscode`). When absent, the
     /// emitter falls back to [`Self::name`] as the header name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_name: Option<String>,
+    /// Optional `apiKey` cookie name override (for example `identity_session`
+    /// when `in: cookie`). When absent, the emitter falls back to
+    /// [`Self::name`] as the cookie name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<String>,
     /// Citation for the auth guard/middleware declaration.
     pub citation: Citation,
 }
@@ -327,6 +374,26 @@ impl SecurityDraft {
             })
     }
 
+    /// Effective `api_key` location (`in`).
+    #[must_use]
+    pub const fn effective_location(&self) -> ApiKeyLocation {
+        match self.location {
+            Some(location) => location,
+            None if self.cookie_name.is_some() => ApiKeyLocation::Cookie,
+            None => ApiKeyLocation::Header,
+        }
+    }
+
+    /// Effective parameter/header/cookie name emitted for an `api_key` scheme.
+    #[must_use]
+    pub fn effective_key_name(&self) -> &str {
+        match self.effective_location() {
+            ApiKeyLocation::Cookie => self.cookie_name.as_deref().unwrap_or(&self.name),
+            ApiKeyLocation::Header => self.header_name.as_deref().unwrap_or(&self.name),
+            ApiKeyLocation::Query => &self.name,
+        }
+    }
+
     /// Validate this security requirement at `pointer`.
     pub fn validate_at(&self, pointer: &str) -> Result<(), FragmentError> {
         require_nonempty(&format!("{pointer}.scheme"), &self.scheme)?;
@@ -334,6 +401,56 @@ impl SecurityDraft {
         require_nonempty(&format!("{pointer}.name"), &self.name)?;
         if let Some(header_name) = &self.header_name {
             require_nonempty(&format!("{pointer}.header_name"), header_name)?;
+        }
+        if let Some(cookie_name) = &self.cookie_name {
+            require_nonempty(&format!("{pointer}.cookie_name"), cookie_name)?;
+        }
+        if self.scheme != "api_key" {
+            if self.location.is_some() {
+                return Err(FragmentError::InvalidSecurityField {
+                    pointer: pointer.to_owned(),
+                    reason: "`in` (location) is only valid for api_key schemes".to_owned(),
+                });
+            }
+            if self.cookie_name.is_some() {
+                return Err(FragmentError::InvalidSecurityField {
+                    pointer: pointer.to_owned(),
+                    reason: "`cookie_name` is only valid for api_key schemes".to_owned(),
+                });
+            }
+        } else {
+            match (
+                self.location,
+                self.header_name.is_some(),
+                self.cookie_name.is_some(),
+            ) {
+                (Some(ApiKeyLocation::Cookie), true, _) => {
+                    return Err(FragmentError::InvalidSecurityField {
+                        pointer: pointer.to_owned(),
+                        reason: "cannot combine `in: cookie` with `header_name`".to_owned(),
+                    });
+                }
+                (Some(ApiKeyLocation::Header), _, true) => {
+                    return Err(FragmentError::InvalidSecurityField {
+                        pointer: pointer.to_owned(),
+                        reason: "cannot combine `in: header` with `cookie_name`".to_owned(),
+                    });
+                }
+                (Some(ApiKeyLocation::Query), true, _) | (Some(ApiKeyLocation::Query), _, true) => {
+                    return Err(FragmentError::InvalidSecurityField {
+                        pointer: pointer.to_owned(),
+                        reason: "cannot combine `in: query` with `header_name` or `cookie_name`"
+                            .to_owned(),
+                    });
+                }
+                (None, true, true) => {
+                    return Err(FragmentError::InvalidSecurityField {
+                        pointer: pointer.to_owned(),
+                        reason: "cannot combine `header_name` and `cookie_name`".to_owned(),
+                    });
+                }
+                _ => {}
+            }
         }
         self.citation.validate_at(&format!("{pointer}.citation"))
     }

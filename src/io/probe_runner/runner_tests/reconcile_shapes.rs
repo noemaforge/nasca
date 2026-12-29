@@ -322,6 +322,8 @@ fn reconcile_unauthenticated_security_checks() {
         name: "operatorPasscode".to_owned(),
         header_name: None,
         citation: t53_citation("sim/src/server.rs", "require_write_gate(&state, &headers)"),
+        location: None,
+        cookie_name: None,
     };
     let route = t53_route(Some(security), Transport::Http);
 
@@ -391,6 +393,8 @@ fn reconcile_fallback_route_uses_x_static_fallback_pointers() {
         name: "operatorPasscode".to_owned(),
         header_name: None,
         citation: t53_citation("sim/src/server.rs", "require_write_gate(&state, &headers)"),
+        location: None,
+        cookie_name: None,
     };
     let mut route = t53_route(Some(security), Transport::StaticFallback);
     route.task_id = "route:GET /*".to_owned();

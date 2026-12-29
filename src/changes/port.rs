@@ -636,19 +636,25 @@ fn scoped_fingerprint(
     operations: &BTreeSet<(String, String)>,
     schemas: &BTreeSet<String>,
 ) -> FingerprintDocument {
+    let kept_operations: Vec<_> = document
+        .operations
+        .iter()
+        .filter(|operation| {
+            manifest_contains(
+                operations,
+                &(operation.method.clone(), operation.path.clone()),
+            )
+        })
+        .cloned()
+        .collect();
+    let used_schemes: BTreeSet<String> = kept_operations
+        .iter()
+        .flat_map(|operation| operation.security.iter())
+        .flat_map(|requirement| requirement.keys().cloned())
+        .collect();
     FingerprintDocument {
         fingerprint: document.fingerprint,
-        operations: document
-            .operations
-            .iter()
-            .filter(|operation| {
-                manifest_contains(
-                    operations,
-                    &(operation.method.clone(), operation.path.clone()),
-                )
-            })
-            .cloned()
-            .collect(),
+        operations: kept_operations,
         schemas: document
             .schemas
             .iter()
@@ -660,6 +666,12 @@ fn scoped_fingerprint(
             .iter()
             .filter(|(path, _)| operations.iter().any(|(_, op_path)| op_path == *path))
             .map(|(path, reference)| (path.clone(), reference.clone()))
+            .collect(),
+        security_schemes: document
+            .security_schemes
+            .iter()
+            .filter(|(name, _)| used_schemes.contains(name.as_str()))
+            .map(|(name, scheme)| (name.clone(), scheme.clone()))
             .collect(),
     }
 }

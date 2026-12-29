@@ -197,6 +197,10 @@ impl<'a> AnchorRules<'a> {
                 let guard = security_anchor_matches_in(text, language);
                 header_anchor_matches_in(text, header, HeaderUse::Read, guard, language)
             }
+            (ElementKind::Security, AnchorTarget::ApiKeyCookie(cookie)) => {
+                let guard = security_anchor_matches_in(text, language);
+                cookie_anchor_matches_in(text, cookie, guard, language)
+            }
             (ElementKind::Description, AnchorTarget::Description { parent_verified }) => {
                 description_allowed(*parent_verified)
             }
@@ -259,6 +263,9 @@ pub enum AnchorTarget {
     /// [`Self::Security`] for an API key sent in this header, also anchored by
     /// a call that reads the header ([`crate::core::param_key::key_anchors`]).
     ApiKey(String),
+    /// [`Self::Security`] for an API key sent in this cookie, also anchored by
+    /// a call that reads the cookie ([`crate::core::param_source::cookie_anchors`]).
+    ApiKeyCookie(String),
     /// Description annotation, permitted only under a verified parent.
     Description {
         /// Whether the parent element passed verification.
@@ -307,6 +314,12 @@ impl AnchorTarget {
     #[must_use]
     pub fn api_key(header: impl Into<String>) -> Self {
         Self::ApiKey(header.into())
+    }
+
+    /// Construct an [`AnchorTarget::ApiKeyCookie`].
+    #[must_use]
+    pub fn api_key_cookie(cookie: impl Into<String>) -> Self {
+        Self::ApiKeyCookie(cookie.into())
     }
 
     /// Construct an [`AnchorTarget::Description`] gated on parent verification.

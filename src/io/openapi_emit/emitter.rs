@@ -383,22 +383,25 @@ pub(super) fn security_scheme_yaml(scheme: &SecurityScheme) -> Result<Yaml, Emit
             ("type".to_owned(), Yaml::Str("http".to_owned())),
             ("scheme".to_owned(), Yaml::Str(scheme.scheme.clone())),
         ],
-        "api_key" => vec![
-            ("type".to_owned(), Yaml::Str("apiKey".to_owned())),
-            ("in".to_owned(), Yaml::Str("header".to_owned())),
-            (
-                "name".to_owned(),
-                // The OpenAPI `name` is the header carrying the key: the
-                // draft's explicit `header_name` when present, otherwise the
-                // scheme component name (documented fallback).
-                Yaml::Str(
-                    scheme
-                        .header_name
-                        .clone()
-                        .unwrap_or_else(|| scheme.name.clone()),
-                ),
-            ),
-        ],
+        "api_key" => {
+            let location = scheme.effective_location();
+            let key_name = match location {
+                ApiKeyLocation::Cookie => scheme
+                    .cookie_name
+                    .clone()
+                    .unwrap_or_else(|| scheme.name.clone()),
+                ApiKeyLocation::Header => scheme
+                    .header_name
+                    .clone()
+                    .unwrap_or_else(|| scheme.name.clone()),
+                ApiKeyLocation::Query => scheme.name.clone(),
+            };
+            vec![
+                ("type".to_owned(), Yaml::Str("apiKey".to_owned())),
+                ("in".to_owned(), Yaml::Str(location.as_str().to_owned())),
+                ("name".to_owned(), Yaml::Str(key_name)),
+            ]
+        }
         "oauth2" => vec![
             ("type".to_owned(), Yaml::Str("oauth2".to_owned())),
             ("flows".to_owned(), Yaml::Map(Vec::new())),

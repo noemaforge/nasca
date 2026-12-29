@@ -57,6 +57,7 @@ fn route(request: Option<RequestBodyDraft>, responses: &[(&str, ResponseDraft)])
             .iter()
             .map(|(status, response)| ((*status).to_owned(), response.clone()))
             .collect(),
+        security_alternatives: Vec::new(),
     }
 }
 

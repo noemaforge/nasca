@@ -38,8 +38,8 @@ pub use self::route::{
     inline_field_source_kind, is_valid_route_path,
 };
 pub use self::schema::{
-    HeaderDraft, ParameterDraft, ParameterLocation, PropertyDraft, RequestBodyDraft, ResponseDraft,
-    SchemaFragment, SecurityDraft,
+    ApiKeyLocation, HeaderDraft, ParameterDraft, ParameterLocation, PropertyDraft,
+    RequestBodyDraft, ResponseDraft, SchemaFragment, SecurityDraft,
 };
 pub use self::types::{Bound, Citation, Cited, Constraint, Constraints, EnumValue, SchemaType};
 pub use crate::core::citation::SourceKind;

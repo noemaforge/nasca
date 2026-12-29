@@ -562,13 +562,52 @@ impl Writer<'_> {
             .collect()
     }
 
+    /// Render an operation's `security` line, supporting both single
+    /// `/security` evidence entries and per-alternative `/security/<i>`
+    /// entries for OR requirements (issue #232). Never claims evidence when
+    /// any alternative is uncovered.
+    fn cited_security(&self, indent: &str, text: &str, base: &str, security: &Value) -> Text {
+        let sec_base = append_token(base, "security");
+        if self.elements.contains_key(&sec_base) {
+            return self.cited(indent, text, &sec_base);
+        }
+        if let Some(items) = security.as_array()
+            && items.len() > 1
+        {
+            let entries: Option<Vec<&SourceMapEntry>> = (0..items.len())
+                .map(|i| self.elements.get(&append_token(&sec_base, &i.to_string())))
+                .collect();
+            if let Some(entries) = entries {
+                let format_entry = |entry: &SourceMapEntry| match entry_location(entry) {
+                    None => entry.grade.clone(),
+                    Some(location) => format!("{} {location}", entry.grade),
+                };
+                let first = format_entry(entries[0]);
+                let evidence = if entries.iter().all(|entry| format_entry(entry) == first) {
+                    first
+                } else {
+                    entries
+                        .iter()
+                        .map(|entry| format_entry(entry))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                return Text {
+                    text: format!("{indent}- {} [{}]\n", printable(text), printable(&evidence)),
+                    pointer: Some(append_token(&sec_base, "0")),
+                };
+            }
+        }
+        self.cited(indent, text, &sec_base)
+    }
+
     fn details(&self, base: &str, body: &Value, path_parameters: Option<&Value>) -> Vec<Text> {
         let mut lines = Vec::new();
         // Security comes first, because a shortened view that hides it misleads
         // most.
         if let Some(security) = body.get("security").filter(|value| !value.is_null()) {
             let line = format!("security: {}", self.security_text(security));
-            lines.push(self.cited("  ", &line, &append_token(base, "security")));
+            lines.push(self.cited_security("  ", &line, base, security));
         } else if let Some(security) = self
             .document
             .get("security")

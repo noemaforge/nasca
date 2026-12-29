@@ -8,7 +8,7 @@ use super::diff::canonical_value;
 use super::types::{
     AdditionalProperties, FINGERPRINT_VERSION, FingerprintDocument, HTTP_METHODS,
     MAX_FINGERPRINT_DEPTH, OperationFingerprint, ParameterFingerprint, RequestBodyFingerprint,
-    ResponseFingerprint, SchemaShape,
+    ResponseFingerprint, SchemaShape, SecuritySchemeFingerprint,
 };
 
 /// Build the structural fingerprint of an assembled OpenAPI 3.1 contract.
@@ -51,11 +51,40 @@ pub fn fingerprint(contract: &Value) -> FingerprintDocument {
         })
         .unwrap_or_default();
 
+    let security_schemes = contract
+        .get("components")
+        .and_then(|components| components.get("securitySchemes"))
+        .and_then(Value::as_object)
+        .map(|schemes| {
+            schemes
+                .iter()
+                .map(|(name, scheme)| {
+                    let scheme = resolve_local_ref(contract, scheme, 0);
+                    (name.clone(), extract_security_scheme(scheme))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     FingerprintDocument {
         fingerprint: FINGERPRINT_VERSION,
         operations,
         schemas,
         path_item_refs,
+        security_schemes,
+    }
+}
+
+pub(super) fn extract_security_scheme(scheme: &Value) -> SecuritySchemeFingerprint {
+    let string_field = |key: &str| scheme.get(key).and_then(Value::as_str).map(str::to_owned);
+    SecuritySchemeFingerprint {
+        scheme_type: string_field("type"),
+        scheme: string_field("scheme"),
+        location: string_field("in"),
+        name: string_field("name"),
+        bearer_format: string_field("bearerFormat"),
+        open_id_connect_url: string_field("openIdConnectUrl"),
+        flows: scheme.get("flows").cloned(),
     }
 }
 

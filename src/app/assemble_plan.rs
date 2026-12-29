@@ -218,6 +218,7 @@ pub(super) fn apply_verification_mutations_tx(
 #[derive(Debug, Clone, Default)]
 pub(super) struct RouteParameterRemap {
     pub(super) old_to_new: BTreeMap<usize, usize>,
+    pub(super) security_old_to_new: BTreeMap<usize, usize>,
 }
 
 impl RouteParameterRemap {
@@ -233,11 +234,31 @@ impl RouteParameterRemap {
                 next += 1;
             }
         }
-        Self { old_to_new }
+        let mut security_old_to_new = BTreeMap::new();
+        let all_sec = route.all_security();
+        if all_sec.len() > 1 {
+            let sec_base = append_token(&base, "security");
+            let mut next_sec = 0usize;
+            for old_index in 0..all_sec.len() {
+                let pointer = append_token(&sec_base, &old_index.to_string());
+                if kept.contains(&pointer) {
+                    security_old_to_new.insert(old_index, next_sec);
+                    next_sec += 1;
+                }
+            }
+        }
+        Self {
+            old_to_new,
+            security_old_to_new,
+        }
     }
 
     pub(super) fn new_index(&self, old_index: usize) -> Option<usize> {
         self.old_to_new.get(&old_index).copied()
+    }
+
+    pub(super) fn security_new_index(&self, old_index: usize) -> Option<usize> {
+        self.security_old_to_new.get(&old_index).copied()
     }
 
     fn old_index(&self, new_index: usize) -> Option<usize> {
@@ -246,52 +267,87 @@ impl RouteParameterRemap {
             .find_map(|(old_index, candidate)| (*candidate == new_index).then_some(*old_index))
     }
 
-    pub(super) fn remap_pointer(&self, base: &str, pointer: &str) -> String {
-        let prefix = format!("{}/", append_token(base, "parameters"));
-        let Some(rest) = pointer.strip_prefix(&prefix) else {
-            return pointer.to_owned();
-        };
-        let (old_token, suffix) = match rest.split_once('/') {
-            Some((old, suffix)) => (old, Some(suffix)),
-            None => (rest, None),
-        };
-        let Ok(old_index) = old_token.parse::<usize>() else {
-            return pointer.to_owned();
-        };
-        let Some(new_index) = self.new_index(old_index) else {
-            return pointer.to_owned();
-        };
-        let mut remapped = append_token(&append_token(base, "parameters"), &new_index.to_string());
-        if let Some(suffix) = suffix {
-            remapped.push('/');
-            remapped.push_str(suffix);
-        }
-        remapped
+    fn security_old_index(&self, new_index: usize) -> Option<usize> {
+        self.security_old_to_new
+            .iter()
+            .find_map(|(old_index, candidate)| (*candidate == new_index).then_some(*old_index))
     }
 
-    /// Map a compacted parameter pointer back to the stored draft's original
-    /// parameter index before writing evidence updates back to the row.
-    pub(super) fn unmap_pointer(&self, base: &str, pointer: &str) -> String {
-        let prefix = format!("{}/", append_token(base, "parameters"));
-        let Some(rest) = pointer.strip_prefix(&prefix) else {
-            return pointer.to_owned();
-        };
-        let (new_token, suffix) = match rest.split_once('/') {
-            Some((new, suffix)) => (new, Some(suffix)),
-            None => (rest, None),
-        };
-        let Ok(new_index) = new_token.parse::<usize>() else {
-            return pointer.to_owned();
-        };
-        let Some(old_index) = self.old_index(new_index) else {
-            return pointer.to_owned();
-        };
-        let mut unmapped = append_token(&append_token(base, "parameters"), &old_index.to_string());
-        if let Some(suffix) = suffix {
-            unmapped.push('/');
-            unmapped.push_str(suffix);
+    pub(super) fn remap_pointer(&self, base: &str, pointer: &str) -> String {
+        let param_prefix = format!("{}/", append_token(base, "parameters"));
+        if let Some(rest) = pointer.strip_prefix(&param_prefix) {
+            let (old_token, suffix) = match rest.split_once('/') {
+                Some((old, suffix)) => (old, Some(suffix)),
+                None => (rest, None),
+            };
+            let Ok(old_index) = old_token.parse::<usize>() else {
+                return pointer.to_owned();
+            };
+            let Some(new_index) = self.new_index(old_index) else {
+                return pointer.to_owned();
+            };
+            let mut remapped =
+                append_token(&append_token(base, "parameters"), &new_index.to_string());
+            if let Some(suffix) = suffix {
+                remapped.push('/');
+                remapped.push_str(suffix);
+            }
+            return remapped;
         }
-        unmapped
+        if !self.security_old_to_new.is_empty() {
+            let sec_base = append_token(base, "security");
+            let sec_prefix = format!("{sec_base}/");
+            if let Some(old_token) = pointer.strip_prefix(&sec_prefix)
+                && let Ok(old_index) = old_token.parse::<usize>()
+                && let Some(new_index) = self.security_new_index(old_index)
+            {
+                return if self.security_old_to_new.len() == 1 {
+                    sec_base
+                } else {
+                    append_token(&sec_base, &new_index.to_string())
+                };
+            }
+        }
+        pointer.to_owned()
+    }
+
+    /// Map a compacted parameter/security pointer back to the stored draft's
+    /// original index before writing evidence updates back to the row.
+    pub(super) fn unmap_pointer(&self, base: &str, pointer: &str) -> String {
+        let param_prefix = format!("{}/", append_token(base, "parameters"));
+        if let Some(rest) = pointer.strip_prefix(&param_prefix) {
+            let (new_token, suffix) = match rest.split_once('/') {
+                Some((new, suffix)) => (new, Some(suffix)),
+                None => (rest, None),
+            };
+            let Ok(new_index) = new_token.parse::<usize>() else {
+                return pointer.to_owned();
+            };
+            let Some(old_index) = self.old_index(new_index) else {
+                return pointer.to_owned();
+            };
+            let mut unmapped =
+                append_token(&append_token(base, "parameters"), &old_index.to_string());
+            if let Some(suffix) = suffix {
+                unmapped.push('/');
+                unmapped.push_str(suffix);
+            }
+            return unmapped;
+        }
+        if !self.security_old_to_new.is_empty() {
+            let sec_base = append_token(base, "security");
+            if self.security_old_to_new.len() == 1 && pointer == sec_base {
+                if let Some(old_index) = self.security_old_index(0) {
+                    return append_token(&sec_base, &old_index.to_string());
+                }
+            } else if let Some(new_token) = pointer.strip_prefix(&format!("{sec_base}/"))
+                && let Ok(new_index) = new_token.parse::<usize>()
+                && let Some(old_index) = self.security_old_index(new_index)
+            {
+                return append_token(&sec_base, &old_index.to_string());
+            }
+        }
+        pointer.to_owned()
     }
 
     pub(super) fn remap_kept_records(&self, base: &str, kept: &mut [KeptElementRecord]) {

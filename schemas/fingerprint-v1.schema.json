@@ -35,10 +35,43 @@
         "type": "string",
         "minLength": 1
       }
+    },
+    "security_schemes": {
+      "type": "object",
+      "description": "Component security scheme shapes keyed by scheme name, sorted by name.",
+      "additionalProperties": {
+        "$ref": "#/$defs/securityScheme"
+      }
     }
   },
   "additionalProperties": false,
   "$defs": {
+    "securityScheme": {
+      "type": "object",
+      "description": "Structural shape of one components.securitySchemes entry (prose ignored).",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "scheme": {
+          "type": "string"
+        },
+        "in": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "bearerFormat": {
+          "type": "string"
+        },
+        "openIdConnectUrl": {
+          "type": "string"
+        },
+        "flows": {}
+      },
+      "additionalProperties": false
+    },
     "operation": {
       "type": "object",
       "required": [

@@ -15,6 +15,8 @@ fn all_commented_plan_still_validates_invalid_auth_header() {
         name: "gateKey".to_owned(),
         header_name: Some("Bad Header".to_owned()),
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let err = generate_probe_plan(&[post], &BTreeMap::new()).expect_err("invalid header");
     assert!(
@@ -35,6 +37,8 @@ fn all_commented_plan_still_validates_invalid_auth_header() {
         name: "gateKey".to_owned(),
         header_name: Some("X-Gate-Key".to_owned()),
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let generated = generate_probe_plan(&[valid], &BTreeMap::new()).expect("valid skeleton");
     assert_eq!(generated.ready_steps, 0);
@@ -60,6 +64,8 @@ fn auth_block_maps_bearer_api_key_and_none() {
         name: "operatorPasscode".to_owned(),
         header_name: None,
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let generated = generate_probe_plan(&[bearer], &schemas).expect("bearer");
     assert!(generated.auth_configured);
@@ -75,6 +81,8 @@ fn auth_block_maps_bearer_api_key_and_none() {
         name: "operatorPasscode".to_owned(),
         header_name: Some("X-API-Key".to_owned()),
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let generated = generate_probe_plan(&[api_key], &schemas).expect("api key");
     assert!(
@@ -89,6 +97,8 @@ fn auth_block_maps_bearer_api_key_and_none() {
         name: "X-Scheme-Key".to_owned(),
         header_name: None,
         citation: citation(),
+        location: None,
+        cookie_name: None,
     });
     let generated = generate_probe_plan(&[named], &schemas).expect("named api key");
     assert!(generated.toml.contains("header = \"X-Scheme-Key\""));

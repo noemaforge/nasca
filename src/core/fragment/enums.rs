@@ -91,6 +91,23 @@ pub enum FragmentError {
         /// The rejected spelling.
         value: String,
     },
+    /// An `api_key` location (`in`) spelling is not recognised.
+    InvalidApiKeyLocation {
+        /// The rejected spelling.
+        value: String,
+    },
+    /// A security requirement combined incompatible or forbidden fields.
+    InvalidSecurityField {
+        /// Location of the offending security requirement.
+        pointer: String,
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// A route listed the same security scheme name more than once.
+    DuplicateSecurityScheme {
+        /// Duplicated scheme name.
+        name: String,
+    },
     /// An HTTP method spelling is not recognised.
     InvalidMethod {
         /// The rejected spelling.
@@ -164,6 +181,15 @@ impl fmt::Display for FragmentError {
             }
             Self::InvalidSecurityScheme { value } => {
                 write!(f, "invalid security scheme {value:?}")
+            }
+            Self::InvalidApiKeyLocation { value } => {
+                write!(f, "invalid api_key location {value:?}")
+            }
+            Self::InvalidSecurityField { pointer, reason } => {
+                write!(f, "invalid security field at {pointer}: {reason}")
+            }
+            Self::DuplicateSecurityScheme { name } => {
+                write!(f, "duplicate security scheme {name:?}")
             }
             Self::InvalidMethod { value } => write!(f, "invalid HTTP method {value:?}"),
             Self::InvalidPath { path } => write!(f, "invalid route path {path:?}"),

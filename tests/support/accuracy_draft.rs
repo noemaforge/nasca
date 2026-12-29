@@ -214,6 +214,8 @@ impl ScriptedDrafter {
                     name: "bearerAuth".to_owned(),
                     header_name: None,
                     citation,
+                    location: None,
+                    cookie_name: None,
                 }
             })
         } else if is_python {
@@ -226,6 +228,8 @@ impl ScriptedDrafter {
                     name: "bearerAuth".to_owned(),
                     header_name: None,
                     citation: route_span.clone(),
+                    location: None,
+                    cookie_name: None,
                 })
         } else {
             None
@@ -242,6 +246,7 @@ impl ScriptedDrafter {
             summary: None,
             description: None,
             security,
+            security_alternatives: Vec::new(),
             parameters,
             request_body,
             responses,

@@ -5,7 +5,7 @@ use super::dependencies::{
 use super::error::AppError;
 use super::payload_types::{PayloadError, TaskSourceSpans};
 use super::probe_evidence::parse_exact_status_code;
-use super::reverify::security_target;
+use super::reverify::security_target_for_pointer;
 use super::task_builders::TaskPayload;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -325,13 +325,14 @@ pub(super) fn build_proposed_elements(
                         )));
                     }
                     ElementKind::Security => {
+                        let target = security_target_for_pointer(route, &pointer);
                         proposed.push(ProposedElement::Gated(ElementRequest::new(
                             task_id.clone(),
                             ElementKind::Security,
                             pointer,
                             SourceKind::LlmDraft,
                             citation,
-                            security_target(route),
+                            target,
                         )));
                     }
                     ElementKind::Description => {

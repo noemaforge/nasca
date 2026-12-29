@@ -595,7 +595,10 @@ fn submit_python_ha_route_uses_python_language_and_anchor_rules() {
                 "homeassistant/components/api/views.py",
                 "requires_auth = True",
             ),
+            location: None,
+            cookie_name: None,
         }),
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

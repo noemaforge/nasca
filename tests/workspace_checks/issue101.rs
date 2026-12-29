@@ -636,6 +636,7 @@ fn path_parameter_enforcement_regression() {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: BTreeMap::from([(

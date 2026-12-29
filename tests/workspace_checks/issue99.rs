@@ -541,6 +541,7 @@ class RawView(HomeAssistantView):
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: std::collections::BTreeMap::from([(
@@ -783,6 +784,7 @@ async fn get_file() -> Json<String> {
         summary: None,
         description: None,
         security: None,
+        security_alternatives: Vec::new(),
         parameters: Vec::new(),
         request_body: None,
         responses: std::collections::BTreeMap::from([(
