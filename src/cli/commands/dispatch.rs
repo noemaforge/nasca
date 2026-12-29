@@ -1,7 +1,13 @@
-use super::args::{Cli, Command, DiscoverProfileArg, ExportFormat, PortCommand};
+use super::args::{
+    Cli, Command, DiscoverProfileArg, ExportFormat, PortBriefProfileArg, PortCommand,
+};
 use super::args_tools::PolicyCommand;
 use super::cli_discovery::{
     print_discover_cli_human, print_register_command_human, run_discover_cli, run_register_command,
+};
+use super::cli_port::{
+    print_compare_cli_human, print_port_brief_cli_human, run_changes_cli_port, run_compare_cli,
+    run_port_brief_cli,
 };
 use super::error::{CliError, resolve_repo};
 use super::handlers::{
@@ -98,7 +104,26 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Changes(args) => {
             let repo = resolve_repo(global_repo.as_deref(), None);
-            let profile: crate::changes::ChangeProfile = args.profile.into();
+            let Some(profile) = args.profile.to_http_profile() else {
+                let report = run_changes_cli_port(&repo, &args)?;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    write_stdout(&report.render_human())?;
+                }
+                return Ok(report.exit_code);
+            };
+            if args.from_contract.is_some()
+                || args.to_contract.is_some()
+                || args.from_evidence.is_some()
+                || args.to_evidence.is_some()
+            {
+                return Err(CliError::with_exit_code(
+                    "usage_error",
+                    "--from-contract, --to-contract, --from-evidence, and --to-evidence require --profile cli-port",
+                    2,
+                ));
+            }
             if profile == crate::changes::ChangeProfile::Standard
                 && (args.allow_added
                     || args.allow_missing
@@ -739,34 +764,72 @@ pub fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         write_stdout(&comparison.render())?;
                     }
                 }
-                PortCommand::Brief(args) => {
-                    let out = if args.out.is_absolute() {
-                        args.out
-                    } else {
-                        repo.join(args.out)
-                    };
-                    let options = crate::brief::BriefOptions {
-                        out,
-                        operations: args.operations,
-                        probe_steps: args.probe_steps,
-                        sign_key: args.sign_key,
-                    };
-                    let result = crate::brief::run(&repo, &options).map_err(|err| match err {
-                        crate::brief::BriefError::App(err) => CliError::from(err),
-                        other => CliError::new(other.code(), other.to_string()),
-                    })?;
+                PortCommand::CompareCli(args) => {
+                    let output = run_compare_cli(&repo, &args)?;
+                    let exit_code = i32::from(!output.report.all_passed);
                     if json {
-                        print_json(&result)?;
+                        print_json(&output)?;
                     } else {
-                        write_stdout(&format!(
-                            "wrote {} files for {} operation(s) to {}\nshared schemas: {}\n",
-                            result.files,
-                            result.manifest.operations.len(),
-                            result.out_dir.display(),
-                            result.shared_schemas
-                        ))?;
+                        print_compare_cli_human(&output)?;
                     }
+                    return Ok(exit_code);
                 }
+                PortCommand::Brief(args) => match args.profile {
+                    PortBriefProfileArg::Http => {
+                        if args.contract.is_some()
+                            || args.source.is_some()
+                            || !args.commands.is_empty()
+                        {
+                            return Err(CliError::with_exit_code(
+                                "usage_error",
+                                "--contract, --source, and --commands require --profile cli",
+                                2,
+                            ));
+                        }
+                        let out_arg = args.out.ok_or_else(|| {
+                            CliError::with_exit_code(
+                                "usage_error",
+                                "the following required argument was not provided: --out <DIR>",
+                                2,
+                            )
+                        })?;
+                        let out = if out_arg.is_absolute() {
+                            out_arg
+                        } else {
+                            repo.join(out_arg)
+                        };
+                        let options = crate::brief::BriefOptions {
+                            out,
+                            operations: args.operations,
+                            probe_steps: args.probe_steps,
+                            sign_key: args.sign_key,
+                        };
+                        let result =
+                            crate::brief::run(&repo, &options).map_err(|err| match err {
+                                crate::brief::BriefError::App(err) => CliError::from(err),
+                                other => CliError::new(other.code(), other.to_string()),
+                            })?;
+                        if json {
+                            print_json(&result)?;
+                        } else {
+                            write_stdout(&format!(
+                                "wrote {} files for {} operation(s) to {}\nshared schemas: {}\n",
+                                result.files,
+                                result.manifest.operations.len(),
+                                result.out_dir.display(),
+                                result.shared_schemas
+                            ))?;
+                        }
+                    }
+                    PortBriefProfileArg::Cli => {
+                        let result = run_port_brief_cli(&repo, &args)?;
+                        if json {
+                            print_json(&result)?;
+                        } else {
+                            print_port_brief_cli_human(&result)?;
+                        }
+                    }
+                },
             }
         }
         Command::Probe(args) => {

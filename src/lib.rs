@@ -21,6 +21,8 @@ pub mod changes;
 pub mod citations;
 pub mod cli;
 pub mod cli_adapters;
+pub mod cli_brief;
+pub mod cli_probe;
 pub mod completeness;
 pub mod context;
 pub mod core;
