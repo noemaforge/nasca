@@ -675,6 +675,7 @@ Numeric literals, adapter status symbols, and implicit-OK markers only match
   other `.ok()` is not, because it reads a `Result`, and neither is an `http.With`
   when the cited lines also call `with_status`. A status that is changed by an
   assignment (`w.status = 202`) or outside the cited lines is not seen.
+  For `@derive(http.Api)` services, a typed handler signature (outside `http.Response`, `http.With<...>`, `http.ResponseHead`, and `()`) or `@http.<verb>(path: "...")` annotation without a non-200 `status:` also anchors `200`; see [Blood adapter](./adapters.mdx#blood-adapter).
 
 Adapter symbol spellings are listed in [Adapters](./adapters.mdx). A
 `default` or `NXX` response status key has no stable code anchor and is

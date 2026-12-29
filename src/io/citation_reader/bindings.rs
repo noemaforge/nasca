@@ -1,3 +1,9 @@
+use super::anchors::{
+    BloodHttpStatusArg, blood_extract_fn_sigs, blood_find_matching,
+    blood_is_explicit_response_type, blood_parse_http_attr_at, blood_read_dotted_path,
+    blood_read_ident, blood_response_has_status, blood_skip_ws,
+    mask_blood_strings_preserve_offsets,
+};
 use super::*;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -7,6 +13,7 @@ use std::sync::Arc;
 use crate::core::citation::{CitationFacts, DropReason, VerifyResult, verify_element};
 use crate::core::evidence::{ElementKind, Evidence};
 use crate::core::fragment::{ParameterLocation, description_allowed};
+use crate::core::lexical::Family;
 use crate::core::param_source::{self, HeaderUse, Syntax};
 
 impl CitationReader {
@@ -293,7 +300,297 @@ impl CitationReader {
         {
             return sse_reconnect_anchor_matches_with(text, language, &extra);
         }
+        if let (ElementKind::StatusCode | ElementKind::ResponseField, AnchorTarget::StatusCode(200)) =
+            (kind, target)
+            && language == AnchorLanguage::Other(Family::Blood)
+        {
+            if rules.matches_in(kind, target, text, language) {
+                return self.blood_attr_not_followed_by_explicit_response(citation, text);
+            }
+            return self.blood_api_implicit_ok_matches(citation, text);
+        }
         rules.matches_in(kind, target, text, language)
+    }
+
+    /// When a Blood `200` anchor matched via `blood_http_attr_anchors_200`,
+    /// verify that at least one qualifying `@http.<verb>(...)` inside the
+    /// cited span is not paired in the full file with an explicit response
+    /// wrapper (`http.Response`, `http.With<...>`, `http.ResponseHead`, `()`)
+    /// or an implicit-unit `fn` with no `-> RetType` (including multiline
+    /// signatures that start inside the span).
+    pub(super) fn blood_attr_not_followed_by_explicit_response(
+        &self,
+        citation: &Citation,
+        span_text: &str,
+    ) -> bool {
+        // Explicit numeric `200` or `http.Response.ok()` etc. always pass.
+        let blood = AnchorLanguage::Other(Family::Blood);
+        if contains_number_literal(span_text, 200, blood)
+            || blood_response_has_status(span_text, 200)
+        {
+            return true;
+        }
+        let Ok(cached) = self.load_source(&citation.file) else {
+            return true;
+        };
+        let full_text = cached.full_anchor_text();
+        let full_masked = mask_blood_strings_preserve_offsets(&full_text);
+        let span_start = blood_line_start_offset(&full_masked, citation.start_line as usize);
+        let span_end = blood_line_end_offset(&full_masked, citation.end_line as usize);
+        let fns = blood_extract_fn_sigs(&full_masked);
+        let mut offset = span_start;
+        while offset < span_end {
+            let Some(rel) = full_masked[offset..span_end].find('@') else {
+                break;
+            };
+            let at = offset + rel;
+            if let Some((attr_end, status)) = blood_parse_http_attr_at(&full_masked, at) {
+                if status != BloodHttpStatusArg::Non200 {
+                    let next_fn = fns.iter().find(|sig| sig.kw_offset >= attr_end);
+                    let blocked = match next_fn {
+                        Some(sig) => {
+                            let between = &full_masked[attr_end..sig.kw_offset];
+                            !between.contains('}')
+                                && sig
+                                    .return_type
+                                    .as_deref()
+                                    .is_none_or(blood_is_explicit_response_type)
+                        }
+                        None => false,
+                    };
+                    if !blocked {
+                        return true;
+                    }
+                }
+                offset = attr_end;
+                continue;
+            }
+            offset = at + 1;
+        }
+        false
+    }
+
+    /// Anti-spoofing context check for Blood `@derive(http.Api)` typed handler
+    /// implicit `200` anchors (issue #236).
+    ///
+    /// Accepts a cited `fn <name>(...) -> <RetType>` (where `<RetType>`, with
+    /// inline `fails`/`needs` trimmed, is non-empty and not `http.Response`,
+    /// `Response`, `http.With<...>`, `With<...>`, `http.ResponseHead`,
+    /// `ResponseHead`, or `()`) ONLY when:
+    /// 1. directly annotated with `@http.<verb>(...)` in the cited span with
+    ///    no non-200 `status:` argument, OR
+    /// 2. a direct member of a `@derive(http.Api)` `service <S> { ... }` block
+    ///    whose `@http.<verb>(...)` has no non-200 `status:` argument, OR
+    /// 3. a direct member of a `layer <L>(...): <S> { ... }` block where `<S>`
+    ///    is a `@derive(http.Api)` `service` (in the cited file or a
+    ///    repo-confined non-test sibling/referenced `.blood` file) declaring
+    ///    `fn <name>` without a non-200 `status:` argument.
+    pub(super) fn blood_api_implicit_ok_matches(
+        &self,
+        citation: &Citation,
+        span_text: &str,
+    ) -> bool {
+        let span_masked = mask_blood_strings_preserve_offsets(span_text);
+        let span_fns = blood_extract_fn_sigs(&span_masked);
+        if span_fns.is_empty() {
+            return false;
+        }
+        let Ok(cached) = self.load_source(&citation.file) else {
+            return false;
+        };
+        let full_text = cached.full_anchor_text();
+        let full_masked = mask_blood_strings_preserve_offsets(&full_text);
+        let api_services = parse_blood_api_services(&full_masked);
+        let layers = parse_blood_layer_blocks(&full_masked);
+
+        for sig in &span_fns {
+            let Some(ret) = sig.return_type.as_deref() else {
+                continue;
+            };
+            if blood_is_explicit_response_type(ret) {
+                continue;
+            }
+            // 1. Direct `@http.<verb>(...)` annotation in the cited span.
+            if blood_span_has_http_attr_before_fn(&span_masked, sig.kw_offset) {
+                return true;
+            }
+            let fn_line_in_span = span_masked[..sig.kw_offset]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count();
+            let fn_file_line = citation.start_line as usize + fn_line_in_span;
+            let Some(file_fn_offset) =
+                blood_find_fn_offset_on_line(&full_masked, fn_file_line, &sig.name)
+            else {
+                continue;
+            };
+
+            // 2. Direct member of a `@derive(http.Api)` `service` block.
+            if let Some(svc) = api_services.iter().find(|s| {
+                file_fn_offset > s.body_open
+                    && file_fn_offset < s.body_close
+                    && blood_brace_depth(&full_masked[s.body_open + 1..file_fn_offset]) == 0
+            }) && svc
+                .methods
+                .get(&sig.name)
+                .is_some_and(|st| *st != BloodHttpStatusArg::Non200)
+            {
+                return true;
+            }
+
+            // 3. Direct member of a `layer <L>(...): <S>` block backed by a
+            //    `@derive(http.Api)` `service <S>`.
+            if let Some(layer) = layers.iter().find(|l| {
+                file_fn_offset > l.body_open
+                    && file_fn_offset < l.body_close
+                    && blood_brace_depth(&full_masked[l.body_open + 1..file_fn_offset]) == 0
+            }) && self.blood_layer_method_is_implicit_200(
+                &citation.file,
+                &full_masked,
+                &api_services,
+                &layer.service_path,
+                &sig.name,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve a `layer`'s `: <service_path>` against `@derive(http.Api)`
+    /// services in the cited file, same-directory non-test `.blood` siblings,
+    /// and repo-confined referenced package directories.
+    pub(super) fn blood_layer_method_is_implicit_200(
+        &self,
+        cited_file: &str,
+        cited_masked: &str,
+        cited_services: &[BloodApiService],
+        service_path: &str,
+        method_name: &str,
+    ) -> bool {
+        let (qualifier, simple_name) = match service_path.rsplit_once('.') {
+            Some((q, s)) => (Some(q), s),
+            None => (None, service_path),
+        };
+        let collect_matches =
+            |out: &mut Vec<bool>, services: &[BloodApiService], ns: Option<&str>| {
+                for svc in services {
+                    if svc.name == simple_name
+                        && qualifier.is_none_or(|q| {
+                            ns == Some(q) || ns.is_some_and(|n| n.ends_with(&format!(".{q}")))
+                        })
+                    {
+                        let ok = svc
+                            .methods
+                            .get(method_name)
+                            .is_some_and(|st| *st != BloodHttpStatusArg::Non200);
+                        out.push(ok);
+                    }
+                }
+            };
+
+        let cited_ns = blood_declared_namespace(cited_masked);
+        let mut matches: Vec<bool> = Vec::new();
+        collect_matches(&mut matches, cited_services, cited_ns);
+
+        // Gather sibling and referenced Blood files (repo-confined, bounded,
+        // excluding `tests/` and `testdata/` directories).
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        visited.insert(cited_file.replace('\\', "/"));
+        let mut files_read = 1usize;
+        let mut bytes_read = cited_masked.len();
+        let mut candidate_files: Vec<String> = Vec::new();
+        let mut blood_refs: BTreeSet<String> = blood_referenced_prefixes(cited_masked);
+        if let Some(q) = qualifier {
+            blood_refs.insert(q.to_owned());
+        }
+
+        let cited_dir = Path::new(cited_file)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        if !blood_is_test_dir(cited_dir) {
+            for rel in list_same_ext_siblings(&self.repo_root, cited_dir, "blood") {
+                if visited.insert(rel.clone()) {
+                    candidate_files.push(rel);
+                }
+            }
+        }
+
+        let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+        let mut visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+        visited_dirs.insert(cited_dir.to_path_buf());
+        let mut dir = cited_dir.to_path_buf();
+        for _ in 0..MAX_HEADER_BINDING_PARENT_LEVELS {
+            let Some(parent) = dir.parent() else {
+                break;
+            };
+            if parent == dir {
+                break;
+            }
+            dir = parent.to_path_buf();
+            if !blood_is_test_dir(&dir) && visited_dirs.insert(dir.clone()) {
+                candidate_dirs.push(dir.clone());
+            }
+        }
+        for ns in &blood_refs {
+            let segs: Vec<&str> = ns.split('.').collect();
+            let tails: Vec<String> = if segs.len() >= 2 {
+                vec![segs[1..].join("/"), segs.join("/")]
+            } else {
+                vec![ns.clone()]
+            };
+            for tail in tails {
+                for root in ["pkg", "src", ""] {
+                    let cand = if root.is_empty() {
+                        PathBuf::from(&tail)
+                    } else {
+                        PathBuf::from(root).join(&tail)
+                    };
+                    if !blood_is_test_dir(&cand) && visited_dirs.insert(cand.clone()) {
+                        candidate_dirs.push(cand);
+                    }
+                }
+            }
+        }
+
+        for cand_dir in candidate_dirs {
+            if files_read + candidate_files.len() >= MAX_HEADER_BINDING_FILES {
+                break;
+            }
+            for rel in list_same_ext_siblings(&self.repo_root, &cand_dir, "blood") {
+                if visited.insert(rel.clone()) {
+                    candidate_files.push(rel);
+                }
+            }
+        }
+
+        for rel in candidate_files {
+            if files_read >= MAX_HEADER_BINDING_FILES {
+                break;
+            }
+            let Ok(cached) = self.load_source(&rel) else {
+                continue;
+            };
+            let size = cached.content.len();
+            if bytes_read.saturating_add(size) > MAX_HEADER_BINDING_BYTES {
+                continue;
+            }
+            files_read += 1;
+            bytes_read += size;
+            let text = cached.full_anchor_text();
+            let masked = mask_blood_strings_preserve_offsets(&text);
+            let services = parse_blood_api_services(&masked);
+            if services.is_empty() {
+                continue;
+            }
+            let ns = blood_declared_namespace(&masked);
+            collect_matches(&mut matches, &services, ns);
+            if matches.len() > 1 {
+                // Ambiguous same-named `@derive(http.Api)` services fail closed.
+                return false;
+            }
+        }
+        matches.len() == 1 && matches[0]
     }
 
     /// Resolve (and cache) repo-confined constant/default header bindings for
@@ -596,4 +893,368 @@ impl CitationReader {
         }
         result
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct BloodApiService {
+    pub(super) name: String,
+    pub(super) body_open: usize,
+    pub(super) body_close: usize,
+    pub(super) methods: std::collections::BTreeMap<String, BloodHttpStatusArg>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct BloodLayerBlock {
+    pub(super) service_path: String,
+    pub(super) body_open: usize,
+    pub(super) body_close: usize,
+}
+
+pub(super) fn blood_brace_depth(masked_slice: &str) -> isize {
+    let mut depth = 0isize;
+    for byte in masked_slice.bytes() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    depth
+}
+
+pub(super) fn blood_is_test_dir(dir: &Path) -> bool {
+    dir.components().any(|comp| {
+        comp.as_os_str()
+            .to_str()
+            .is_some_and(|seg| matches!(seg, "tests" | "testdata"))
+    })
+}
+
+pub(super) fn blood_line_start_offset(text: &str, line_1_based: usize) -> usize {
+    if line_1_based <= 1 {
+        return 0;
+    }
+    let mut line = 1usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            line += 1;
+            if line == line_1_based {
+                return idx + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+pub(super) fn blood_line_end_offset(text: &str, line_1_based: usize) -> usize {
+    if line_1_based == 0 {
+        return 0;
+    }
+    let mut line = 1usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            if line == line_1_based {
+                return idx + 1;
+            }
+            line += 1;
+        }
+    }
+    text.len()
+}
+
+pub(super) fn blood_find_fn_offset_on_line(
+    masked: &str,
+    line_1_based: usize,
+    fn_name: &str,
+) -> Option<usize> {
+    if line_1_based == 0 {
+        return None;
+    }
+    let mut start = 0usize;
+    if line_1_based > 1 {
+        let mut line = 1usize;
+        for (idx, byte) in masked.bytes().enumerate() {
+            if byte == b'\n' {
+                line += 1;
+                if line == line_1_based {
+                    start = idx + 1;
+                    break;
+                }
+            }
+        }
+        if line != line_1_based {
+            return None;
+        }
+    }
+    let end = masked[start..]
+        .find('\n')
+        .map_or(masked.len(), |rel| start + rel);
+    let line_slice = &masked[start..end];
+    for sig in blood_extract_fn_sigs(line_slice) {
+        if sig.name == fn_name {
+            return Some(start + sig.kw_offset);
+        }
+    }
+    None
+}
+
+pub(super) fn blood_span_has_http_attr_before_fn(span_masked: &str, fn_kw_offset: usize) -> bool {
+    let prefix = &span_masked[..fn_kw_offset];
+    let mut offset = 0usize;
+    let mut found = None;
+    while let Some(rel) = prefix[offset..].find('@') {
+        let at = offset + rel;
+        if let Some((attr_end, status)) = blood_parse_http_attr_at(prefix, at) {
+            let between = &prefix[attr_end..];
+            if !between.contains('}') {
+                found = Some(status);
+            }
+            offset = attr_end;
+            continue;
+        }
+        offset = at + 1;
+    }
+    found.is_some_and(|st| st != BloodHttpStatusArg::Non200)
+}
+
+pub(super) fn blood_skip_attr_at(masked: &str, at: usize) -> Option<usize> {
+    if masked.as_bytes().get(at) != Some(&b'@') {
+        return None;
+    }
+    let (_, after_path) = blood_read_dotted_path(masked, at + 1)?;
+    let after_ws = blood_skip_ws(masked, after_path);
+    if masked.as_bytes().get(after_ws) == Some(&b'(') {
+        let close = blood_find_matching(masked, after_ws, b'(', b')')?;
+        Some(close + 1)
+    } else {
+        Some(after_path)
+    }
+}
+
+pub(super) fn blood_skip_visibility(masked: &str, mut pos: usize) -> usize {
+    loop {
+        pos = blood_skip_ws(masked, pos);
+        if let Some((word, end)) = blood_read_ident(masked, pos)
+            && matches!(word, "pub" | "priv" | "mut")
+        {
+            pos = end;
+            continue;
+        }
+        return pos;
+    }
+}
+
+pub(super) fn parse_blood_api_services(masked: &str) -> Vec<BloodApiService> {
+    let bytes = masked.as_bytes();
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = masked[offset..].find("@derive") {
+        let start = offset + rel;
+        let after_kw = start + "@derive".len();
+        if bytes
+            .get(after_kw)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            offset = after_kw;
+            continue;
+        }
+        let open = blood_skip_ws(masked, after_kw);
+        if bytes.get(open) != Some(&b'(') {
+            offset = after_kw;
+            continue;
+        }
+        let Some(close) = blood_find_matching(masked, open, b'(', b')') else {
+            offset = open + 1;
+            continue;
+        };
+        let is_http_api = masked[open + 1..close]
+            .split(',')
+            .any(|item| item.trim() == "http.Api");
+        if !is_http_api {
+            offset = close + 1;
+            continue;
+        }
+        let mut pos = close + 1;
+        loop {
+            pos = blood_skip_ws(masked, pos);
+            if bytes.get(pos) == Some(&b'@')
+                && let Some(next) = blood_skip_attr_at(masked, pos)
+            {
+                pos = next;
+                continue;
+            }
+            break;
+        }
+        pos = blood_skip_visibility(masked, pos);
+        let Some((kw, after_kw)) = blood_read_ident(masked, pos) else {
+            offset = close + 1;
+            continue;
+        };
+        if kw != "service" {
+            offset = after_kw;
+            continue;
+        }
+        let name_start = blood_skip_ws(masked, after_kw);
+        let Some((name, after_name)) = blood_read_ident(masked, name_start) else {
+            offset = after_kw;
+            continue;
+        };
+        let body_open = blood_skip_ws(masked, after_name);
+        if bytes.get(body_open) != Some(&b'{') {
+            offset = after_name;
+            continue;
+        }
+        let Some(body_close) = blood_find_matching(masked, body_open, b'{', b'}') else {
+            offset = body_open + 1;
+            continue;
+        };
+
+        let mut methods = std::collections::BTreeMap::new();
+        let mut scan = body_open + 1;
+        let mut pending: Option<BloodHttpStatusArg> = None;
+        while scan < body_close {
+            scan = blood_skip_ws(masked, scan);
+            if scan >= body_close {
+                break;
+            }
+            if bytes[scan] == b'@' {
+                if let Some((attr_end, status)) = blood_parse_http_attr_at(masked, scan) {
+                    pending = Some(status);
+                    scan = attr_end;
+                    continue;
+                }
+                if let Some(attr_end) = blood_skip_attr_at(masked, scan) {
+                    scan = attr_end;
+                    continue;
+                }
+                scan += 1;
+                continue;
+            }
+            if let Some((word, after_word)) = blood_read_ident(masked, scan) {
+                if matches!(word, "pub" | "priv") {
+                    scan = after_word;
+                    continue;
+                }
+                if word == "fn" {
+                    let m_start = blood_skip_ws(masked, after_word);
+                    if let Some((method_name, after_m)) = blood_read_ident(masked, m_start)
+                        && let Some(status) = pending.take()
+                    {
+                        methods.insert(method_name.to_owned(), status);
+                        scan = after_m;
+                        continue;
+                    }
+                    pending = None;
+                }
+                scan = after_word;
+                continue;
+            }
+            scan += 1;
+        }
+
+        out.push(BloodApiService {
+            name: name.to_owned(),
+            body_open,
+            body_close,
+            methods,
+        });
+        offset = body_close + 1;
+    }
+    out
+}
+
+pub(super) fn parse_blood_layer_blocks(masked: &str) -> Vec<BloodLayerBlock> {
+    let bytes = masked.as_bytes();
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = masked[offset..].find("layer") {
+        let start = offset + rel;
+        let after_kw = start + "layer".len();
+        let left_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let right_ok = after_kw >= bytes.len()
+            || !(bytes[after_kw].is_ascii_alphanumeric() || bytes[after_kw] == b'_');
+        if !left_ok || !right_ok {
+            offset = start + 1;
+            continue;
+        }
+        let line_start = masked[..start].rfind('\n').map_or(0, |p| p + 1);
+        let prefix = masked[line_start..start].trim();
+        if !(prefix.is_empty() || matches!(prefix, "pub" | "priv")) {
+            offset = start + 1;
+            continue;
+        }
+        let name_start = blood_skip_ws(masked, after_kw);
+        let Some((_layer_name, mut pos)) = blood_read_dotted_path(masked, name_start) else {
+            offset = after_kw;
+            continue;
+        };
+        pos = blood_skip_ws(masked, pos);
+        if bytes.get(pos) == Some(&b'(') {
+            let Some(close) = blood_find_matching(masked, pos, b'(', b')') else {
+                offset = pos + 1;
+                continue;
+            };
+            pos = blood_skip_ws(masked, close + 1);
+        }
+        if bytes.get(pos) != Some(&b':') {
+            offset = pos;
+            continue;
+        }
+        pos = blood_skip_ws(masked, pos + 1);
+        let Some((service_path, after_svc)) = blood_read_dotted_path(masked, pos) else {
+            offset = pos;
+            continue;
+        };
+        pos = blood_skip_ws(masked, after_svc);
+        if bytes.get(pos) == Some(&b'<')
+            && let Some(close) = blood_find_matching(masked, pos, b'<', b'>')
+        {
+            pos = blood_skip_ws(masked, close + 1);
+        }
+        // Skip optional `needs { ... }`, `fails { ... }`, `where ...` clauses.
+        let mut body_open = None;
+        while pos < bytes.len() {
+            pos = blood_skip_ws(masked, pos);
+            if pos >= bytes.len() {
+                break;
+            }
+            if bytes[pos] == b'{' {
+                body_open = Some(pos);
+                break;
+            }
+            if let Some((word, end)) = blood_read_ident(masked, pos) {
+                if matches!(word, "needs" | "fails" | "where") {
+                    pos = blood_skip_ws(masked, end);
+                    if bytes.get(pos) == Some(&b'{')
+                        && let Some(close) = blood_find_matching(masked, pos, b'{', b'}')
+                    {
+                        pos = close + 1;
+                        continue;
+                    }
+                }
+                pos = end;
+                continue;
+            }
+            if bytes[pos] == b';' {
+                break;
+            }
+            pos += 1;
+        }
+        let Some(open) = body_open else {
+            offset = after_svc;
+            continue;
+        };
+        let Some(close) = blood_find_matching(masked, open, b'{', b'}') else {
+            offset = open + 1;
+            continue;
+        };
+        out.push(BloodLayerBlock {
+            service_path,
+            body_open: open,
+            body_close: close,
+        });
+        offset = after_svc;
+    }
+    out
 }

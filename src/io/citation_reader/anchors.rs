@@ -577,7 +577,10 @@ pub fn status_code_anchor_matches_in(
             return true;
         }
     }
-    if language == AnchorLanguage::Other(Family::Blood) && blood_response_has_status(text, code) {
+    if language == AnchorLanguage::Other(Family::Blood)
+        && (blood_response_has_status(text, code)
+            || (code == 200 && blood_http_attr_anchors_200(text)))
+    {
         return true;
     }
     if language == AnchorLanguage::Go && go_stdlib_status_anchor(text, code) {
@@ -659,6 +662,387 @@ pub(super) fn opens_blood_call(text: &str) -> bool {
             '{' | '}' | ';' | '"' => return false,
             _ => {}
         }
+    }
+    false
+}
+
+/// Mask Blood string interiors with ASCII spaces while preserving newlines
+/// and byte offsets. Input should already have comments stripped.
+pub(super) fn mask_blood_strings_preserve_offsets(text: &str) -> String {
+    let spans = find_string_spans(text, AnchorLanguage::Other(Family::Blood));
+    let mut bytes = text.as_bytes().to_vec();
+    for span in spans {
+        let start = span.content_start.min(bytes.len());
+        let end = span.content_end.min(bytes.len());
+        for byte in &mut bytes[start..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(bytes).expect("masking Blood string interiors preserves UTF-8")
+}
+
+/// Find the matching closing delimiter for `open` at `open_pos` in masked
+/// Blood text.
+pub(super) fn blood_find_matching(
+    text: &str,
+    open_pos: usize,
+    open: u8,
+    close: u8,
+) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.get(open_pos) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, &byte) in bytes.iter().enumerate().skip(open_pos) {
+        if byte == open {
+            depth += 1;
+        } else if byte == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+/// Read a Blood identifier starting at `start` in masked text.
+pub(super) fn blood_read_ident(text: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    if start >= bytes.len() || !(bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    Some((&text[start..end], end))
+}
+
+/// Read a dotted Blood path (`a.b.c`) starting at `start` in masked text.
+pub(super) fn blood_read_dotted_path(text: &str, start: usize) -> Option<(String, usize)> {
+    let (first, mut end) = blood_read_ident(text, start)?;
+    let mut path = first.to_owned();
+    let bytes = text.as_bytes();
+    loop {
+        let mut ws = end;
+        while ws < bytes.len() && bytes[ws].is_ascii_whitespace() {
+            ws += 1;
+        }
+        if bytes.get(ws) != Some(&b'.') {
+            break;
+        }
+        let mut next = ws + 1;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        let Some((seg, seg_end)) = blood_read_ident(text, next) else {
+            break;
+        };
+        path.push('.');
+        path.push_str(seg);
+        end = seg_end;
+    }
+    Some((path, end))
+}
+
+pub(super) fn blood_skip_ws(text: &str, mut pos: usize) -> usize {
+    let bytes = text.as_bytes();
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    pos
+}
+
+/// Trim a Blood return type slice before top-level delimiters or an inline
+/// `fails` / `needs` effect clause at a word boundary, keeping multi-argument
+/// generics/tuples and unit `()` intact and never truncating type names such as
+/// `FailsReport` or `NeedsReview`.
+pub(super) fn blood_trim_return_type_effects(ret: &str) -> &str {
+    let bytes = ret.as_bytes();
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => angle += 1,
+            b'>' if i == 0 || bytes[i - 1] != b'=' => angle = angle.saturating_sub(1),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' | b'\n' | b',' | b';' if angle == 0 && paren == 0 && bracket == 0 => {
+                return ret[..i].trim();
+            }
+            _ if angle == 0
+                && paren == 0
+                && bracket == 0
+                && i > 0
+                && bytes[i - 1].is_ascii_whitespace() =>
+            {
+                for kw in ["fails", "needs"] {
+                    let end = i + kw.len();
+                    if ret[i..].starts_with(kw)
+                        && (end == ret.len()
+                            || bytes[end].is_ascii_whitespace()
+                            || bytes[end] == b'{')
+                    {
+                        return ret[..i].trim();
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    ret.trim()
+}
+
+/// Whether a Blood return type is empty, unit `()`, or an explicit HTTP
+/// response wrapper (`http.Response`, `Response`, `http.With<...>`, `With<...>`,
+/// `http.ResponseHead`, `ResponseHead`) that still requires an explicit status
+/// or constructor anchor for `200`.
+pub(super) fn blood_is_explicit_response_type(ret: &str) -> bool {
+    let mut ty = blood_trim_return_type_effects(ret);
+    for prefix in ["view ", "mut ", "&"] {
+        while let Some(rest) = ty.strip_prefix(prefix) {
+            ty = rest.trim();
+        }
+    }
+    if ty.is_empty() || ty == "()" {
+        return true;
+    }
+    if ty.starts_with('(') && ty.ends_with(')') && ty[1..ty.len() - 1].trim().is_empty() {
+        return true;
+    }
+    let base_raw = ty.find('<').map_or(ty, |lt| ty[..lt].trim());
+    let base: String = base_raw
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    matches!(
+        base.as_str(),
+        "http.Response" | "Response" | "http.With" | "With" | "http.ResponseHead" | "ResponseHead"
+    ) || base.ends_with(".http.Response")
+        || base.ends_with(".http.With")
+        || base.ends_with(".http.ResponseHead")
+}
+
+/// Parsed `status:` argument inside a Blood `@http.<verb>(...)` attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BloodHttpStatusArg {
+    /// No `status:` argument present (implicit 200 OK).
+    None,
+    /// Explicit `status: 200`.
+    Ok200,
+    /// Explicit non-200 or non-literal `status:` argument.
+    Non200,
+}
+
+pub(super) fn blood_is_http_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+    )
+}
+
+/// Parse an `@http.<verb>(...)` attribute starting at `at` in masked Blood
+/// text, returning `(byte_end, status_arg)`.
+pub(super) fn blood_parse_http_attr_at(
+    masked: &str,
+    at: usize,
+) -> Option<(usize, BloodHttpStatusArg)> {
+    let bytes = masked.as_bytes();
+    if bytes.get(at) != Some(&b'@') {
+        return None;
+    }
+    let rest = &masked[at + 1..];
+    let http_rest = rest.strip_prefix("http")?;
+    let after_http = http_rest.trim_start().strip_prefix('.')?.trim_start();
+    let verb_len = after_http
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(after_http.len());
+    let verb = &after_http[..verb_len];
+    if !blood_is_http_verb(verb) {
+        return None;
+    }
+    let after_verb = masked.len() - after_http.len() + verb_len;
+    let open = blood_skip_ws(masked, after_verb);
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let close = blood_find_matching(masked, open, b'(', b')')?;
+    let status = blood_http_attr_status(masked, open + 1, close);
+    Some((close + 1, status))
+}
+
+pub(super) fn blood_http_attr_status(masked: &str, start: usize, end: usize) -> BloodHttpStatusArg {
+    let inner = &masked[start..end];
+    let bytes = inner.as_bytes();
+    let check_part = |part: &str| -> Option<BloodHttpStatusArg> {
+        let p = part.trim();
+        let after_key = p.strip_prefix("status")?;
+        if after_key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+        let after_sep = after_key
+            .trim_start()
+            .strip_prefix(':')
+            .or_else(|| after_key.trim_start().strip_prefix('='))?;
+        let val = after_sep.trim();
+        let digits = val
+            .strip_suffix("_u16")
+            .or_else(|| val.strip_suffix("u16"))
+            .or_else(|| val.strip_suffix("_u32"))
+            .or_else(|| val.strip_suffix("u32"))
+            .or_else(|| val.strip_suffix("_i32"))
+            .or_else(|| val.strip_suffix("i32"))
+            .or_else(|| val.strip_suffix("_i64"))
+            .or_else(|| val.strip_suffix("i64"))
+            .unwrap_or(val);
+        if digits == "200" {
+            Some(BloodHttpStatusArg::Ok200)
+        } else {
+            Some(BloodHttpStatusArg::Non200)
+        }
+    };
+    let merge = |cur: BloodHttpStatusArg, next: BloodHttpStatusArg| match (cur, next) {
+        (_, BloodHttpStatusArg::Non200) | (BloodHttpStatusArg::Non200, _) => {
+            BloodHttpStatusArg::Non200
+        }
+        (_, s) => s,
+    };
+    let mut part_start = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut angle = 0usize;
+    let mut result = BloodHttpStatusArg::None;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'<' => angle += 1,
+            b'>' if idx == 0 || bytes[idx - 1] != b'=' => angle = angle.saturating_sub(1),
+            b',' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 => {
+                if let Some(status) = check_part(&inner[part_start..idx]) {
+                    result = merge(result, status);
+                }
+                part_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if let Some(status) = check_part(&inner[part_start..]) {
+        result = merge(result, status);
+    }
+    result
+}
+
+/// Parsed Blood `fn <name>(...) -> <ret_type>` header inside masked text.
+#[derive(Debug, Clone)]
+pub(super) struct BloodFnSig {
+    pub(super) name: String,
+    pub(super) kw_offset: usize,
+    pub(super) return_type: Option<String>,
+}
+
+/// Extract Blood `fn` declarations with optional return types from masked text.
+pub(super) fn blood_extract_fn_sigs(masked: &str) -> Vec<BloodFnSig> {
+    let bytes = masked.as_bytes();
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = masked[offset..].find("fn") {
+        let start = offset + rel;
+        let end = start + 2;
+        let left_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let right_ok =
+            end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if left_ok && right_ok {
+            let name_start = blood_skip_ws(masked, end);
+            if let Some((name, after_name)) = blood_read_ident(masked, name_start) {
+                let mut pos = blood_skip_ws(masked, after_name);
+                if bytes.get(pos) == Some(&b'<')
+                    && let Some(close) = blood_find_matching(masked, pos, b'<', b'>')
+                {
+                    pos = blood_skip_ws(masked, close + 1);
+                }
+                if bytes.get(pos) == Some(&b'(')
+                    && let Some(params_close) = blood_find_matching(masked, pos, b'(', b')')
+                {
+                    let after_params = blood_skip_ws(masked, params_close + 1);
+                    let return_type = if masked[after_params..].starts_with("->") {
+                        let ret_start = blood_skip_ws(masked, after_params + 2);
+                        let trimmed = blood_trim_return_type_effects(&masked[ret_start..]);
+                        Some(trimmed.to_owned())
+                    } else {
+                        None
+                    };
+                    out.push(BloodFnSig {
+                        name: name.to_owned(),
+                        kw_offset: start,
+                        return_type,
+                    });
+                    offset = params_close + 1;
+                    continue;
+                }
+            }
+        }
+        offset = start + 1;
+    }
+    out
+}
+
+/// Whether `text` contains a Blood `@http.<verb>(...)` annotation without an
+/// explicit non-200 `status:` argument, and (when a paired `fn` signature
+/// follows in the same span) that `fn` does not return an explicit response
+/// wrapper (`http.Response`, `http.With<...>`, `http.ResponseHead`, or `()`).
+pub(super) fn blood_http_attr_anchors_200(text: &str) -> bool {
+    let masked = mask_blood_strings_preserve_offsets(text);
+    let fns = blood_extract_fn_sigs(&masked);
+    let mut offset = 0usize;
+    while let Some(rel) = masked[offset..].find('@') {
+        let at = offset + rel;
+        if let Some((attr_end, status)) = blood_parse_http_attr_at(&masked, at) {
+            if status != BloodHttpStatusArg::Non200 {
+                // If a `fn` follows this attribute in the same span (before any
+                // intervening `}` or another `@http.<verb>`), reject explicit
+                // response wrappers (`http.Response`, `http.With<...>`, etc.).
+                let next_fn = fns.iter().find(|f| f.kw_offset >= attr_end);
+                let blocked_by_explicit_response = match next_fn {
+                    Some(sig) => {
+                        let between = &masked[attr_end..sig.kw_offset];
+                        if between.contains('}') {
+                            false
+                        } else {
+                            sig.return_type
+                                .as_deref()
+                                .is_none_or(blood_is_explicit_response_type)
+                        }
+                    }
+                    None => false,
+                };
+                if !blocked_by_explicit_response {
+                    return true;
+                }
+            }
+            offset = attr_end;
+            continue;
+        }
+        offset = at + 1;
     }
     false
 }

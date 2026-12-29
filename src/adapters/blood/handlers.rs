@@ -28,10 +28,15 @@ pub(super) fn resolve_handler(
             if let Some(decl) = found {
                 Some(decl)
             } else {
+                let stripped =
+                    strip_comments_in(&fallback.snippet, AnchorLanguage::Other(Family::Blood));
+                let ret = stripped
+                    .split("->")
+                    .nth(1)
+                    .map(|after| slice_return_type(after.trim_start()))
+                    .unwrap_or("");
                 let mut seeds = Vec::new();
-                for type_ref in
-                    map_blood_type(fallback.snippet.split("->").nth(1).unwrap_or("")).type_refs
-                {
+                for type_ref in map_blood_type(ret).type_refs {
                     if known_schemas.contains(&type_ref) {
                         seeds.push(type_ref);
                     }
@@ -329,10 +334,7 @@ pub(super) fn extract_seeds_from_slice(
     let mut arrow_off = 0usize;
     while let Some(rel) = code[arrow_off..].find("->") {
         let after = skip_ws(code, arrow_off + rel + 2);
-        let end = code[after..]
-            .find(['{', '\n', ',', ')', ';'])
-            .map_or(code.len(), |p| after + p);
-        let ty = code[after..end].trim();
+        let ty = slice_return_type(&code[after..]);
         for type_ref in map_blood_type(ty).type_refs {
             if known_schemas.contains(&type_ref) {
                 seeds.push(type_ref);
@@ -342,4 +344,55 @@ pub(super) fn extract_seeds_from_slice(
     }
 
     (seeds, opaque)
+}
+
+/// Slice a Blood return type starting right after `->`, stopping before
+/// top-level delimiters (`{`, `\n`, `,`, `)`, `;`) or an inline `fails` /
+/// `needs` effect clause at a word boundary without truncating multi-argument
+/// generics/tuples (`Map<str, PieceView>`, `(PieceView, u64)`) or type names
+/// such as `FailsReport` or `NeedsReview`.
+pub(super) fn slice_return_type(code: &str) -> &str {
+    let bytes = code.as_bytes();
+    let mut angle = 0usize;
+    let mut bracket = 0usize;
+    let mut paren = 0usize;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'<' => angle += 1,
+            b'>' if pos == 0 || bytes[pos - 1] != b'=' => angle = angle.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'(' => paren += 1,
+            b')' => {
+                if paren == 0 && angle == 0 && bracket == 0 {
+                    return code[..pos].trim();
+                }
+                paren = paren.saturating_sub(1);
+            }
+            b'{' | b'\n' | b',' | b';' if angle == 0 && bracket == 0 && paren == 0 => {
+                return code[..pos].trim();
+            }
+            _ if angle == 0
+                && bracket == 0
+                && paren == 0
+                && pos > 0
+                && bytes[pos - 1].is_ascii_whitespace() =>
+            {
+                for kw in ["fails", "needs"] {
+                    let end = pos + kw.len();
+                    if code[pos..].starts_with(kw)
+                        && (end == code.len()
+                            || bytes[end].is_ascii_whitespace()
+                            || bytes[end] == b'{')
+                    {
+                        return code[..pos].trim();
+                    }
+                }
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    code.trim()
 }
