@@ -1,6 +1,7 @@
 #[path = "../support/harness.rs"]
 mod harness;
 
+mod blood_api_implicit_ok;
 mod blood_parameters;
 mod cookies_and_dual_auth;
 mod django_nextjs_gleam;

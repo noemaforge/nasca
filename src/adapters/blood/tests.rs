@@ -73,3 +73,222 @@ fn test_path_filter_matches_blood_conventions() {
     assert!(!is_blood_test_path("hosts/blood/jobhost/routes.blood"));
     assert!(!is_blood_test_path("pkg/wire/error.blood"));
 }
+
+fn discover_single_blood_file(source: &str) -> AdapterDiscovery {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/tmp");
+    let unique = format!(
+        "blood-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    let root = dir.join(unique);
+    fs::create_dir_all(&root).expect("create test repo");
+    fs::write(root.join("api.blood"), source).expect("write api.blood");
+    let result = BloodAdapter.discover(&root, &[]).expect("discover");
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+fn inline_fails_and_needs_clauses_do_not_hide_schema_seeds() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "inline fails",
+            r#"
+@derive(std.Json)
+pub struct Piece { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> Piece fails { NotFound }
+}
+
+layer ApiLive: Api {
+    fn piece(id: u64) -> Piece fails { NotFound } {
+        fail NotFound
+    }
+}
+"#,
+            &["Piece"],
+        ),
+        (
+            "multiline fails",
+            r#"
+@derive(std.Json)
+pub struct Piece { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> Piece
+        fails { NotFound }
+}
+
+layer ApiLive: Api {
+    fn piece(id: u64) -> Piece
+        fails { NotFound }
+    {
+        fail NotFound
+    }
+}
+"#,
+            &["Piece"],
+        ),
+        (
+            "inline needs",
+            r#"
+@derive(std.Json)
+pub struct Piece { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> Piece needs { Db }
+}
+
+layer ApiLive: Api {
+    fn piece(id: u64) -> Piece needs { Db } {
+        fail Db
+    }
+}
+"#,
+            &["Piece"],
+        ),
+        (
+            "inline needs and fails",
+            r#"
+@derive(std.Json)
+pub struct PieceView { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> raga.PieceView needs { Db } fails { NotFound }
+}
+
+layer ApiLive: Api {
+    fn piece(id: u64) -> raga.PieceView needs { Db } fails { NotFound } {
+        fail NotFound
+    }
+}
+"#,
+            &["PieceView"],
+        ),
+        (
+            "http.With generic with inline fails",
+            r#"
+@derive(std.Json)
+pub struct PieceView { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> http.With<PieceView> fails { NotFound }
+}
+
+layer ApiLive: Api {
+    fn piece(id: u64) -> http.With<PieceView> fails { NotFound } {
+        fail NotFound
+    }
+}
+"#,
+            &["PieceView"],
+        ),
+        (
+            "type name containing Fails and Needs substrings",
+            r#"
+@derive(std.Json)
+pub struct FailsReport { pub count: u64 }
+
+@derive(std.Json)
+pub struct NeedsReview { pub ok: bool }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/fails")
+    fn fails_report() -> FailsReport fails { NotFound }
+
+    @http.get(path: "/needs")
+    fn needs_review() -> NeedsReview needs { Db }
+}
+
+layer ApiLive: Api {
+    fn fails_report() -> FailsReport fails { NotFound } {
+        fail NotFound
+    }
+
+    fn needs_review() -> NeedsReview needs { Db } {
+        fail Db
+    }
+}
+"#,
+            &["FailsReport", "NeedsReview"],
+        ),
+    ];
+
+    for (label, source, expected_all) in cases {
+        let discovery = discover_single_blood_file(source);
+        assert!(
+            !discovery.routes.is_empty(),
+            "{label}: expected discovered routes"
+        );
+        let mut got: Vec<&str> = discovery
+            .routes
+            .iter()
+            .flat_map(|r| r.schema_seeds.iter().map(String::as_str))
+            .collect();
+        got.sort();
+        got.dedup();
+        assert_eq!(got, *expected_all, "{label}: schema_seeds mismatch");
+        for route in &discovery.routes {
+            assert!(
+                !route.schema_seed_unknown,
+                "{label}: route {} had schema_seed_unknown=true",
+                route.path
+            );
+        }
+    }
+}
+
+#[test]
+fn service_method_fallback_trims_inline_fails_and_needs() {
+    let source = r#"
+@derive(std.Json)
+pub struct PieceView { pub id: u64 }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> raga.PieceView needs { Db } fails { NotFound }
+}
+"#;
+    let discovery = discover_single_blood_file(source);
+    assert_eq!(discovery.routes.len(), 1);
+    assert_eq!(discovery.routes[0].schema_seeds, vec!["PieceView"]);
+    assert!(!discovery.routes[0].schema_seed_unknown);
+}
+
+#[test]
+fn slice_return_type_preserves_substr_names_and_handles_effects() {
+    assert_eq!(slice_return_type("Piece fails { NotFound }"), "Piece");
+    assert_eq!(slice_return_type("Piece fails{ NotFound }"), "Piece");
+    assert_eq!(
+        slice_return_type("raga.PieceView needs { Db } fails { NotFound } {"),
+        "raga.PieceView"
+    );
+    assert_eq!(
+        slice_return_type("http.With<PieceView> fails { NotFound } {"),
+        "http.With<PieceView>"
+    );
+    assert_eq!(
+        slice_return_type("FailsReport fails { NotFound }"),
+        "FailsReport"
+    );
+    assert_eq!(slice_return_type("NeedsReview"), "NeedsReview");
+    assert_eq!(slice_return_type("my_fails_type"), "my_fails_type");
+    assert_eq!(slice_return_type("Vec<Piece> fails { E }"), "Vec<Piece>");
+}

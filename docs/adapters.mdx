@@ -1214,6 +1214,286 @@ parameter field).
 `pprof.Index`, `pprof.Profile`, `pprof.Symbol`, `pprof.Cmdline`, `pprof.Trace`,
 and `expvar.Handler(`.
 
+## `blood` adapter
+
+`BloodAdapter` (`src/adapters/blood.rs`) scans Blood HTTP services built with
+imperative `pkg/http` `RouterBuilder` registrations, declarative
+`@derive(http.Api)` services, and `@derive(std.Json)` structs in `.blood`
+files. Every file is masked with the formally modeled Blood scanner
+(`crate::core::lexical::scan_text` with `Family::Blood`) and
+`string_spans` before any structural scan, so comments, multiline strings, and
+raw strings never produce phantom routes or schemas.
+
+### Detection
+
+`detect` returns true when a bounded walk (256 files, depth 8, 1 MB per file)
+finds a `.blood` file whose masked code contains any of:
+
+- a `RouterBuilder` identifier,
+- `@derive(... http.Api ...)`, or
+- `@derive(... std.Json ...)` together with an `http.` prefix.
+
+Traversal skips hidden names (leading `.`) and `target`, `node_modules`,
+`vendor`, `scratch`, `dist`, `build`, `__pycache__`, and `.venv`. By default
+(`include_tests: false`), files matching `*_tests.blood`, `*_test.blood`, or
+living under `tests/` or `testdata/` directory segments are excluded as
+`AdapterExclusion::test_code`; pass `--include-tests` (`include_tests: true`)
+to scan them.
+
+### Route discovery
+
+Included `.blood` files are scanned in sorted repo-relative path order for two
+declaration styles:
+
+- **Imperative `http.RouterBuilder`:** receivers are recognized from function
+  parameters typed `http.RouterBuilder` / `RouterBuilder` (including `mut b:`)
+  and local `let [mut] r = ... RouterBuilder.new()` or
+  `let [mut] r: [http.]RouterBuilder = ...` bindings. `.add(method, path, ...)`
+  and `.add_with_plan(method, path, ...)` are matched for `.Get`, `.Post`,
+  `.Put`, `.Patch`, `.Delete`, `.Head`, and `.Options` (also `Method.<X>` and
+  `http.Method.<X>`).
+- **Declarative `@derive(http.Api)` services:** inside
+  `@derive(... http.Api ...) service <Name> { ... }`, the adapter matches
+  `@http.get`, `@http.post`, `@http.put`, `@http.patch`, `@http.delete`,
+  `@http.head`, and `@http.options` attributes with a `path:` (or `path =`)
+  argument paired with the following `fn <method_name>`.
+
+Path expressions fold string literals (`"..."`, `r"..."`), `+` concatenations,
+parenthesized expressions, and `const` bindings (file-local, then same
+namespace, then unique repo-global; depth capped at 16 and cycle-safe;
+ambiguous constants fail closed). Raw paths are preserved as route identity;
+`normalize_path_template` normalizes `{id}` parameters and records any
+`path_constraints`. Unfoldable paths emit `dynamic_url`, invalid paths emit
+`invalid_url`, unsupported templates (such as wildcards or optional segments)
+emit `unsupported_path_template`, and declarations that cannot anchor within
+the 16-line cap emit `operation_citation_exceeds_span_cap`.
+
+`@http.mount` prefixes are **not** currently expanded by the adapter; routes
+are emitted with their declared local path. Transport is always `http` (the
+`blood` adapter does not classify `sse` or `websocket` transports). Routes are
+deduplicated by canonical route key in sorted file order (first wins).
+
+### Handler resolution
+
+Each discovered route resolves its handler citation through four targets:
+
+- **Service method (`@derive(http.Api)`):** searches for `fn <method_name>`
+  inside a `layer <L>(...): <S>` block (same file first, then same namespace,
+  then anywhere in the repo). When no layer implementation is found, the
+  service method declaration line is cited as a fallback, its return type is
+  scanned for seeds, and `schema_seed_unknown` is set if no seeds are found.
+- **Function name:** resolves a non-layer `fn <name>` (same file, then same
+  namespace, then anywhere in the repo).
+- **Enum variant (`Route.Create.index().to_u32()` or `Route.Show`):** looks up
+  the matching arm in `match <Enum>.of(...) { .Variant => ... }` (preferring
+  non-delegating arms in the same file, then same namespace, then any arm
+  including `WorkerHandler.handle` delegation). If the arm calls a local `fn`,
+  that `fn` is cited; otherwise the match arm itself is cited.
+- **Inline expression:** cites the operation declaration and extracts seeds
+  from the inline argument expression.
+
+Unresolved function-name or enum-variant targets fall back to the operation
+citation with `schema_seed_unknown = true`.
+
+### Schema seeds
+
+Handler signatures and bodies (masked code) are scanned for references to
+discovered `@derive(std.Json)` structs:
+
+- struct literal constructions `TypeName { ... }` (excluding keywords),
+- explicit generic type arguments `<T>` on `decode`, `encode`, `encode_json`,
+  `json_line`, and `Vec`, and
+- named return types (`-> TypeName`, `-> Vec<TypeName>`, `-> raga.PieceView`,
+  `-> http.With<PieceView>`, and similar). Return-type scanning stops before
+  inline `fails` / `needs` effect clauses at a word boundary without truncating
+  type names that contain those substrings (such as `FailsReport` or
+  `NeedsReview`, issue #237).
+
+Calls to `json_line(`, `encode_json(`, `std.json.decode(`, or
+`std.json.encode(` mark the handler opaque. When a handler is opaque (or a
+resolved `fn` has no body, or a `@derive(http.Api)` method has no layer
+implementation) and no seeds were extracted, `schema_seed_unknown` is `true`,
+so default `--schemas reachable` fails open and keeps all discovered schemas.
+Returning `http.Response` without calling one of those opaque helpers simply
+contributes no seed on its own; use `--schemas all` when you want every
+discovered schema enqueued regardless of reachability.
+
+### Schema discovery
+
+Phase 1.5 scans `@derive(... std.Json ...) struct <Name> { ... }` (skipping
+stacked attributes and `pub`/`priv` modifiers). Field-level `@std.Json(...)`
+attributes are respected:
+
+- `rename: "..."` / `name: "..."` (or `=`) sets `wire_name` while keeping the
+  declaration name in `rust_name`;
+- `omit_empty` (flag or boolean) marks a field not required;
+- `skip` (flag or boolean) omits the field;
+- `raw` is parsed and ignored (no special schema shape is synthesized).
+
+`required` is `!omit_empty && !is_option`, and `nullable` is `true` for
+`Option<T>`. Type mapping: `str` → `string`; `bool` → `boolean`;
+`i8`..`i128`, `isize`, `u8`..`u128`, `usize` → `integer`; `f32`, `f64` →
+`number`; `()` → `null`; `[T]`, `[T; N]`, and `Vec<T>` → `array` (with
+`item_type` and `type_refs`); `Map<K, V>` and `std.json.Value` → `object`
+(recording `Map` argument `type_refs`); `Option<T>` unwraps with
+`is_option = true`; other named or dotted types → `object` with simple
+`type_name` and `type_refs`. Leading `view `, `mut `, and `&` modifiers are
+stripped. Schemas are deduplicated by name (first wins) and sorted by name.
+`@derive(std.Json)` enums are not currently discovered.
+
+### Anchor spellings
+
+`BloodAdapter::status_symbols` and `implicit_ok_markers` intentionally return
+empty slices so bare tokens (such as `.ok()`, which turns a `Result` into an
+`Option`) cannot bypass the stricter Blood checks in `citation_reader`. See
+[Evidence and Citations](./evidence-and-citations.mdx#statuscode) for the full
+gate rules:
+
+- **Fixed-status `pkg/http` constructors:** `http.ResponseHead.ok()`,
+  `http.ResponseHead.sse()`, `http.Response.ok(...)`, and `http.With.ok(...)`
+  anchor `200`; `http.With.created(...)` anchors `201`;
+  `http.Response.no_content()` anchors `204`; `http.Response.wrong_method(...)`
+  and `http.Response.wrong_method_json(...)` anchor `405`. `http.With.*` does
+  not match when `with_status` appears in the cited span.
+- **Typed `@derive(http.Api)` implicit `200` (issue #236):** a typed handler
+  signature `fn <name>(...) -> <RetType>` (where `<RetType>`, with inline
+  `fails`/`needs` trimmed, is non-empty and not `http.Response`, `Response`,
+  `http.With<...>`, `With<...>`, `http.ResponseHead`, `ResponseHead`, or `()`)
+  anchors `200` **only** when verified to live directly inside a
+  `@derive(http.Api)` `service <S> { ... }` block, directly inside a
+  `layer <L>(...): <S> { ... }` block whose `<S>` is a `@derive(http.Api)`
+  service declaring `<name>`, or directly annotated with `@http.<verb>(...)`
+  in the span — and never when that method specifies a non-200 `status:`
+  argument. `@http.<verb>(path: "...")` annotation spans also anchor `200`
+  when no non-200 `status:` argument is present (and the paired `fn` does not
+  return an explicit response wrapper). Plain Blood helpers, `http.Response`,
+  `http.With<T>`, `http.ResponseHead`, `()`, and non-200 codes fail closed.
+- **Parameters, headers, cookies, and `api_key`:** Blood request/attribute
+  lookups (`req.header(...)`, `http.query_str(...)`, `@http.headers(...)`,
+  `@http.cookies(...)`, `@http.query_params(...)`, etc.) and constant
+  resolution are documented in
+  [Evidence and Citations](./evidence-and-citations.mdx).
+
+### What the agent still drafts
+
+The adapter discovers routes, handler citations, schema seeds, and
+`@derive(std.Json)` struct shapes. Agents still draft operation summaries and
+descriptions, parameters (path/query/header/cookie), request bodies, response
+descriptions, status codes (with explicit numeric literals, `pkg/http`
+constructors, or typed `@derive(http.Api)` implicit `200` citations), response
+headers, security schemes, and inline shapes for `std.json.Value` or `raw`
+fields. `@http.mount` prefixes, `@derive(std.Json)` enums, and `sse`/
+`websocket` transport classification are not currently inferred.
+
+### Worked example
+
+Given `api.blood`:
+
+```blood
+@derive(std.Json)
+pub struct Health {
+    pub ok: bool,
+}
+
+@derive(std.Json)
+pub struct PieceView {
+    pub id: u64,
+    @std.Json(rename: "displayName", omit_empty)
+    pub display_name: Option<str>,
+}
+
+@derive(http.Api)
+pub service RagaApi {
+    @http.get(path: "/healthz")
+    fn healthz() -> Health
+
+    @http.get(path: "/pieces/{id}")
+    fn piece(id: u64) -> PieceView fails { NotFound }
+}
+
+layer ApiLive: RagaApi {
+    fn healthz() -> Health {
+        Health { ok: true }
+    }
+
+    fn piece(id: u64) -> PieceView fails { NotFound } {
+        fail NotFound
+    }
+}
+```
+
+A matching `DraftFragment` for `GET /healthz` cites `fn healthz() -> Health {`
+for implicit `200`:
+
+```json
+{
+  "kind": "route",
+  "task_id": "route:GET /healthz",
+  "method": "GET",
+  "path": "/healthz",
+  "transport": "http",
+  "operation_citation": {
+    "file": "api.blood",
+    "start_line": 15,
+    "end_line": 16,
+    "snippet": "    @http.get(path: \"/healthz\")\n    fn healthz() -> Health"
+  },
+  "handler_citation": {
+    "file": "api.blood",
+    "start_line": 23,
+    "end_line": 23,
+    "snippet": "    fn healthz() -> Health {"
+  },
+  "parameters": [],
+  "responses": {
+    "200": {
+      "content_type": "application/json",
+      "schema_ref": "Health",
+      "citation": {
+        "file": "api.blood",
+        "start_line": 23,
+        "end_line": 23,
+        "snippet": "    fn healthz() -> Health {"
+      }
+    }
+  }
+}
+```
+
+And the emitted `openapi.yaml` fragment is:
+
+```yaml
+paths:
+  /healthz:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+components:
+  schemas:
+    Health:
+      type: object
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+    PieceView:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: integer
+        displayName:
+          type:
+            - string
+            - "null"
+```
+
 ## Fallback `register-route`
 
 The citation-gated fallback (`nasca register-route` or MCP
